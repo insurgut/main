@@ -73,7 +73,7 @@ class MainActivity : ComponentActivity() {
 
 private data class Target(val peer: String, val label: String)
 private data class EditTarget(val peer: String, val message: Message)
-private fun time(sec: Long): String = if (sec <= 0) "" else DateTimeFormatter.ofPattern("HH:mm")
+internal fun time(sec: Long): String = if (sec <= 0) "" else DateTimeFormatter.ofPattern("HH:mm")
     .withZone(ZoneId.systemDefault()).format(Instant.ofEpochSecond(sec))
 class AuthDraft : ViewModel() {
     internal var stage by mutableIntStateOf(0)
@@ -226,10 +226,37 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         if(uri!=null) run { view=withContext(Dispatchers.IO){client.avatar(uri)}; avatarStamp++ }
     }
 
+    var mediaTarget by rememberSaveable { mutableStateOf("") }
+    var mediaPreview by remember { mutableStateOf<Message?>(null) }
+    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val target = mediaTarget
+        if (uri != null && target.isNotBlank()) run {
+            view = withContext(Dispatchers.IO) { client.sendMedia(target, uri) }
+        }
+    }
+    val recorder = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val target = mediaTarget
+        val uri = result.data?.data
+        if (result.resultCode == android.app.Activity.RESULT_OK && uri != null && target.isNotBlank()) run {
+            view = withContext(Dispatchers.IO) { client.sendMedia(target, uri) }
+        }
+    }
+    fun pickMedia(type: String) {
+        mediaTarget = peer
+        if (type == "record") {
+            try {
+                recorder.launch(Intent(android.provider.MediaStore.Audio.Media.RECORD_SOUND_ACTION))
+            } catch (_: ActivityNotFoundException) {
+                mediaPicker.launch("audio/*")
+            }
+        } else mediaPicker.launch(type)
+    }
+    mediaPreview?.let { MediaViewer(client, it) { mediaPreview = null } }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            if(view!=null) RynetBar(page, view?.people?.get(peer)?.title ?: "@$peer", ::returnBack) {
+            if(view!=null && page!="chat") RynetBar(page, view?.people?.get(peer)?.title ?: "@$peer", ::returnBack) {
                 page="search"; userMatch=null
             }
         },
@@ -295,6 +322,9 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                 }
                 page=="chat" -> {
                     ConversationScreen(view?.history?.get(peer).orEmpty(), composeText, {composeText=it}, busy,
+                        view?.people?.get(peer)?.title ?: "@$peer", visibleAvatar(peer),
+                        if (view?.people?.get(peer)?.online == true) "В сети" else "@$peer",
+                        back=::returnBack, pick=::pickMedia, preview={ mediaPreview=it },
                         send={
                             val owner=peer
                             val text=composeText.trim()
@@ -411,7 +441,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         "logout" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("Выйти из аккаунта?")},
             dismissButton={TextButton(onClick={actionDialog=""}){Text("Отмена")}},
             confirmButton={TextButton(enabled=!busy,onClick={run{view=withContext(Dispatchers.IO){client.logout()};actionDialog="";resetLogin()}}){Text("Выйти")}})
-        "about" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("main 0.3.1")},
+        "about" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("main 0.3.2")},
             text={Text("Интерфейс на Material 3 в стиле ryNet.")},
             confirmButton={TextButton(onClick={actionDialog=""}){Text("Закрыть")}})
     }
@@ -453,7 +483,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         Spacer(Modifier.height(26.dp))
         when(stage) {
             0 -> RynetField(username,userChanged,"Юзернейм",Modifier.fillMaxWidth(),
-                icon=if(signup) null else { { RynetAvatar(username,avatar,32) } })
+                capsule=true, icon=if(signup) null else { { RynetAvatar(username,avatar,32) } })
             1 -> {
                 FilledTonalButton(onClick={authenticator(enrollment)}, enabled=!busy, modifier=Modifier.fillMaxWidth()) {
                     Text("Открыть Google Authenticator")
@@ -462,9 +492,9 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                     TextButton(onClick={copyKey(enrollment)}, enabled=!busy) { Text("Скопировать ключ") }
                 }
                 Spacer(Modifier.height(8.dp))
-                RynetField(code,codeChanged,"Код 2FA",Modifier.fillMaxWidth(),kind=KeyboardType.Number)
+                RynetField(code,codeChanged,"Код 2FA",Modifier.fillMaxWidth(),kind=KeyboardType.Number,capsule=true)
             }
-            2 -> RynetField(password,passwordChanged,"Облачный пароль",Modifier.fillMaxWidth(),kind=KeyboardType.Password)
+            2 -> RynetField(password,passwordChanged,"Облачный пароль",Modifier.fillMaxWidth(),kind=KeyboardType.Password,capsule=true)
         }
         Spacer(Modifier.height(18.dp))
         val enabled = !busy && when(stage) {
@@ -499,54 +529,3 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
     }
 }
 
-@Composable private fun ConversationScreen(
-    history: List<Message>, draft: String, changed: (String)->Unit, busy: Boolean, send: ()->Unit,
-    edit: (Message)->Unit, remove: (Message)->Unit,
-) {
-    val scroll=rememberLazyListState()
-    LaunchedEffect(history.lastOrNull()?.id) {
-        if(history.isNotEmpty() && (scroll.firstVisibleItemIndex==0 || !scroll.canScrollForward)) scroll.scrollToItem(history.lastIndex)
-    }
-    Column(Modifier.fillMaxSize().imePadding()) {
-        if(history.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
-            EmptyState("Начало переписки","Сообщения шифруются на твоём устройстве.")
-        } else LazyColumn(Modifier.weight(1f),state=scroll,contentPadding=PaddingValues(14.dp),
-            verticalArrangement=Arrangement.spacedBy(6.dp)) {
-            items(history,key={it.id}) { message ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement=if(message.mine) Arrangement.End else Arrangement.Start){
-                    var menu by remember{mutableStateOf(false)}
-                    Surface(shape=RoundedCornerShape(18.dp),
-                        color=if(message.mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier=Modifier.widthIn(max=316.dp)) {
-                        Column(Modifier.padding(start=13.dp,end=12.dp,top=9.dp,bottom=8.dp)) {
-                            if(message.mine && !message.pending)
-                                Row(verticalAlignment=Alignment.CenterVertically) {
-                                    Text(message.text,Modifier.weight(1f,fill=false),style=MaterialTheme.typography.bodyLarge)
-                                    Box {
-                                        IconButton(onClick={menu=true},modifier=Modifier.size(40.dp)) {Icon(Icons.Default.MoreVert,"Действия с сообщением")}
-                                        DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
-                                            DropdownMenuItem(text={Text("Изменить")},onClick={menu=false;edit(message)},leadingIcon={Icon(Icons.Default.Edit,null)})
-                                            DropdownMenuItem(text={Text("Удалить")},onClick={menu=false;remove(message)},leadingIcon={Icon(Icons.Default.Delete,null)})
-                                        }
-                                    }
-                                }
-                            else Text(message.text,style=MaterialTheme.typography.bodyLarge)
-                            val suffix=if(message.pending) " · в очереди" else if(message.edited) " · изменено" else ""
-                            Text(time(message.time)+suffix, Modifier.align(Alignment.End).padding(top=3.dp),
-                                style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                }
-            }
-        }
-        Surface(color=MaterialTheme.colorScheme.surfaceContainer, tonalElevation=2.dp) {
-            Row(Modifier.fillMaxWidth().padding(horizontal=10.dp, vertical=7.dp), verticalAlignment=Alignment.Bottom,
-                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                RynetField(draft,changed,"Сообщение",Modifier.weight(1f),singleLine=false)
-                FilledIconButton(onClick=send,enabled=draft.isNotBlank() && !busy,modifier=Modifier.size(48.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.Send,"Отправить")
-                }
-            }
-        }
-    }
-}

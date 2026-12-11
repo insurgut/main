@@ -47,8 +47,13 @@ internal fun RynetRow(title: String, subtitle: String? = null, leading: (@Compos
 internal fun RynetField(value: String, onChange: (String) -> Unit, title: String, modifier: Modifier = Modifier,
                        singleLine: Boolean = true, kind: KeyboardType = KeyboardType.Text,
                        icon: (@Composable () -> Unit)? = null, supporting: String? = null,
-                       trailing: (@Composable () -> Unit)? = null) {
+                       trailing: (@Composable () -> Unit)? = null, capsule: Boolean = false) {
     TextField(value, onChange, modifier, label = { Text(title) }, leadingIcon = icon, trailingIcon = trailing,
+        shape = if (capsule) CircleShape else TextFieldDefaults.shape,
+        colors = if (capsule) TextFieldDefaults.colors(
+            focusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+            unfocusedIndicatorColor = androidx.compose.ui.graphics.Color.Transparent,
+        ) else TextFieldDefaults.colors(),
         supportingText = supporting?.let { hint -> { Text(hint) } }, singleLine = singleLine,
         maxLines = if(singleLine) 1 else 4,
         keyboardOptions = KeyboardOptions(keyboardType = kind),
@@ -77,3 +82,4 @@ internal fun MainMark() {
 internal fun RynetAction(text: String, enabled: Boolean, click: () -> Unit) {
     Button(onClick = click, enabled = enabled, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(text) }
 }
+

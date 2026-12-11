@@ -10,12 +10,13 @@ android {
         applicationId = "dev.lisurgut.main3"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "0.3.1"
+        versionCode = 5
+        versionName = "0.3.2"
     }
     buildFeatures { compose = true }
     buildTypes {
         debug {
+            isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -36,3 +37,4 @@ dependencies {
     implementation("androidx.compose.material:material-icons-core")
     implementation("com.google.crypto.tink:tink-android:1.24.0")
 }
+

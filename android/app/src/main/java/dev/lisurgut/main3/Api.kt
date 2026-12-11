@@ -64,7 +64,7 @@ internal data class Person(val username: String, val id: Int, val nickname: Stri
         )
     }
 }
-internal data class Message(val seq: Long, val id: String, val text: String, val time: Long, val mine: Boolean, val version: Int, val edited: Boolean, val pending: Boolean)
+internal data class Message(val seq: Long, val id: String, val text: String, val time: Long, val mine: Boolean, val version: Int, val edited: Boolean, val pending: Boolean, val media: JSONObject? = null)
 internal data class Conversation(val username: String, val latest: Message, val contact: Person?)
 internal data class AccountView(val me: Person, val chats: List<Conversation>, val history: Map<String,List<Message>>, val people: Map<String,Person>)
 internal data class Enrollment(val name: String, val ticket: String, val key: String, val uri: String)
@@ -72,7 +72,7 @@ internal data class LoginStep(val challenge: String?, val account: AccountView?)
 internal class Failure(val status: Int, val code: String, override val message: String): Exception(message)
 
 private object Wire {
-    fun request(method: String, path: String, token: String = "", data: ByteArray? = null, type: String = "application/json"): Pair<Int, ByteArray> {
+    fun request(method: String, path: String, token: String = "", data: ByteArray? = null, type: String = "application/json", max: Int = 8 shl 20): Pair<Int, ByteArray> {
         require(path.startsWith("/v1/"))
         val connection = URL(server + path).openConnection() as HttpURLConnection
         try {
@@ -90,7 +90,7 @@ private object Wire {
             }
             val status = connection.responseCode
             val stream = if (status >= 400) connection.errorStream else connection.inputStream
-            return status to (stream?.use { it.limited(8 shl 20) } ?: ByteArray(0))
+            return status to (stream?.use { it.limited(max) } ?: ByteArray(0))
         } finally { connection.disconnect() }
     }
 
@@ -183,18 +183,18 @@ private object Encryption {
             "signature_key" to encode(TinkProtoKeysetFormat.serializeKeysetWithoutSecret(signature.publicKeysetHandle)))
     }
 
-    fun seal(keys: JSONObject, peer: JSONObject, sender: String, recipient: String, id: String, revision: Int, text: String): String {
-        val context = "$protocol\n$sender\n$recipient\n$id\n$revision"
+    fun seal(keys: JSONObject, peer: JSONObject, sender: String, recipient: String, id: String, revision: Int, text: String, format: String = protocol): String {
+        val context = "$format\n$sender\n$recipient\n$id\n$revision"
         val remote = TinkProtoKeysetFormat.parseKeysetWithoutSecret(decode(peer.getString("encryption_key")))
         val signer = TinkProtoKeysetFormat.parseKeyset(decode(keys.getString("sig")), access).getPrimitive(PublicKeySign::class.java)
         val cipher = encode(remote.getPrimitive(HybridEncrypt::class.java).encrypt(text.toByteArray(), context.toByteArray()))
         val signature = encode(signer.sign("$context\n$cipher".toByteArray()))
-        return encode(json("v" to protocol, "ciphertext" to cipher, "signature" to signature).toString().toByteArray())
+        return encode(json("v" to format, "ciphertext" to cipher, "signature" to signature).toString().toByteArray())
     }
 
-    fun packet(encoded: String) = runCatching { JSONObject(decode(encoded).decodeToString()) }.getOrNull()?.takeIf { it.optString("v") == protocol }
+    fun packet(encoded: String, format: String) = runCatching { JSONObject(decode(encoded).decodeToString()) }.getOrNull()?.takeIf { it.optString("v") == format }
     fun open(keys: JSONObject, peer: JSONObject, sender: String, recipient: String, id: String, revision: Int, packet: JSONObject): String {
-        val context = "$protocol\n$sender\n$recipient\n$id\n$revision"
+        val context = "${packet.getString("v")}\n$sender\n$recipient\n$id\n$revision"
         val verify = TinkProtoKeysetFormat.parseKeysetWithoutSecret(decode(peer.getString("signature_key"))).getPrimitive(PublicKeyVerify::class.java)
         val decrypt = TinkProtoKeysetFormat.parseKeyset(decode(keys.getString("enc")), access).getPrimitive(HybridDecrypt::class.java)
         val cipher = packet.getString("ciphertext")
@@ -324,14 +324,53 @@ internal class MainClient(private val context: Context) {
         return authorized("GET", "/v1/encryption-keys/v3/$peer").also { data.put("key", it) }
     }
 
-    @Synchronized fun send(peer: String, text: String): AccountView {
-        require(handlePattern.matches(peer) && peer != name && text.isNotBlank() && text.toByteArray().size <= 8192) { "Сообщение пустое или слишком длинное." }
+    @Synchronized fun sendMedia(peer: String, uri: Uri): AccountView {
+        require(handlePattern.matches(peer) && peer != name)
+        val resolver = context.contentResolver
+        val mime = resolver.getType(uri) ?: error("Не удалось определить формат файла.")
+        require(mime.startsWith("image/") || mime.startsWith("video/") || mime.startsWith("audio/"))
+        ensureKeys()
+        keyFor(peer)
+        val bytes = resolver.openInputStream(uri)?.use { it.limited(16 shl 20) } ?: error("Файл недоступен.")
+        require(bytes.isNotEmpty())
+        val key = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
+        val aes = Cipher.getInstance("AES/GCM/NoPadding")
+        aes.init(Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"))
+        val (status, response) = Wire.request("POST", "/v1/files/$peer", token, aes.doFinal(bytes), "application/octet-stream")
+        check(status == 201) { "Не удалось загрузить файл (HTTP $status)." }
+        val id = JSONObject(response.decodeToString()).getString("attachment_id")
+        val media = json("id" to id, "mime" to mime, "key" to Base64.getEncoder().encodeToString(key),
+            "iv" to Base64.getEncoder().encodeToString(aes.iv))
+        return send(peer, "", media)
+    }
+
+    fun openMedia(message: Message, file: File) {
+        val media = requireNotNull(message.media)
+        val id = media.getString("id")
+        require(Regex("[A-Za-z0-9_-]{22}").matches(id))
+        val access = synchronized(this) { token }
+        val (status, bytes) = Wire.request("GET", "/v1/file/$id", access, max = (16 shl 20) + 32)
+        check(status == 200) { "Медиа недоступно (HTTP $status)." }
+        val decoder = Base64.getDecoder()
+        val aes = Cipher.getInstance("AES/GCM/NoPadding")
+        aes.init(Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(decoder.decode(media.getString("key")), "AES"),
+            GCMParameterSpec(128, decoder.decode(media.getString("iv"))))
+        file.writeBytes(aes.doFinal(bytes))
+    }
+
+    @Synchronized fun send(peer: String, text: String, media: JSONObject? = null): AccountView {
+        require(handlePattern.matches(peer) && peer != name && (media != null || text.isNotBlank()) && text.toByteArray().size <= 8192) { "Сообщение пустое или слишком длинное." }
         ensureKeys()
         val id = UUID.randomUUID().toString()
-        val sealed = Encryption.seal(keys, keyFor(peer), name, peer, id, 1, text)
+        val sealed = Encryption.seal(keys, keyFor(peer), name, peer, id, 1, media?.toString() ?: text, if (media == null) protocol else "main-media-v1")
         val record = json("id" to id, "text" to text, "time" to System.currentTimeMillis()/1000, "mine" to true, "version" to 1, "pending" to true)
         peers.node(peer).node("history").put(id, record)
-        account.items("outbox").put(json("recipient" to peer, "client_id" to id, "ciphertext" to sealed))
+        val outgoing = json("recipient" to peer, "client_id" to id, "ciphertext" to sealed)
+        if (media != null) {
+            record.put("media", media)
+            outgoing.put("attachment_id", media.getString("id"))
+        }
+        account.items("outbox").put(outgoing)
         save()
         flush()
         return snapshot()
@@ -376,13 +415,16 @@ internal class MainClient(private val context: Context) {
         if (item.optBoolean("deleted")) { history.remove(id); return }
         val version=max(item.optInt("revision",1),1)
         if (sender==name || (old!=null && old.optInt("version")>=version)) return
-        val packet=Encryption.packet(item.optString("ciphertext")) ?: return
+        val attachment = item.optString("attachment_id")
+        val packet=Encryption.packet(item.optString("ciphertext"), if (attachment.isEmpty()) protocol else "main-media-v1") ?: return
         val theirKey = try { keyFor(remote) } catch (error: Failure) {
             if (error.code == "keys_unavailable") return
             throw error
         }
         val plaintext = runCatching { Encryption.open(keys, theirKey, sender, recipient, id, version, packet) }.getOrNull() ?: return
-        history.put(id,json("id" to id,"seq" to item.getLong("seq"),"text" to plaintext,"time" to item.getLong("created_at"),
+        val media = if (attachment.isEmpty()) null else runCatching { JSONObject(plaintext) }.getOrNull()
+            ?.takeIf { it.optString("id") == attachment } ?: return
+        history.put(id,json("media" to media,"id" to id,"seq" to item.getLong("seq"),"text" to if (media == null) plaintext else "Медиа","time" to item.getLong("created_at"),
             "mine" to false,"version" to version,"edited" to (version>1)))
     }
 
@@ -417,10 +459,11 @@ internal class MainClient(private val context: Context) {
             peers.getJSONObject(it).node("history").keys().asSequence().mapNotNull { id ->
                 val data=peers.getJSONObject(it).node("history").optJSONObject(id)
                 data?.let { d -> Message(d.optLong("seq"), id, d.optString("text"), d.optLong("time"), d.optBoolean("mine"),
-                    d.optInt("version",1),d.optBoolean("edited"),d.optBoolean("pending")) }
+                    d.optInt("version",1),d.optBoolean("edited"),d.optBoolean("pending"), d.optJSONObject("media")) }
             }.sortedWith(compareBy<Message>{m->m.time}.thenBy{m->m.seq}).toList()
         }
         val chats=history.mapNotNull { (user,log)->log.lastOrNull()?.let { Conversation(user,it,people[user]) } }.sortedByDescending { it.latest.time }
         return AccountView(me,chats,history,people)
     }
 }
+
