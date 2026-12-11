@@ -289,12 +289,14 @@ func TestConcurrentLogin(t *testing.T) {
 	var wait sync.WaitGroup
 	results := make(chan int, 2)
 	for range 2 {
-		wait.Go(func() {
+		wait.Add(1)
+		go func() {
+			defer wait.Done()
 			req := httptest.NewRequest("POST", "https://relay.example/v1/auth/login", strings.NewReader(body))
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 			results <- rec.Code
-		})
+		}()
 	}
 	wait.Wait()
 	close(results)
