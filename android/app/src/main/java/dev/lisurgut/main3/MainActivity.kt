@@ -94,17 +94,20 @@ class AuthDraft : ViewModel() {
     }
 }
 
-private const val authenticatorPackage = "com.beemdevelopment.aegis"
+private const val authenticatorPackage = "com.google.android.apps.authenticator2"
 
 private fun openAuthenticator(context: Context, data: Enrollment? = null) {
-    val launch = if (data == null) context.packageManager.getLaunchIntentForPackage(authenticatorPackage)
-    else Intent(Intent.ACTION_VIEW, Uri.parse(data.uri)).setPackage(authenticatorPackage)
-    if (launch != null) {
+    val launch = context.packageManager.getLaunchIntentForPackage(authenticatorPackage)
+    if (data != null) {
         try {
-            context.startActivity(launch)
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(data.uri)).setPackage(authenticatorPackage))
             return
         } catch (_: ActivityNotFoundException) {
         }
+    }
+    if (launch != null) {
+        context.startActivity(launch)
+        return
     }
 
     val listing = "details?id=$authenticatorPackage"
@@ -254,6 +257,9 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                             val clip=ClipData.newPlainText("Ключ 2FA",data.key)
                             clip.description.extras=android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE",true) }
                             clipboard.setPrimaryClip(clip)
+                            scope.launch {
+                                snackbar.showSnackbar("В Google Authenticator нажми «+» и выбери «Ввести ключ настройки».")
+                            }
                         },
                         next={
                             when {
@@ -405,7 +411,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         "logout" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("Выйти из аккаунта?")},
             dismissButton={TextButton(onClick={actionDialog=""}){Text("Отмена")}},
             confirmButton={TextButton(enabled=!busy,onClick={run{view=withContext(Dispatchers.IO){client.logout()};actionDialog="";resetLogin()}}){Text("Выйти")}})
-        "about" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("main 0.3.0")},
+        "about" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("main 0.3.1")},
             text={Text("Интерфейс на Material 3 в стиле ryNet.")},
             confirmButton={TextButton(onClick={actionDialog=""}){Text("Закрыть")}})
     }
@@ -431,7 +437,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         stage==1 -> "Ввести код"; else -> "Облачный пароль" }
     val supporting=when { signup && stage==0 -> "Выбери юзернейм для входа."
         signup -> "Подтверди настройку шестизначным кодом."; stage==0 -> "Введи свой юзернейм."
-        stage==1 -> "Открой аутентификатор и введи код для @${normalize(username)}."
+        stage==1 -> "Введи код для @${normalize(username)} из Google Authenticator."
         else -> "На аккаунте @${normalize(username)} включён облачный пароль." }
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal=24.dp, vertical=20.dp),
         horizontalAlignment=Alignment.CenterHorizontally) {
@@ -450,7 +456,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                 icon=if(signup) null else { { RynetAvatar(username,avatar,32) } })
             1 -> {
                 FilledTonalButton(onClick={authenticator(enrollment)}, enabled=!busy, modifier=Modifier.fillMaxWidth()) {
-                    Text("Открыть аутентификатор")
+                    Text("Открыть Google Authenticator")
                 }
                 if (signup && enrollment != null) {
                     TextButton(onClick={copyKey(enrollment)}, enabled=!busy) { Text("Скопировать ключ") }

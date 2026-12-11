@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <queries>
-        <package android:name="com.beemdevelopment.aegis"/>
+        <package android:name="com.google.android.apps.authenticator2"/>
     </queries>
     <application android:allowBackup="false" android:label="main" android:usesCleartextTraffic="false"
         android:icon="@drawable/icon" android:theme="@style/AppTheme">
