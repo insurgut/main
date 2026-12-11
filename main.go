@@ -45,6 +45,10 @@ CREATE INDEX IF NOT EXISTS enrollments_expiry ON enrollments(expires);
 CREATE TABLE IF NOT EXISTS sessions (token BLOB PRIMARY KEY, owner TEXT NOT NULL REFERENCES accounts(name), expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS sessions_owner ON sessions(owner, expires);
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires);
+CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY CHECK(id BETWEEN 100 AND 999), owner TEXT NOT NULL UNIQUE REFERENCES accounts(name), show_online INTEGER NOT NULL DEFAULT 0 CHECK(show_online IN (0,1)));
+CREATE TABLE IF NOT EXISTS android_keys (owner TEXT PRIMARY KEY REFERENCES accounts(name), encryption TEXT NOT NULL, signature TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS presence_sessions (token BLOB PRIMARY KEY REFERENCES sessions(token) ON DELETE CASCADE, expires INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS presence_expiry ON presence_sessions(expires);
 CREATE TABLE IF NOT EXISTS limits (id TEXT PRIMARY KEY, hits INTEGER NOT NULL, expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS limits_expiry ON limits(expires);
 CREATE TABLE IF NOT EXISTS bundles (owner TEXT PRIMARY KEY REFERENCES accounts(name), identity BLOB NOT NULL, body BLOB NOT NULL);
@@ -57,6 +61,7 @@ CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, send
 CREATE UNIQUE INDEX IF NOT EXISTS messages_attachment ON messages(attachment) WHERE attachment <> '';
 CREATE INDEX IF NOT EXISTS messages_sender ON messages(sender,seq);
 CREATE INDEX IF NOT EXISTS messages_recipient ON messages(recipient,seq);
+CREATE INDEX IF NOT EXISTS messages_participants ON messages(sender,recipient);
 `
 
 type service struct {
@@ -193,6 +198,11 @@ func openService(root, domain, origin string) (*service, error) {
 	if _, err = db.Exec(schema); err != nil {
 		return nil, err
 	}
+	if _, err = db.Exec(`INSERT INTO profiles(id,owner)
+        SELECT (SELECT COALESCE(max(id),99) FROM profiles) + row_number() OVER (ORDER BY a.rowid), a.name
+        FROM accounts a WHERE NOT EXISTS(SELECT 1 FROM profiles p WHERE p.owner=a.name)`); err != nil {
+		return nil, err
+	}
 	if err = os.Chmod(dbPath, 0600); err != nil {
 		return nil, err
 	}
@@ -274,6 +284,13 @@ func (s *service) routes() http.Handler {
 	m.HandleFunc("POST /v1/messages", s.authorize(s.sendMessage))
 	m.HandleFunc("GET /v1/messages", s.authorize(s.messages))
 	m.HandleFunc("GET /v1/events", s.authorize(s.events))
+	m.HandleFunc("GET /v1/me", s.authorize(s.userProfile))
+	m.HandleFunc("PUT /v1/me/encryption-key", s.authorize(s.putAndroidKey))
+	m.HandleFunc("GET /v1/encryption-keys/{identifier}", s.authorize(s.androidKey))
+	m.HandleFunc("GET /v1/users/{identifier}", s.authorize(s.userProfile))
+	m.HandleFunc("GET /v1/users/id/{identifier}", s.authorize(s.userProfile))
+	m.HandleFunc("PUT /v1/me/privacy", s.authorize(s.setPrivacy))
+	m.HandleFunc("POST /v1/me/presence", s.authorize(s.heartbeat))
 	m.HandleFunc("POST /v1/files/{username}", s.authorize(s.upload))
 	m.HandleFunc("GET /v1/file/{id}", s.authorize(s.download))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -594,6 +611,21 @@ func (s *service) activate(w http.ResponseWriter, r *http.Request) {
 	}
 	if changed != 1 {
 		reject(w, 409, "username_unavailable")
+		return
+	}
+	result, err = tx.ExecContext(r.Context(), `INSERT INTO profiles(id,owner)
+        SELECT COALESCE(max(id),99)+1,? FROM profiles HAVING COALESCE(max(id),99)<999`, name)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	changed, err = result.RowsAffected()
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if changed != 1 {
+		reject(w, 409, "account_id_capacity")
 		return
 	}
 	s.commitSession(w, r, tx, name, 201)
@@ -1434,7 +1466,7 @@ func (s *service) removeFiles(ctx context.Context, ids []string) error {
 
 func (s *service) sweep(ctx context.Context, startup bool) error {
 	now := s.stamp()
-	_, err := s.db.ExecContext(ctx, `DELETE FROM enrollments WHERE expires<=?; DELETE FROM sessions WHERE expires<=?; DELETE FROM limits WHERE expires<=?`, now, now, now)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM enrollments WHERE expires<=?; DELETE FROM sessions WHERE expires<=?; DELETE FROM limits WHERE expires<=?; DELETE FROM presence_sessions WHERE expires<=?`, now, now, now, now)
 	if err != nil {
 		return err
 	}
@@ -1464,4 +1496,188 @@ func (s *service) sweep(ctx context.Context, startup bool) error {
 			return nil
 		}
 	}
+}
+
+type profileInfo struct {
+	ID         int    `json:"id"`
+	Username   string `json:"username"`
+	Online     *bool  `json:"online"`
+	HasChat    bool   `json:"has_chat"`
+	KeysReady  bool   `json:"keys_ready"`
+	ShowOnline *bool  `json:"show_online,omitempty"`
+}
+
+const presenceLifetime = 45
+
+func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
+	owner := active(r).owner
+	target := r.PathValue("identifier")
+	self := target == ""
+	if self {
+		target = owner
+	}
+	if !s.limit(w, r, "profiles:"+owner, 180, 60) {
+		return
+	}
+	const fields = `SELECT p.id,p.owner,p.show_online,
+        EXISTS(SELECT 1 FROM presence_sessions live JOIN sessions token ON token.token=live.token
+            WHERE token.owner=p.owner AND token.expires>? AND live.expires>?),
+        EXISTS(SELECT 1 FROM messages WHERE sender=? AND recipient=p.owner) OR
+            EXISTS(SELECT 1 FROM messages WHERE sender=p.owner AND recipient=?),
+        (EXISTS(SELECT 1 FROM bundles b WHERE b.owner=p.owner) OR EXISTS(SELECT 1 FROM android_keys k WHERE k.owner=p.owner))
+        FROM profiles p WHERE `
+	now := s.stamp()
+	var row *sql.Row
+	id, parseErr := strconv.Atoi(target)
+	if strings.HasPrefix(r.Pattern, "GET /v1/users/id/") {
+		if len(target) != 3 || parseErr != nil || id < 100 || id > 999 {
+			reject(w, 400, "invalid_identifier")
+			return
+		}
+		row = s.db.QueryRowContext(r.Context(), fields+"p.id=?", now, now, owner, owner, id)
+	} else if usernamePattern.MatchString(target) {
+		row = s.db.QueryRowContext(r.Context(), fields+"p.owner=?", now, now, owner, owner, target)
+	} else {
+		reject(w, 400, "invalid_identifier")
+		return
+	}
+	var reply profileInfo
+	var visible, online bool
+	err := row.Scan(&reply.ID, &reply.Username, &visible, &online, &reply.HasChat, &reply.KeysReady)
+	if errors.Is(err, sql.ErrNoRows) {
+		reject(w, 404, "user_unavailable")
+		return
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if visible {
+		reply.Online = &online
+	}
+	if reply.Username == owner {
+		reply.ShowOnline = &visible
+		reply.HasChat = false
+	}
+	write(w, 200, reply)
+}
+
+func (s *service) setPrivacy(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		ShowOnline *bool `json:"show_online"`
+	}
+	if !readJSON(w, r, 1024, &in) {
+		return
+	}
+	if in.ShowOnline == nil {
+		reject(w, 400, "invalid_privacy")
+		return
+	}
+	sess := active(r)
+	if !s.limit(w, r, "privacy:"+sess.owner, 30, 60) {
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `UPDATE profiles SET show_online=? WHERE owner=?`, *in.ShowOnline, sess.owner)
+	if err == nil && !*in.ShowOnline {
+		_, err = tx.ExecContext(ctx, `DELETE FROM presence_sessions WHERE token IN (SELECT token FROM sessions WHERE owner=?)`, sess.owner)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, map[string]bool{"show_online": *in.ShowOnline})
+}
+
+func (s *service) heartbeat(w http.ResponseWriter, r *http.Request) {
+	sess := active(r)
+	if !s.limit(w, r, "presence:"+sess.owner, 30, 60) {
+		return
+	}
+	now := s.stamp()
+	_, err := s.db.ExecContext(r.Context(), `INSERT INTO presence_sessions(token,expires)
+       SELECT token,? FROM sessions s JOIN profiles p ON p.owner=s.owner
+       WHERE s.token=? AND s.expires>? AND p.show_online=1
+       ON CONFLICT(token) DO UPDATE SET expires=excluded.expires`, now+presenceLifetime, sess.token, now)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+type androidKeyBundle struct {
+	Encryption string `json:"encryption_key"`
+	Signature  string `json:"signature_key"`
+}
+
+func validPublicBundleField(v string) bool {
+	if len(v) < 32 || len(v) > 4096 {
+		return false
+	}
+	decoded, err := base64.StdEncoding.Strict().DecodeString(v)
+	return err == nil && len(decoded) >= 32 && base64.StdEncoding.EncodeToString(decoded) == v
+}
+
+func (s *service) putAndroidKey(w http.ResponseWriter, r *http.Request) {
+	owner := active(r).owner
+	if !s.limit(w, r, "android_key:"+owner, 15, 3600) {
+		return
+	}
+	var key androidKeyBundle
+	if !readJSON(w, r, 9<<10, &key) {
+		return
+	}
+	if !validPublicBundleField(key.Encryption) || !validPublicBundleField(key.Signature) {
+		reject(w, 400, "invalid_bundle")
+		return
+	}
+	result, err := s.db.ExecContext(r.Context(), `INSERT INTO android_keys(owner,encryption,signature) VALUES(?,?,?)
+        ON CONFLICT(owner) DO UPDATE SET owner=excluded.owner
+        WHERE encryption=excluded.encryption AND signature=excluded.signature`, owner, key.Encryption, key.Signature)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if n == 0 {
+		reject(w, 409, "identity_locked")
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (s *service) androidKey(w http.ResponseWriter, r *http.Request) {
+	target := r.PathValue("identifier")
+	if !usernamePattern.MatchString(target) {
+		reject(w, 400, "invalid_identifier")
+		return
+	}
+	if !s.limit(w, r, "android_lookup:"+active(r).owner, 240, 60) {
+		return
+	}
+	var key androidKeyBundle
+	err := s.db.QueryRowContext(r.Context(), `SELECT encryption,signature FROM android_keys WHERE owner=?`, target).Scan(&key.Encryption, &key.Signature)
+	if errors.Is(err, sql.ErrNoRows) {
+		reject(w, 404, "keys_unavailable")
+		return
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, key)
 }

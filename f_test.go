@@ -357,3 +357,92 @@ func TestExpiryAndPartialRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestPublicProfiles(t *testing.T) {
+	f := fixture{t: t}
+	f.tick.Store(1800000000)
+	root := t.TempDir()
+	s, err := openService(root, "relay.example", "https://relay.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s = s
+	defer func() { f.s.close() }()
+	f.s.now = func() time.Time { return time.Unix(f.tick.Load(), 0) }
+	alice, _ := f.signup("alice", "")
+	bob, _ := f.signup("bob", "")
+	eve, _ := f.signup("eve", "")
+	f.request("GET", "/v1/me", "", nil, 401, nil)
+	f.request("GET", "/v1/users/bob", "", nil, 401, nil)
+	f.request("GET", "/v1/users/no_such_user", alice, nil, 404, nil)
+	var data map[string]any
+	f.request("GET", "/v1/users/bob", alice, nil, 200, &data)
+	if data["id"] != float64(101) || data["online"] != nil || data["has_chat"] != false || len(data) != 5 {
+		t.Fatal(data)
+	}
+	f.request("GET", "/v1/users/id/101", alice, nil, 200, &data)
+	f.request("POST", "/v1/me/presence", bob, nil, 204, nil)
+	f.request("GET", "/v1/users/bob", alice, nil, 200, &data)
+	if data["online"] != nil {
+		t.Fatal(data)
+	}
+	f.request("PUT", "/v1/me/privacy", bob, map[string]bool{"show_online": true}, 200, nil)
+	f.request("GET", "/v1/users/bob", alice, nil, 200, &data)
+	if data["online"] != false {
+		t.Fatal(data)
+	}
+	f.request("POST", "/v1/me/presence", bob, nil, 204, nil)
+	f.request("GET", "/v1/users/bob", alice, nil, 200, &data)
+	if data["online"] != true {
+		t.Fatal(data)
+	}
+	f.tick.Add(presenceLifetime)
+	f.request("GET", "/v1/users/bob", alice, nil, 200, &data)
+	if data["online"] != false {
+		t.Fatal(data)
+	}
+	f.request("POST", "/v1/me/presence", bob, nil, 204, nil)
+	f.request("PUT", "/v1/me/privacy", bob, map[string]bool{"show_online": false}, 200, nil)
+	f.request("GET", "/v1/users/bob", alice, nil, 200, &data)
+	if data["online"] != nil {
+		t.Fatal(data)
+	}
+	f.request("POST", "/v1/messages", alice, map[string]any{"recipient": "bob", "client_id": "test-profile-001", "ciphertext": random(32)}, 201, nil)
+	f.request("GET", "/v1/users/bob", eve, nil, 200, &data)
+	if data["has_chat"] != false {
+		t.Fatal(data)
+	}
+	f.request("GET", "/v1/users/bob", alice, nil, 200, &data)
+	if data["has_chat"] != true {
+		t.Fatal(data)
+	}
+	f.request("GET", "/v1/users/alice", bob, nil, 200, &data)
+	if data["has_chat"] != true {
+		t.Fatal(data)
+	}
+	f.request("GET", "/v1/me", bob, nil, 200, &data)
+	if data["show_online"] != false || data["id"] != float64(101) {
+		t.Fatal(data)
+	}
+	f.request("PUT", "/v1/me/privacy", bob, map[string]bool{"show_online": true}, 200, nil)
+	f.request("POST", "/v1/me/presence", bob, nil, 204, nil)
+	f.request("POST", "/v1/auth/logout", bob, nil, 204, nil)
+	f.request("GET", "/v1/users/bob", alice, nil, 200, &data)
+	if data["online"] != false {
+		t.Fatal(data)
+	}
+
+	if _, err := s.db.Exec("DROP TABLE profiles"); err != nil {
+		t.Fatal(err)
+	}
+	s.close()
+	f.s, err = openService(root, "relay.example", "https://relay.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.s.now = func() time.Time { return time.Unix(f.tick.Load(), 0) }
+	f.request("GET", "/v1/users/bob", alice, nil, 200, &data)
+	if data["id"] != float64(101) || data["online"] != nil || data["has_chat"] != true {
+		t.Fatal(data)
+	}
+}
