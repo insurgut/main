@@ -39,6 +39,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -60,7 +62,10 @@ class MainActivity : ComponentActivity() {
                 if (dark) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
             } else if (dark) darkColorScheme(primary = Color(0xffdcc4fa), primaryContainer = Color(0xff493064))
                 else lightColorScheme(primary = Color(0xff664487), primaryContainer = Color(0xfff0dcff))
-            val auth = remember { ViewModelProvider(this)[AuthDraft::class.java] }
+            val auth = remember {
+                val factory = viewModelFactory { initializer { AuthDraft() } }
+                ViewModelProvider(this, factory)[AuthDraft::class.java]
+            }
             MaterialTheme(colorScheme=theme) { MainApp(client, auth) }
         }
     }
