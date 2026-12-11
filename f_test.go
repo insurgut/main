@@ -7,6 +7,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -444,5 +446,101 @@ func TestPublicProfiles(t *testing.T) {
 	f.request("GET", "/v1/users/bob", alice, nil, 200, &data)
 	if data["id"] != float64(101) || data["online"] != nil || data["has_chat"] != true {
 		t.Fatal(data)
+	}
+}
+
+func TestStagedLoginProfilesAndRevisions(t *testing.T) {
+	f := fixture{t: t}
+	f.tick.Store(1800000000)
+	s, err := openService(t.TempDir(), "relay.example", "https://relay.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	s.now = func() time.Time { return time.Unix(f.tick.Load(), 0) }
+	f.s = s
+	alice, secret := f.signup("alice", "cloud password long")
+	bob, secretBob := f.signup("bob", "")
+	eve, _ := f.signup("eve", "")
+	f.tick.Add(30)
+	var flow struct {
+		RequiresPassword bool `json:"requires_password"`
+		Ticket           string
+		Token            string
+	}
+	start := map[string]string{"username": "alice", "code": totp(secret, f.tick.Load()/30)}
+	f.request("POST", "/v1/auth/login/start", "", start, 200, &flow)
+	if !flow.RequiresPassword || flow.Token != "" || flow.Ticket == "" {
+		t.Fatal("incorrect first stage")
+	}
+	f.request("POST", "/v1/auth/login/start", "", start, 401, nil)
+	f.request("POST", "/v1/auth/login/password", "", map[string]string{"ticket": flow.Ticket, "password": "wrong"}, 401, nil)
+	f.request("POST", "/v1/auth/login/password", "", map[string]string{"ticket": flow.Ticket, "password": "cloud password long"}, 200, &flow)
+	f.request("POST", "/v1/auth/login/password", "", map[string]string{"ticket": flow.Ticket, "password": "cloud password long"}, 401, nil)
+	if flow.Token == "" {
+		t.Fatal("no session")
+	}
+	flow.Token = ""
+	flow.RequiresPassword = false
+	f.request("POST", "/v1/auth/login/start", "", map[string]string{"username": "bob", "code": totp(secretBob, f.tick.Load()/30)}, 200, &flow)
+	if flow.Token == "" || flow.RequiresPassword {
+		t.Fatal("unneeded password prompt")
+	}
+	f.request("PUT", "/v1/me/nickname", alice, map[string]string{"nickname": "Алиса"}, 200, nil)
+	f.request("PUT", "/v1/me/avatar", alice, []byte("not an image"), 400, nil)
+	var imageBytes bytes.Buffer
+	if err := png.Encode(&imageBytes, image.NewRGBA(image.Rect(0, 0, 64, 64))); err != nil {
+		t.Fatal(err)
+	}
+	f.request("PUT", "/v1/me/avatar", alice, imageBytes.Bytes(), 200, nil)
+	var profile map[string]any
+	f.request("GET", "/v1/users/alice", bob, nil, 200, &profile)
+	if profile["nickname"] != "Алиса" || !strings.HasSuffix(profile["avatar_url"].(string), "/v1/avatars/alice") || profile["has_password"] != nil {
+		t.Fatal(profile)
+	}
+	var avatar []byte
+	f.request("GET", "/v1/avatars/alice", "", nil, 200, &avatar)
+	if _, err := png.Decode(bytes.NewReader(avatar)); err != nil {
+		t.Fatal(err)
+	}
+	f.request("DELETE", "/v1/me/avatar", alice, nil, 204, nil)
+	f.request("GET", "/v1/avatars/alice", "", nil, 404, nil)
+	v3 := map[string]string{"encryption_key": base64.StdEncoding.EncodeToString(random(64)), "signature_key": base64.StdEncoding.EncodeToString(random(65))}
+	f.request("PUT", "/v1/me/encryption-key/v3", alice, v3, 204, nil)
+	f.request("GET", "/v1/encryption-keys/alice", bob, nil, 404, nil)
+	f.request("GET", "/v1/encryption-keys/v3/alice", bob, nil, 200, nil)
+	var sent message
+	f.request("POST", "/v1/messages", alice, map[string]any{"recipient": "bob", "client_id": "test-change-0001", "ciphertext": random(32)}, 201, &sent)
+	path := fmt.Sprintf("/v1/messages/%d", sent.Seq)
+	change := map[string]any{"revision": 1, "ciphertext": random(32)}
+	f.request("PATCH", path, bob, change, 404, nil)
+	f.request("PATCH", path, alice, change, 200, &sent)
+	if sent.Revision != 2 {
+		t.Fatal("revision")
+	}
+	f.request("PATCH", path, alice, change, 200, nil)
+	f.request("PATCH", path, alice, map[string]any{"revision": 1, "ciphertext": random(32)}, 409, nil)
+	var feed struct {
+		Items []message
+		Next  int64 `json:"next_after"`
+	}
+	f.request("GET", "/v1/messages/changes", eve, nil, 200, &feed)
+	if len(feed.Items) != 0 {
+		t.Fatal("leaked edit")
+	}
+	f.request("GET", "/v1/messages/changes", bob, nil, 200, &feed)
+	if len(feed.Items) != 1 || feed.Items[0].Revision != 2 {
+		t.Fatal(feed)
+	}
+	f.request("DELETE", path, bob, nil, 404, nil)
+	f.request("DELETE", path, alice, nil, 204, nil)
+	f.request("DELETE", path, alice, nil, 204, nil)
+	f.request("GET", fmt.Sprintf("/v1/messages/changes?after=%d", feed.Next), bob, nil, 200, &feed)
+	if len(feed.Items) != 1 || !feed.Items[0].Deleted || len(feed.Items[0].Ciphertext) != 0 {
+		t.Fatal(feed)
+	}
+	f.request("GET", "/v1/messages", bob, nil, 200, &feed)
+	if len(feed.Items) != 0 {
+		t.Fatal("deleted message returned")
 	}
 }

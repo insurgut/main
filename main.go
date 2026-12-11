@@ -18,6 +18,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	"image/png"
 	"io"
 	"log"
 	"net"
@@ -32,6 +35,7 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/coder/websocket"
 	"golang.org/x/crypto/argon2"
@@ -47,6 +51,10 @@ CREATE INDEX IF NOT EXISTS sessions_owner ON sessions(owner, expires);
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires);
 CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY CHECK(id BETWEEN 100 AND 999), owner TEXT NOT NULL UNIQUE REFERENCES accounts(name), show_online INTEGER NOT NULL DEFAULT 0 CHECK(show_online IN (0,1)));
 CREATE TABLE IF NOT EXISTS android_keys (owner TEXT PRIMARY KEY REFERENCES accounts(name), encryption TEXT NOT NULL, signature TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS login_steps (ticket BLOB PRIMARY KEY, owner TEXT NOT NULL REFERENCES accounts(name), expires INTEGER NOT NULL);
+CREATE INDEX IF NOT EXISTS login_steps_expiration ON login_steps(expires);
+CREATE TABLE IF NOT EXISTS profile_details (owner TEXT PRIMARY KEY REFERENCES accounts(name), nickname TEXT NOT NULL DEFAULT '', avatar BLOB);
+CREATE TABLE IF NOT EXISTS android_keys_v3 (owner TEXT PRIMARY KEY REFERENCES accounts(name), encryption TEXT NOT NULL, signature TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS presence_sessions (token BLOB PRIMARY KEY REFERENCES sessions(token) ON DELETE CASCADE, expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS presence_expiry ON presence_sessions(expires);
 CREATE TABLE IF NOT EXISTS limits (id TEXT PRIMARY KEY, hits INTEGER NOT NULL, expires INTEGER NOT NULL);
@@ -58,6 +66,10 @@ CREATE TABLE IF NOT EXISTS files (id TEXT PRIMARY KEY, owner TEXT NOT NULL REFER
 CREATE INDEX IF NOT EXISTS files_expiry ON files(expires);
 CREATE INDEX IF NOT EXISTS files_owner ON files(owner,expires);
 CREATE TABLE IF NOT EXISTS messages (seq INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL REFERENCES accounts(name), recipient TEXT NOT NULL REFERENCES accounts(name), client_id TEXT NOT NULL, body BLOB NOT NULL, attachment TEXT NOT NULL, created INTEGER NOT NULL, UNIQUE(sender,client_id));
+CREATE TABLE IF NOT EXISTS message_versions (seq INTEGER PRIMARY KEY REFERENCES messages(seq), revision INTEGER NOT NULL, deleted INTEGER NOT NULL, changed_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS message_changes (cursor INTEGER PRIMARY KEY AUTOINCREMENT, seq INTEGER NOT NULL REFERENCES messages(seq), sender TEXT NOT NULL, recipient TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS changes_sender ON message_changes(sender,cursor);
+CREATE INDEX IF NOT EXISTS changes_recipient ON message_changes(recipient,cursor);
 CREATE UNIQUE INDEX IF NOT EXISTS messages_attachment ON messages(attachment) WHERE attachment <> '';
 CREATE INDEX IF NOT EXISTS messages_sender ON messages(sender,seq);
 CREATE INDEX IF NOT EXISTS messages_recipient ON messages(recipient,seq);
@@ -271,11 +283,17 @@ func (s *service) routes() http.Handler {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.3.0"})
 	})
 	m.HandleFunc("POST /v1/auth/enroll", s.enroll)
 	m.HandleFunc("POST /v1/auth/activate", s.activate)
 	m.HandleFunc("POST /v1/auth/login", s.login)
+	m.HandleFunc("POST /v1/auth/login/start", s.stepLogin)
+	m.HandleFunc("POST /v1/auth/login/password", s.finishLogin)
+	m.HandleFunc("GET /v1/avatars/{identifier}", s.avatar)
+	m.HandleFunc("PUT /v1/me/avatar", s.authorize(s.putAvatar))
+	m.HandleFunc("DELETE /v1/me/avatar", s.authorize(s.deleteAvatar))
+	m.HandleFunc("PUT /v1/me/nickname", s.authorize(s.setNickname))
 	m.HandleFunc("POST /v1/auth/logout", s.authorize(s.logout))
 	m.HandleFunc("PUT /v1/auth/password", s.authorize(s.changePassword))
 	m.HandleFunc("POST /v1/auth/revoke-all", s.authorize(s.revokeAll))
@@ -283,6 +301,12 @@ func (s *service) routes() http.Handler {
 	m.HandleFunc("POST /v1/keys/{username}/claim", s.authorize(s.claimKeys))
 	m.HandleFunc("POST /v1/messages", s.authorize(s.sendMessage))
 	m.HandleFunc("GET /v1/messages", s.authorize(s.messages))
+	m.HandleFunc("GET /v1/messages/changes", s.authorize(s.messageChanges))
+	m.HandleFunc("PATCH /v1/messages/{seq}", s.authorize(s.changeMessage))
+	m.HandleFunc("POST /v1/messages/{seq}/edit", s.authorize(s.changeMessage))
+	m.HandleFunc("DELETE /v1/messages/{seq}", s.authorize(s.changeMessage))
+	m.HandleFunc("PUT /v1/me/encryption-key/v3", s.authorize(s.putAndroidKey))
+	m.HandleFunc("GET /v1/encryption-keys/v3/{identifier}", s.authorize(s.androidKey))
 	m.HandleFunc("GET /v1/events", s.authorize(s.events))
 	m.HandleFunc("GET /v1/me", s.authorize(s.userProfile))
 	m.HandleFunc("PUT /v1/me/encryption-key", s.authorize(s.putAndroidKey))
@@ -839,6 +863,10 @@ func (s *service) changePassword(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
+	if _, err = tx.ExecContext(ctx, `DELETE FROM login_steps WHERE owner=?`, sess.owner); err != nil {
+		internal(w, err)
+		return
+	}
 	s.commitSession(w, r, tx, sess.owner, 200)
 	s.notify(sess.owner)
 }
@@ -1104,6 +1132,9 @@ type message struct {
 	ClientID   string `json:"client_id"`
 	Ciphertext []byte `json:"ciphertext"`
 	Attachment string `json:"attachment_id,omitempty"`
+	Revision   int64  `json:"revision,omitempty"`
+	EditedAt   int64  `json:"edited_at,omitempty"`
+	Deleted    bool   `json:"deleted,omitempty"`
 	Created    int64  `json:"created_at"`
 }
 
@@ -1212,8 +1243,10 @@ func (s *service) messages(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = value
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT `+messageColumns+` FROM messages WHERE sender=? AND seq>?
- UNION ALL SELECT `+messageColumns+` FROM messages WHERE recipient=? AND seq>? ORDER BY seq LIMIT ?`, owner, after, owner, after, limit+1)
+	const fields = `m.seq,m.sender,m.recipient,m.client_id,m.body,m.attachment,m.created,coalesce(v.revision,1),coalesce(v.changed_at,0)`
+	const visible = ` FROM messages m LEFT JOIN message_versions v ON v.seq=m.seq WHERE m.seq>? AND coalesce(v.deleted,0)=0 `
+	rows, err := s.db.QueryContext(r.Context(), `SELECT `+fields+visible+` AND m.sender=?
+     UNION ALL SELECT `+fields+visible+` AND m.recipient=? ORDER BY 1 LIMIT ?`, after, owner, after, owner, limit+1)
 	if err != nil {
 		internal(w, err)
 		return
@@ -1227,7 +1260,7 @@ func (s *service) messages(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		var item message
-		if err := rows.Scan(&item.Seq, &item.Sender, &item.Recipient, &item.ClientID, &item.Ciphertext, &item.Attachment, &item.Created); err != nil {
+		if err := rows.Scan(&item.Seq, &item.Sender, &item.Recipient, &item.ClientID, &item.Ciphertext, &item.Attachment, &item.Created, &item.Revision, &item.EditedAt); err != nil {
 			internal(w, err)
 			return
 		}
@@ -1466,7 +1499,7 @@ func (s *service) removeFiles(ctx context.Context, ids []string) error {
 
 func (s *service) sweep(ctx context.Context, startup bool) error {
 	now := s.stamp()
-	_, err := s.db.ExecContext(ctx, `DELETE FROM enrollments WHERE expires<=?; DELETE FROM sessions WHERE expires<=?; DELETE FROM limits WHERE expires<=?; DELETE FROM presence_sessions WHERE expires<=?`, now, now, now, now)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM enrollments WHERE expires<=?; DELETE FROM sessions WHERE expires<=?; DELETE FROM limits WHERE expires<=?; DELETE FROM presence_sessions WHERE expires<=?; DELETE FROM login_steps WHERE expires<=?`, now, now, now, now, now)
 	if err != nil {
 		return err
 	}
@@ -1499,12 +1532,15 @@ func (s *service) sweep(ctx context.Context, startup bool) error {
 }
 
 type profileInfo struct {
-	ID         int    `json:"id"`
-	Username   string `json:"username"`
-	Online     *bool  `json:"online"`
-	HasChat    bool   `json:"has_chat"`
-	KeysReady  bool   `json:"keys_ready"`
-	ShowOnline *bool  `json:"show_online,omitempty"`
+	ID          int    `json:"id"`
+	Username    string `json:"username"`
+	Online      *bool  `json:"online"`
+	HasChat     bool   `json:"has_chat"`
+	KeysReady   bool   `json:"keys_ready"`
+	ShowOnline  *bool  `json:"show_online,omitempty"`
+	HasPassword *bool  `json:"has_password,omitempty"`
+	Nickname    string `json:"nickname,omitempty"`
+	AvatarURL   string `json:"avatar_url,omitempty"`
 }
 
 const presenceLifetime = 45
@@ -1524,8 +1560,10 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
             WHERE token.owner=p.owner AND token.expires>? AND live.expires>?),
         EXISTS(SELECT 1 FROM messages WHERE sender=? AND recipient=p.owner) OR
             EXISTS(SELECT 1 FROM messages WHERE sender=p.owner AND recipient=?),
-        (EXISTS(SELECT 1 FROM bundles b WHERE b.owner=p.owner) OR EXISTS(SELECT 1 FROM android_keys k WHERE k.owner=p.owner))
-        FROM profiles p WHERE `
+        (EXISTS(SELECT 1 FROM bundles b WHERE b.owner=p.owner) OR EXISTS(SELECT 1 FROM android_keys k WHERE k.owner=p.owner)
+            OR EXISTS(SELECT 1 FROM android_keys_v3 k WHERE k.owner=p.owner)),
+        COALESCE(d.nickname,''),d.avatar IS NOT NULL,a.password IS NOT NULL
+        FROM profiles p JOIN accounts a ON a.name=p.owner LEFT JOIN profile_details d ON d.owner=p.owner WHERE `
 	now := s.stamp()
 	var row *sql.Row
 	id, parseErr := strconv.Atoi(target)
@@ -1542,8 +1580,8 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var reply profileInfo
-	var visible, online bool
-	err := row.Scan(&reply.ID, &reply.Username, &visible, &online, &reply.HasChat, &reply.KeysReady)
+	var visible, online, avatar, password bool
+	err := row.Scan(&reply.ID, &reply.Username, &visible, &online, &reply.HasChat, &reply.KeysReady, &reply.Nickname, &avatar, &password)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "user_unavailable")
 		return
@@ -1555,7 +1593,11 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 	if visible {
 		reply.Online = &online
 	}
+	if avatar {
+		reply.AvatarURL = s.origin + "/v1/avatars/" + reply.Username
+	}
 	if reply.Username == owner {
+		reply.HasPassword = &password
 		reply.ShowOnline = &visible
 		reply.HasChat = false
 	}
@@ -1641,7 +1683,11 @@ func (s *service) putAndroidKey(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400, "invalid_bundle")
 		return
 	}
-	result, err := s.db.ExecContext(r.Context(), `INSERT INTO android_keys(owner,encryption,signature) VALUES(?,?,?)
+	table := "android_keys"
+	if strings.HasSuffix(r.Pattern, "/v3") {
+		table = "android_keys_v3"
+	}
+	result, err := s.db.ExecContext(r.Context(), `INSERT INTO `+table+`(owner,encryption,signature) VALUES(?,?,?)
         ON CONFLICT(owner) DO UPDATE SET owner=excluded.owner
         WHERE encryption=excluded.encryption AND signature=excluded.signature`, owner, key.Encryption, key.Signature)
 	if err != nil {
@@ -1670,7 +1716,11 @@ func (s *service) androidKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var key androidKeyBundle
-	err := s.db.QueryRowContext(r.Context(), `SELECT encryption,signature FROM android_keys WHERE owner=?`, target).Scan(&key.Encryption, &key.Signature)
+	table := "android_keys"
+	if strings.Contains(r.Pattern, "/v3/") {
+		table = "android_keys_v3"
+	}
+	err := s.db.QueryRowContext(r.Context(), `SELECT encryption,signature FROM `+table+` WHERE owner=?`, target).Scan(&key.Encryption, &key.Signature)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "keys_unavailable")
 		return
@@ -1680,4 +1730,379 @@ func (s *service) androidKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write(w, 200, key)
+}
+
+func (s *service) stepLogin(w http.ResponseWriter, r *http.Request) {
+	if !s.limit(w, r, "login:"+peerAddress(r), 300, 300) {
+		return
+	}
+	var in struct {
+		Username string `json:"username"`
+		Code     string `json:"code"`
+	}
+	if !readJSON(w, r, 1024, &in) {
+		return
+	}
+	if !usernamePattern.MatchString(in.Username) {
+		reject(w, 401, "invalid_credentials")
+		return
+	}
+	ctx := r.Context()
+	var encrypted, password []byte
+	var last int64
+	err := s.db.QueryRowContext(ctx, `SELECT secret,password,last_step FROM accounts WHERE name=?`, in.Username).Scan(&encrypted, &password, &last)
+	if errors.Is(err, sql.ErrNoRows) {
+		reject(w, 401, "invalid_credentials")
+		return
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if !s.limit(w, r, "user:"+in.Username, 8, 300) {
+		return
+	}
+	secret, err := s.openSecret(in.Username, encrypted)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	step, valid := verifyTOTP(secret, in.Code, s.stamp(), last)
+	clear(secret)
+	if !valid {
+		reject(w, 401, "invalid_credentials")
+		return
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	defer tx.Rollback()
+	row, err := tx.ExecContext(ctx, `UPDATE accounts SET last_step=? WHERE name=? AND last_step<? AND password IS ?`, step, in.Username, step, password)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	changed, err := row.RowsAffected()
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if changed != 1 {
+		reject(w, 401, "invalid_credentials")
+		return
+	}
+	if len(password) == 0 {
+		s.commitSession(w, r, tx, in.Username, 200)
+		return
+	}
+	ticket, digest := mintToken()
+	expires := s.stamp() + 180
+	if _, err = tx.ExecContext(ctx, `DELETE FROM login_steps WHERE owner=?`, in.Username); err == nil {
+		_, err = tx.ExecContext(ctx, `INSERT INTO login_steps(ticket,owner,expires) VALUES(?,?,?)`, digest, in.Username, expires)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, map[string]any{"requires_password": true, "ticket": ticket, "expires_at": expires})
+}
+
+func (s *service) finishLogin(w http.ResponseWriter, r *http.Request) {
+	if !s.limit(w, r, "login:"+peerAddress(r), 300, 300) {
+		return
+	}
+	var in struct {
+		Ticket   string `json:"ticket"`
+		Password string `json:"password"`
+	}
+	if !readJSON(w, r, 2048, &in) {
+		return
+	}
+	digest, valid := tokenDigest(in.Ticket)
+	if !valid || len(in.Password) > 256 {
+		reject(w, 401, "invalid_credentials")
+		return
+	}
+	ctx := r.Context()
+	var name string
+	var password []byte
+	err := s.db.QueryRowContext(ctx, `SELECT l.owner,a.password FROM login_steps l JOIN accounts a ON a.name=l.owner WHERE l.ticket=? AND l.expires>?`, digest, s.stamp()).Scan(&name, &password)
+	if errors.Is(err, sql.ErrNoRows) {
+		reject(w, 401, "login_step_expired")
+		return
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if !s.limit(w, r, "password:"+hex.EncodeToString(digest), 5, 180) || !s.reservePassword(w) {
+		return
+	}
+	ok := len(password) > 0 && passwordMatches(in.Password, password)
+	<-s.passwords
+	if !ok {
+		reject(w, 401, "invalid_credentials")
+		return
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	defer tx.Rollback()
+	row, err := tx.ExecContext(ctx, `DELETE FROM login_steps WHERE ticket=? AND expires>? AND EXISTS(SELECT 1 FROM accounts WHERE name=? AND password IS ?)`, digest, s.stamp(), name, password)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	changed, err := row.RowsAffected()
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if changed != 1 {
+		reject(w, 401, "login_step_expired")
+		return
+	}
+	s.commitSession(w, r, tx, name, 200)
+}
+
+func (s *service) avatar(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("identifier")
+	if !usernamePattern.MatchString(name) {
+		reject(w, 404, "avatar_unavailable")
+		return
+	}
+	var data []byte
+	err := s.db.QueryRowContext(r.Context(), `SELECT avatar FROM profile_details WHERE owner=? AND avatar IS NOT NULL`, name).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		reject(w, 404, "avatar_unavailable")
+		return
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "private, max-age=30")
+	w.Write(data)
+}
+
+func (s *service) putAvatar(w http.ResponseWriter, r *http.Request) {
+	owner := active(r).owner
+	if !s.limit(w, r, "avatars:"+owner, 12, 3600) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 2<<20)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		reject(w, 413, "avatar_too_large")
+		return
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width < 24 || cfg.Height < 24 || cfg.Width > 512 || cfg.Height > 512 {
+		reject(w, 400, "invalid_avatar")
+		return
+	}
+	picture, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		reject(w, 400, "invalid_avatar")
+		return
+	}
+	var pngBytes bytes.Buffer
+	if err = png.Encode(&pngBytes, picture); err != nil {
+		internal(w, err)
+		return
+	}
+	_, err = s.db.ExecContext(r.Context(), `INSERT INTO profile_details(owner,avatar) VALUES(?,?)
+        ON CONFLICT(owner) DO UPDATE SET avatar=excluded.avatar`, owner, pngBytes.Bytes())
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, map[string]string{"avatar_url": s.origin + "/v1/avatars/" + owner})
+}
+
+func (s *service) deleteAvatar(w http.ResponseWriter, r *http.Request) {
+	_, err := s.db.ExecContext(r.Context(), `UPDATE profile_details SET avatar=NULL WHERE owner=?`, active(r).owner)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (s *service) setNickname(w http.ResponseWriter, r *http.Request) {
+	owner := active(r).owner
+	if !s.limit(w, r, "nickname:"+owner, 30, 3600) {
+		return
+	}
+	var in struct {
+		Nickname *string `json:"nickname"`
+	}
+	if !readJSON(w, r, 1024, &in) {
+		return
+	}
+	if in.Nickname == nil {
+		reject(w, 400, "invalid_nickname")
+		return
+	}
+	value := strings.TrimSpace(*in.Nickname)
+	if len([]rune(value)) > 32 || strings.ContainsFunc(value, func(c rune) bool { return unicode.IsControl(c) || unicode.In(c, unicode.Cf) }) {
+		reject(w, 400, "invalid_nickname")
+		return
+	}
+	_, err := s.db.ExecContext(r.Context(), `INSERT INTO profile_details(owner,nickname) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET nickname=excluded.nickname`, owner, value)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, map[string]string{"nickname": value})
+}
+
+func (s *service) changeMessage(w http.ResponseWriter, r *http.Request) {
+	owner := active(r).owner
+	if !s.limit(w, r, "messages:"+owner, 240, 60) {
+		return
+	}
+	seq, err := strconv.ParseInt(r.PathValue("seq"), 10, 64)
+	if err != nil || seq < 1 {
+		reject(w, 400, "invalid_message")
+		return
+	}
+	removing := r.Method == http.MethodDelete
+	var in struct {
+		Revision   int64  `json:"revision"`
+		Ciphertext []byte `json:"ciphertext"`
+	}
+	if !removing {
+		if !readJSON(w, r, 100<<10, &in) {
+			return
+		}
+		if in.Revision < 1 || len(in.Ciphertext) < 16 || len(in.Ciphertext) > 64<<10 {
+			reject(w, 400, "invalid_message")
+			return
+		}
+	}
+	ctx := r.Context()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	defer tx.Rollback()
+	item := message{Seq: seq, Sender: owner}
+	err = tx.QueryRowContext(ctx, `SELECT m.recipient,m.client_id,m.body,m.attachment,m.created,coalesce(v.revision,1),coalesce(v.changed_at,0),coalesce(v.deleted,0)
+         FROM messages m LEFT JOIN message_versions v ON v.seq=m.seq WHERE m.seq=? AND m.sender=?`, seq, owner).
+		Scan(&item.Recipient, &item.ClientID, &item.Ciphertext, &item.Attachment, &item.Created, &item.Revision, &item.EditedAt, &item.Deleted)
+	if errors.Is(err, sql.ErrNoRows) {
+		reject(w, 404, "message_unavailable")
+		return
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if item.Deleted {
+		if removing {
+			w.WriteHeader(204)
+			return
+		}
+		reject(w, 404, "message_unavailable")
+		return
+	}
+	if !removing {
+		if item.Revision == in.Revision+1 && bytes.Equal(item.Ciphertext, in.Ciphertext) {
+			write(w, 200, item)
+			return
+		}
+		if item.Revision != in.Revision {
+			reject(w, 409, "message_revision_conflict")
+			return
+		}
+		if item.Attachment != "" {
+			reject(w, 409, "attachment_edit_unsupported")
+			return
+		}
+	}
+	item.Revision++
+	item.EditedAt = s.stamp()
+	item.Deleted = removing
+	if removing {
+		item.Ciphertext = []byte{}
+	} else {
+		item.Ciphertext = in.Ciphertext
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE messages SET body=? WHERE seq=?`, item.Ciphertext, seq)
+	if err == nil {
+		_, err = tx.ExecContext(ctx, `INSERT INTO message_versions(seq,revision,deleted,changed_at) VALUES(?,?,?,?)
+            ON CONFLICT(seq) DO UPDATE SET revision=excluded.revision,deleted=excluded.deleted,changed_at=excluded.changed_at`, seq, item.Revision, item.Deleted, item.EditedAt)
+	}
+	if err == nil {
+		_, err = tx.ExecContext(ctx, `INSERT INTO message_changes(seq,sender,recipient) VALUES(?,?,?)`, seq, owner, item.Recipient)
+	}
+	if err == nil && removing && item.Attachment != "" {
+		_, err = tx.ExecContext(ctx, `UPDATE files SET expires=MIN(expires,?) WHERE id=?`, item.EditedAt, item.Attachment)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	s.notify(owner)
+	s.notify(item.Recipient)
+	if removing {
+		w.WriteHeader(204)
+		return
+	}
+	write(w, 200, item)
+}
+
+func (s *service) messageChanges(w http.ResponseWriter, r *http.Request) {
+	owner := active(r).owner
+	cursor := int64(0)
+	if value := r.URL.Query().Get("after"); value != "" {
+		parsed, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || parsed < 0 {
+			reject(w, 400, "invalid_cursor")
+			return
+		}
+		cursor = parsed
+	}
+	rows, err := s.db.QueryContext(r.Context(), `SELECT c.cursor,m.seq,m.sender,m.recipient,m.client_id,m.body,m.attachment,m.created,v.revision,v.changed_at,v.deleted
+         FROM (SELECT * FROM message_changes WHERE sender=? AND cursor>? UNION ALL
+         SELECT * FROM message_changes WHERE recipient=? AND cursor>? ORDER BY cursor LIMIT 51) c
+         JOIN messages m ON m.seq=c.seq JOIN message_versions v ON v.seq=c.seq ORDER BY c.cursor`, owner, cursor, owner, cursor)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	defer rows.Close()
+	items := make([]message, 0, 50)
+	more := false
+	for rows.Next() {
+		if len(items) == 50 {
+			more = true
+			break
+		}
+		var item message
+		if err = rows.Scan(&cursor, &item.Seq, &item.Sender, &item.Recipient, &item.ClientID, &item.Ciphertext, &item.Attachment, &item.Created, &item.Revision, &item.EditedAt, &item.Deleted); err != nil {
+			internal(w, err)
+			return
+		}
+		items = append(items, item)
+	}
+	if err = rows.Err(); err != nil {
+		internal(w, err)
+		return
+	}
+	rows.Close()
+	write(w, 200, map[string]any{"items": items, "next_after": cursor, "has_more": more})
 }
