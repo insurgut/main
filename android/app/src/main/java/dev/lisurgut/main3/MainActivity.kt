@@ -849,8 +849,7 @@ private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boo
     Text("@${person.username}",style=MaterialTheme.typography.bodyLarge,color=Color.White.copy(alpha=.82f))
     if(editing) Text("Перетащи этот блок",style=MaterialTheme.typography.labelMedium,color=Color.White.copy(alpha=.74f))
    }
-   AnimatedVisibility(editing,Modifier.align(Alignment.BottomCenter)){
-    Surface(Modifier.padding(12.dp).fillMaxWidth(),shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.96f)){
+   if(editing) Surface(Modifier.align(Alignment.BottomCenter).padding(12.dp).fillMaxWidth(),shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.96f)){
      Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
       Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
        FilledTonalButton(pickBackground,Modifier.weight(1f)){Icon(Icons.Default.Wallpaper,null);Spacer(Modifier.width(8.dp));Text("Фон")}
@@ -858,7 +857,6 @@ private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boo
       }
       Button({saveLayout(textX,textY);editing=false},Modifier.fillMaxWidth(),enabled=!busy){Icon(Icons.Default.Done,null);Spacer(Modifier.width(8.dp));Text("Сохранить положение")}
      }
-    }
    }
   }
   Column(Modifier.padding(horizontal=16.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
