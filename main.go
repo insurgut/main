@@ -1553,13 +1553,13 @@ type profileInfo struct {
 	BackgroundURL string   `json:"background_url,omitempty"`
 	ProfileTextX  *float64 `json:"profile_text_x,omitempty"`
 	ProfileTextY  *float64 `json:"profile_text_y,omitempty"`
-	AvatarX       float64  `json:"avatar_x"`
-	AvatarY       float64  `json:"avatar_y"`
-	NameX         float64  `json:"name_x"`
-	NameY         float64  `json:"name_y"`
-	UsernameX     float64  `json:"username_x"`
-	UsernameY     float64  `json:"username_y"`
-	Status        string   `json:"status"`
+	AvatarX       *float64 `json:"avatar_x,omitempty"`
+	AvatarY       *float64 `json:"avatar_y,omitempty"`
+	NameX         *float64 `json:"name_x,omitempty"`
+	NameY         *float64 `json:"name_y,omitempty"`
+	UsernameX     *float64 `json:"username_x,omitempty"`
+	UsernameY     *float64 `json:"username_y,omitempty"`
+	Status        string   `json:"status,omitempty"`
 	StatusEmoji   string   `json:"status_emoji,omitempty"`
 }
 
@@ -1584,7 +1584,7 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
             OR EXISTS(SELECT 1 FROM android_keys_v3 k WHERE k.owner=p.owner)),
         COALESCE(d.nickname,''),d.avatar IS NOT NULL,a.password IS NOT NULL,
         pa.background IS NOT NULL,pa.owner IS NOT NULL,COALESCE(pa.text_x,0.5),COALESCE(pa.text_y,0.72),
-        COALESCE(pl.avatar_x,0.5),COALESCE(pl.avatar_y,0.34),COALESCE(pl.name_x,0.5),COALESCE(pl.name_y,0.66),COALESCE(pl.username_x,0.5),COALESCE(pl.username_y,0.78),
+        pl.owner IS NOT NULL,ps.owner IS NOT NULL,COALESCE(pl.avatar_x,0.5),COALESCE(pl.avatar_y,0.34),COALESCE(pl.name_x,0.5),COALESCE(pl.name_y,0.66),COALESCE(pl.username_x,0.5),COALESCE(pl.username_y,0.78),
         COALESCE(ps.mode,'auto'),COALESCE(ps.emoji,''),COALESCE(ps.last_active,0),
         COALESCE((SELECT MAX(created) FROM messages WHERE recipient=p.owner),0),COALESCE((SELECT MAX(created) FROM messages WHERE sender=p.owner),0)
         FROM profiles p JOIN accounts a ON a.name=p.owner LEFT JOIN profile_details d ON d.owner=p.owner
@@ -1609,8 +1609,10 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 	var textX, textY float64
 	var mode string
 	var lastActive, latestIncoming, latestOutgoing int64
+	var layout, statusPresent bool
+	var avatarX,avatarY,nameX,nameY,usernameX,usernameY float64
 	err := row.Scan(&reply.ID, &reply.Username, &visible, &online, &reply.HasChat, &reply.KeysReady, &reply.Nickname, &avatar, &password, &background, &appearance, &textX, &textY,
-		&reply.AvatarX,&reply.AvatarY,&reply.NameX,&reply.NameY,&reply.UsernameX,&reply.UsernameY,&mode,&reply.StatusEmoji,&lastActive,&latestIncoming,&latestOutgoing)
+		&layout,&statusPresent,&avatarX,&avatarY,&nameX,&nameY,&usernameX,&usernameY,&mode,&reply.StatusEmoji,&lastActive,&latestIncoming,&latestOutgoing)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "user_unavailable")
 		return
@@ -1632,9 +1634,8 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		reply.ProfileTextX = &textX
 		reply.ProfileTextY = &textY
 	}
-	age := now-lastActive
-	reply.Status="offline"
-	if mode=="dnd" || (lastActive>0 && age>60 && age<=1200) || (latestIncoming>latestOutgoing && now-latestIncoming>=300 && age<=1200) { reply.Status="dnd" } else if mode=="emoji" && reply.StatusEmoji!="" { reply.Status="custom" } else if lastActive>0 && age<=60 { reply.Status="online" }
+	if layout { reply.AvatarX=&avatarX;reply.AvatarY=&avatarY;reply.NameX=&nameX;reply.NameY=&nameY;reply.UsernameX=&usernameX;reply.UsernameY=&usernameY }
+	if statusPresent { age:=now-lastActive;reply.Status="offline";if mode=="dnd" || (lastActive>0&&age>60&&age<=1200) || (latestIncoming>latestOutgoing&&now-latestIncoming>=300&&age<=1200){reply.Status="dnd"}else if mode=="emoji"&&reply.StatusEmoji!=""{reply.Status="custom"}else if lastActive>0&&age<=60{reply.Status="online"} } else { reply.StatusEmoji="" }
 	if reply.Username == owner {
 		reply.HasPassword = &password
 		reply.ShowOnline = &visible
