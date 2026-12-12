@@ -181,6 +181,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
     var backgroundStamp by remember { mutableIntStateOf(0) }
     var actionDialog by remember { mutableStateOf("") }
     var nick by remember { mutableStateOf("") }
+    var newHandle by remember { mutableStateOf("") }
     var currentPassword by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var settingsCode by remember { mutableStateOf("") }
@@ -274,11 +275,10 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
 
     var mediaTarget by rememberSaveable { mutableStateOf("") }
     var mediaPreview by remember { mutableStateOf<Message?>(null) }
+    var pendingMedia by remember { mutableStateOf<Uri?>(null) }
     val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         val target = mediaTarget
-        if (uri != null && target.isNotBlank()) run {
-            view = withContext(Dispatchers.IO) { client.sendMedia(target, uri) }
-        }
+        if (uri != null && target.isNotBlank()) pendingMedia=uri
     }
     val recorder = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         val target = mediaTarget
@@ -295,7 +295,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
             } catch (_: ActivityNotFoundException) {
                 mediaPicker.launch("audio/*")
             }
-        } else mediaPicker.launch(type)
+        } else mediaPicker.launch(if(type=="camera")"image/*" else type)
     }
     mediaPreview?.let { MediaViewer(client, it) { mediaPreview = null } }
 
@@ -398,15 +398,16 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                 currentPage=="chat" -> {
                     ConversationScreen(view?.history?.get(peer).orEmpty(), composeText, {composeText=it}, busy,
                         peer, view?.people?.get(peer)?.title ?: "@$peer", visibleAvatar(peer),
-                        if (view?.people?.get(peer)?.online == true) "В сети" else "@$peer",
-                        back=::returnBack, profile={openProfile(peer,"chat")}, pick=::pickMedia,
+                        when(view?.people?.get(peer)?.status){"online"->"В сети";"dnd"->"Не беспокоить";"custom"->view?.people?.get(peer)?.statusEmoji.orEmpty();else->"Не в сети"},
+                        back=::returnBack, profile={openProfile(peer,"chat")}, pick=::pickMedia,attachment=pendingMedia,attachmentChanged={pendingMedia=it},
                         thumbnail={message->withContext(Dispatchers.IO){client.mediaThumbnail(message)}}, preview={ mediaPreview=it },
                         send={
                             val owner=peer
                             val text=composeText.trim()
-                            if(text.isNotEmpty()) run {
-                                view=withContext(Dispatchers.IO){client.send(owner,text)}
-                                if(peer==owner && composeText.trim()==text) composeText=""
+                            val media=pendingMedia
+                            if(text.isNotEmpty()||media!=null) run {
+                                view=withContext(Dispatchers.IO){if(media!=null)client.sendMedia(owner,media,text)else client.send(owner,text)}
+                                if(peer==owner && composeText.trim()==text){composeText="";pendingMedia=null}
                             }
                         },
                         edit={ message -> edit=EditTarget(peer,message); revised=message.text },
@@ -417,13 +418,8 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp, vertical=8.dp)) {
                         RynetSection {
                             RynetRow(me.title,"ID ${me.id} · @${me.username}",leading={ RynetAvatar(me.username,avatar,48) },onClick={openProfile(me.username,"settings")})
-                            RynetRow("Изменить аватарку","Видна на экране входа",onClick={picker.launch("image/*")})
-                            if(me.avatar) RynetRow("Убрать аватарку",onClick={run{view=withContext(Dispatchers.IO){client.avatar(null)}; avatarStamp++}})
-                            RynetRow("Изменить ник","Имя, которое увидят в профиле",onClick={nick=me.nickname; actionDialog="nickname"})
                         }
                         RynetSection("Конфиденциальность") {
-                            RynetRow("Статус «в сети»",trailing={Switch(me.showOnline,
-                                onCheckedChange={visible->run{view=withContext(Dispatchers.IO){client.presence(visible)}}},enabled=!busy)})
                             RynetRow(if(me.hasPassword) "Изменить облачный пароль" else "Установить облачный пароль",onClick={
                                 currentPassword=""; newPassword=""; settingsCode=""; actionDialog="password"
                             })
@@ -445,7 +441,9 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                         message=if(person.username==view?.me?.username)null else { {openChat(person.username)} },
                         pickAvatar={picker.launch("image/*")}, pickBackground={backgroundPicker.launch("image/*")},
                         removeBackground={run{view=withContext(Dispatchers.IO){client.profileBackground(null)};backgroundStamp++}},
-                        saveLayout={x,y->run{view=withContext(Dispatchers.IO){client.profileLayout(x,y)}}},
+                        saveLayout={ax,ay,nx,ny,ux,uy->run{view=withContext(Dispatchers.IO){client.profileLayout(ax,ay,nx,ny,ux,uy)}}},
+                        changeName={nick=person.nickname;actionDialog="nickname"},changeUsername={newHandle=person.username;actionDialog="username"},
+                        setStatus={mode,emoji->run{view=withContext(Dispatchers.IO){client.profileStatus(mode,emoji)}}},
                     )
                 }
                 else -> {
@@ -515,6 +513,10 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
             text={RynetField(nick,{nick=it.take(32)},"Ник",Modifier.fillMaxWidth(),supporting="Юзернейм для входа останется прежним")},
             dismissButton={TextButton(onClick={actionDialog=""}){Text("Отмена")}},
             confirmButton={TextButton(enabled=!busy,onClick={run{view=withContext(Dispatchers.IO){client.nickname(nick)}; actionDialog=""}}){Text("Сохранить")}})
+        "username" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("Юзернейм")},
+            text={RynetField(newHandle,{newHandle=normalize(it).take(32)},"Юзернейм",Modifier.fillMaxWidth(),supporting="От 3 до 32 символов: a–z, 0–9 и _")},
+            dismissButton={TextButton(onClick={actionDialog=""}){Text("Отмена")}},
+            confirmButton={TextButton(enabled=!busy&&handlePattern.matches(normalize(newHandle)),onClick={run{view=withContext(Dispatchers.IO){client.username(newHandle)};peer=view?.me?.username.orEmpty();actionDialog=""}}){Text("Сохранить")}})
         "password" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("Облачный пароль")},
             text={Column(verticalArrangement=Arrangement.spacedBy(10.dp)) {
                 if(view?.me?.hasPassword==true) RynetField(currentPassword,{currentPassword=it},"Текущий пароль",Modifier.fillMaxWidth(),kind=KeyboardType.Password)
@@ -531,7 +533,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         "logout" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("Выйти из аккаунта?")},
             dismissButton={TextButton(onClick={actionDialog=""}){Text("Отмена")}},
             confirmButton={TextButton(enabled=!busy,onClick={run{view=withContext(Dispatchers.IO){client.logout()};actionDialog="";resetLogin()}}){Text("Выйти")}})
-        "about" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("main 0.3.6")},
+        "about" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("main 0.3.7")},
             text={Text("Интерфейс на Material 3 в стиле ryNet.")},
             confirmButton={TextButton(onClick={actionDialog=""}){Text("Закрыть")}})
     }
@@ -684,7 +686,7 @@ private fun Chats(
             val chatContent:@Composable ()->Unit={ChatListItem(chat,shape,chosen,onClick={if(selected.isEmpty())open(chat.username)else select(chat)},onLongClick={select(chat)})}
             if(selected.isNotEmpty()) chatContent()
             else {
-                val swipe=rememberSwipeToDismissBoxState(
+                val swipe=key(chat.pinned){rememberSwipeToDismissBoxState(
                     confirmValueChange={value->
                         when(value){
                             SwipeToDismissBoxValue.StartToEnd->pin(chat)
@@ -694,7 +696,7 @@ private fun Chats(
                         false
                     },
                     positionalThreshold={it*.32f},
-                )
+                )}
                 val pinDirection=swipe.dismissDirection==SwipeToDismissBoxValue.StartToEnd
                 SwipeToDismissBox(
                     state=swipe,
@@ -742,13 +744,14 @@ private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boo
             },
             leadingContent={
                 Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    AnimatedVisibility(selected){
+                    AnimatedVisibility(selected,enter=fadeIn(tween(180))+scaleIn(tween(220),initialScale=.5f)+expandHorizontally(tween(220)),exit=fadeOut(tween(130))+scaleOut(tween(160),targetScale=.5f)+shrinkHorizontally(tween(180))){
                         Surface(shape=CircleShape,color=MaterialTheme.colorScheme.primary,contentColor=MaterialTheme.colorScheme.onPrimary,modifier=Modifier.size(24.dp)){
                             Box(contentAlignment=Alignment.Center){Icon(Icons.Default.Check,null,Modifier.size(16.dp))}
                         }
                     }
                     Box(Modifier.size(52.dp)){
                         RynetAvatar(chat.username,avatar,52)
+                        chat.contact?.let{ProfileStatusBadge(it,Modifier.align(Alignment.BottomEnd).size(20.dp))}
                         if(chat.pinned)Surface(
                             modifier=Modifier.size(20.dp).align(Alignment.TopEnd),
                             shape=CircleShape,
@@ -802,27 +805,29 @@ private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boo
 @Composable private fun UserProfile(
  person:Person, avatar:Bitmap?, background:Bitmap?, own:Boolean, busy:Boolean, back:()->Unit,
  message:(()->Unit)?, pickAvatar:()->Unit, pickBackground:()->Unit, removeBackground:()->Unit,
- saveLayout:(Float,Float)->Unit,
+ saveLayout:(Float,Float,Float,Float,Float,Float)->Unit,changeName:()->Unit,changeUsername:()->Unit,setStatus:(String,String)->Unit,
 ){
  val eject=remember(person.username){Animatable(0f)}
  val settle=remember(person.username){Animatable(0f)}
+ val scroll=rememberScrollState()
  var editing by remember(person.username){mutableStateOf(false)}
- var textX by remember(person.username,person.textX){mutableFloatStateOf(person.textX)}
- var textY by remember(person.username,person.textY){mutableFloatStateOf(person.textY)}
+ var ax by remember(person.username,person.avatarX){mutableFloatStateOf(person.avatarX)};var ay by remember(person.username,person.avatarY){mutableFloatStateOf(person.avatarY)}
+ var nx by remember(person.username,person.nameX){mutableFloatStateOf(person.nameX)};var ny by remember(person.username,person.nameY){mutableFloatStateOf(person.nameY)}
+ var ux by remember(person.username,person.usernameX){mutableFloatStateOf(person.usernameX)};var uy by remember(person.username,person.usernameY){mutableFloatStateOf(person.usernameY)}
+ val accent=remember(avatar){avatar?.let{bmp->Color(bmp.getPixel(bmp.width/2,bmp.height/2))}}
  LaunchedEffect(person.username){
   eject.animateTo(1f,tween(210))
   settle.animateTo(1f,spring(dampingRatio=.68f,stiffness=260f))
  }
- Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){
+ Column(Modifier.fillMaxSize().verticalScroll(scroll)){
   BoxWithConstraints(
-   Modifier.fillMaxWidth().height(520.dp).padding(horizontal=12.dp,vertical=10.dp)
+   Modifier.fillMaxWidth().then(Modifier).padding(horizontal=12.dp,vertical=10.dp)
     .graphicsLayer{
      alpha=eject.value
-     translationY=(-150f*(1f-eject.value))
-     scaleX=.56f+.44f*settle.value;scaleY=.56f+.44f*settle.value
-     rotationZ=-10f*(1f-settle.value)
+     translationY=(-70f*(1f-eject.value));scaleX=.78f+.22f*settle.value;scaleY=.78f+.22f*settle.value;rotationZ=-4f*(1f-settle.value)
     }.clip(RoundedCornerShape(32.dp))
-    .background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primaryContainer,MaterialTheme.colorScheme.tertiaryContainer)))
+    .background(Brush.linearGradient(listOf(accent?:MaterialTheme.colorScheme.primaryContainer,(accent?:MaterialTheme.colorScheme.tertiaryContainer).copy(alpha=.72f))))
+    .height(((if(background!=null)(maxWidth*(background.height.toFloat()/background.width)).coerceIn(310.dp,430.dp)else 360.dp)-(scroll.value/7f).dp).coerceAtLeast(250.dp))
   ){
    if(background!=null) Image(background.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.08f),Color.Transparent,Color.Black.copy(alpha=.7f)))))
@@ -832,36 +837,26 @@ private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boo
    if(own) IconButton({editing=!editing},Modifier.align(Alignment.TopEnd).padding(10.dp).background(Color.Black.copy(alpha=.32f),CircleShape),enabled=!busy){
     Icon(if(editing)Icons.Default.Close else Icons.Default.Edit,if(editing)"Закрыть редактирование" else "Изменить профиль",tint=Color.White)
    }
-   Column(
-    Modifier.align(Alignment.TopCenter)
-     .offset{IntOffset(((textX-.5f)*constraints.maxWidth).roundToInt(),(textY*constraints.maxHeight-88.dp.toPx()).roundToInt())}
-     .then(if(editing)Modifier.pointerInput(constraints.maxWidth,constraints.maxHeight){
-      detectDragGestures{change,drag->change.consume();textX=(textX+drag.x/constraints.maxWidth).coerceIn(.08f,.92f);textY=(textY+drag.y/constraints.maxHeight).coerceIn(.22f,.9f)}
-     } else Modifier),
-    horizontalAlignment=Alignment.CenterHorizontally
-   ){
-    Box{
-     RynetAvatar(person.username,avatar,112)
-     if(editing) FilledTonalIconButton(pickAvatar,Modifier.align(Alignment.BottomEnd).size(40.dp)){Icon(Icons.Default.PhotoCamera,"Изменить аватарку")}
-    }
-    Spacer(Modifier.height(12.dp))
-    Text(person.title,style=MaterialTheme.typography.headlineMedium,color=Color.White,maxLines=1)
-    Text("@${person.username}",style=MaterialTheme.typography.bodyLarge,color=Color.White.copy(alpha=.82f))
-    if(editing) Text("Перетащи этот блок",style=MaterialTheme.typography.labelMedium,color=Color.White.copy(alpha=.74f))
+   Box(Modifier.align(Alignment.TopCenter).offset{IntOffset(((ax-.5f)*constraints.maxWidth).roundToInt(),(ay*constraints.maxHeight-56.dp.toPx()).roundToInt())}.then(if(editing)Modifier.pointerInput(constraints.maxWidth,constraints.maxHeight){detectDragGestures{c,d->c.consume();ax=(ax+d.x/constraints.maxWidth).coerceIn(.12f,.88f);ay=(ay+d.y/constraints.maxHeight).coerceIn(.18f,.76f)}}else Modifier)){
+    RynetAvatar(person.username,avatar,112);ProfileStatusBadge(person,Modifier.align(Alignment.BottomEnd));if(editing)FilledTonalIconButton(pickAvatar,Modifier.align(Alignment.TopEnd).size(38.dp)){Icon(Icons.Default.PhotoCamera,"Аватар")}
    }
+   Text(person.title,style=MaterialTheme.typography.headlineMedium,color=Color.White,maxLines=1,modifier=Modifier.align(Alignment.TopCenter).offset{IntOffset(((nx-.5f)*constraints.maxWidth).roundToInt(),(ny*constraints.maxHeight-20.dp.toPx()).roundToInt())}.then(if(editing)Modifier.pointerInput(constraints.maxWidth,constraints.maxHeight){detectDragGestures{c,d->c.consume();nx=(nx+d.x/constraints.maxWidth).coerceIn(.08f,.92f);ny=(ny+d.y/constraints.maxHeight).coerceIn(.12f,.9f)}}else Modifier))
+   Text("@${person.username}",style=MaterialTheme.typography.bodyLarge,color=Color.White.copy(alpha=.82f),modifier=Modifier.align(Alignment.TopCenter).offset{IntOffset(((ux-.5f)*constraints.maxWidth).roundToInt(),(uy*constraints.maxHeight-12.dp.toPx()).roundToInt())}.then(if(editing)Modifier.pointerInput(constraints.maxWidth,constraints.maxHeight){detectDragGestures{c,d->c.consume();ux=(ux+d.x/constraints.maxWidth).coerceIn(.08f,.92f);uy=(uy+d.y/constraints.maxHeight).coerceIn(.12f,.92f)}}else Modifier))
    if(editing) Surface(Modifier.align(Alignment.BottomCenter).padding(12.dp).fillMaxWidth(),shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.96f)){
      Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
       Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
        FilledTonalButton(pickBackground,Modifier.weight(1f)){Icon(Icons.Default.Wallpaper,null);Spacer(Modifier.width(8.dp));Text("Фон")}
        if(person.background) FilledTonalIconButton(removeBackground){Icon(Icons.Default.Delete,"Убрать фон")}
       }
-      Button({saveLayout(textX,textY);editing=false},Modifier.fillMaxWidth(),enabled=!busy){Icon(Icons.Default.Done,null);Spacer(Modifier.width(8.dp));Text("Сохранить положение")}
+      Button({saveLayout(ax,ay,nx,ny,ux,uy);editing=false},Modifier.fillMaxWidth(),enabled=!busy){Icon(Icons.Default.Done,null);Spacer(Modifier.width(8.dp));Text("Сохранить положение")}
      }
    }
   }
   Column(Modifier.padding(horizontal=16.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
-   AssistChip(onClick={},label={Text(if(person.online==true)"В сети" else "Не в сети")},leadingIcon={Icon(Icons.Default.Circle,null,Modifier.size(10.dp))})
    RynetSection("Профиль"){
+    if(own&&editing)RynetRow("Имя",person.title,leading={Icon(Icons.Default.Edit,null)},onClick=changeName)
+    if(own&&editing)RynetRow("Юзернейм","@${person.username}",leading={Icon(Icons.Default.AlternateEmail,null)},onClick=changeUsername)
+    if(own&&editing)RynetRow("Статус",when(person.status){"online"->"В сети";"dnd"->"Не беспокоить";"custom"->person.statusEmoji;else->"Автоматически"},leading={Icon(Icons.Default.Bedtime,null)},onClick={setStatus(if(person.status=="dnd")"auto" else "dnd","")})
     RynetRow("ID",person.id.toString(),leading={Icon(Icons.Default.Badge,null)})
     RynetRow("Юзернейм","@${person.username}",leading={Icon(Icons.Default.AlternateEmail,null)})
    }
@@ -869,6 +864,11 @@ private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boo
    Spacer(Modifier.height(12.dp))
   }
  }
+}
+
+@Composable private fun ProfileStatusBadge(person:Person,modifier:Modifier=Modifier){
+ val c=when(person.status){"online"->Color(0xff35c759);"dnd"->Color(0xffff9f0a);"custom"->MaterialTheme.colorScheme.tertiary;else->Color(0xff8e8e93)}
+ Surface(modifier.size(28.dp),CircleShape,MaterialTheme.colorScheme.surface){Box(Modifier.padding(3.dp).fillMaxSize().background(c,CircleShape),contentAlignment=Alignment.Center){when(person.status){"dnd"->Icon(Icons.Default.Bedtime,null,Modifier.size(14.dp),Color.White);"custom"->Text(person.statusEmoji,fontSize=12.sp);"offline"->Icon(Icons.Default.DoNotDisturb,null,Modifier.size(14.dp),Color.White)}}}
 }
 
 
