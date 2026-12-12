@@ -15,14 +15,26 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -33,6 +45,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,6 +68,7 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -73,7 +92,7 @@ class MainActivity : ComponentActivity() {
 
 private data class Target(val peer: String, val label: String)
 private data class EditTarget(val peer: String, val message: Message)
-private fun time(sec: Long): String = if (sec <= 0) "" else DateTimeFormatter.ofPattern("HH:mm")
+internal fun time(sec: Long): String = if (sec <= 0) "" else DateTimeFormatter.ofPattern("HH:mm")
     .withZone(ZoneId.systemDefault()).format(Instant.ofEpochSecond(sec))
 class AuthDraft : ViewModel() {
     internal var stage by mutableIntStateOf(0)
@@ -94,17 +113,20 @@ class AuthDraft : ViewModel() {
     }
 }
 
-private const val authenticatorPackage = "com.beemdevelopment.aegis"
+private const val authenticatorPackage = "com.google.android.apps.authenticator2"
 
 private fun openAuthenticator(context: Context, data: Enrollment? = null) {
-    val launch = if (data == null) context.packageManager.getLaunchIntentForPackage(authenticatorPackage)
-    else Intent(Intent.ACTION_VIEW, Uri.parse(data.uri)).setPackage(authenticatorPackage)
-    if (launch != null) {
+    val launch = context.packageManager.getLaunchIntentForPackage(authenticatorPackage)
+    if (data != null) {
         try {
-            context.startActivity(launch)
+            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(data.uri)).setPackage(authenticatorPackage))
             return
         } catch (_: ActivityNotFoundException) {
         }
+    }
+    if (launch != null) {
+        context.startActivity(launch)
+        return
     }
 
     val listing = "details?id=$authenticatorPackage"
@@ -126,6 +148,16 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
     return bitmap
 }
 
+@Composable private fun visibleBackground(name: String, stamp: Int = 0): Bitmap? {
+    val handle = normalize(name)
+    var bitmap by remember(handle, stamp) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(handle, stamp) {
+        if (!handlePattern.matches(handle)) return@LaunchedEffect
+        bitmap = withContext(Dispatchers.IO) { loadProfileBackground(handle) }
+    }
+    return bitmap
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun MainApp(client: MainClient, auth: AuthDraft) {
     val context = LocalContext.current
@@ -137,7 +169,6 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
     var page by rememberSaveable { mutableStateOf("chats") }
     var peer by rememberSaveable { mutableStateOf("") }
     var term by rememberSaveable { mutableStateOf("") }
-    var searchUsers by rememberSaveable { mutableStateOf(false) }
     var userMatch by remember { mutableStateOf<Person?>(null) }
     var authStage by auth::stage
     val signup = auth.signup
@@ -147,6 +178,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
     var challenge by auth::challenge
     var enrollment by auth::enrollment
     var avatarStamp by remember { mutableIntStateOf(0) }
+    var backgroundStamp by remember { mutableIntStateOf(0) }
     var actionDialog by remember { mutableStateOf("") }
     var nick by remember { mutableStateOf("") }
     var currentPassword by remember { mutableStateOf("") }
@@ -154,6 +186,11 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
     var settingsCode by remember { mutableStateOf("") }
     var edit by remember { mutableStateOf<EditTarget?>(null) }
     var remove by remember { mutableStateOf<EditTarget?>(null) }
+    var removeChat by remember { mutableStateOf<String?>(null) }
+    var bulkRemove by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var selectedChats by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var archivedView by rememberSaveable { mutableStateOf(false) }
+    var profileBack by rememberSaveable { mutableStateOf("chats") }
     var revised by remember { mutableStateOf("") }
     var composeText by rememberSaveable(peer) { mutableStateOf("") }
 
@@ -174,20 +211,29 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
 
     fun openChat(target: String) {
         if(target==view?.me?.username) return
+        selectedChats=emptySet()
         peer=target
         page="chat"
+        scope.launch { view=withContext(Dispatchers.IO){client.rememberPerson(target)} }
+    }
+    fun openProfile(target:String,origin:String=page){
+        peer=target;profileBack=origin;page="profile"
+        scope.launch { view=withContext(Dispatchers.IO){client.rememberPerson(target)} }
     }
 
     fun returnBack() {
-        if(view == null) {
+        if(selectedChats.isNotEmpty()) selectedChats=emptySet()
+        else if(archivedView) archivedView=false
+        else if(view == null) {
             if (busy) return
             if(authStage>0) auth.start(signup)
             else resetLogin()
-        } else {
+        } else if(page=="profile") page=profileBack
+        else {
             page="chats"; peer=""; userMatch=null; term=""
         }
     }
-    BackHandler(enabled = (view == null && (authStage>0 || signup)) || (view != null && page!="chats")) { returnBack() }
+    BackHandler(enabled = selectedChats.isNotEmpty() || archivedView || (view == null && (authStage>0 || signup)) || (view != null && page!="chats")) { returnBack() }
 
     LaunchedEffect(Unit) {
         try { view = withContext(Dispatchers.IO) { client.restore() } }
@@ -208,10 +254,10 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
             }
         }
     }
-    LaunchedEffect(page, term, searchUsers) {
+    LaunchedEffect(page, term) {
         userMatch=null
         val entered=normalize(term)
-        if(page=="search" && searchUsers && handlePattern.matches(entered)) {
+        if(page=="search" && handlePattern.matches(entered)) {
             delay(380)
             try { userMatch=withContext(Dispatchers.IO) { client.lookup(entered) } }
             catch (cancellation: CancellationException) { throw cancellation }
@@ -222,25 +268,84 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if(uri!=null) run { view=withContext(Dispatchers.IO){client.avatar(uri)}; avatarStamp++ }
     }
+    val backgroundPicker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if(uri!=null) run { view=withContext(Dispatchers.IO){client.profileBackground(uri)}; backgroundStamp++ }
+    }
+
+    var mediaTarget by rememberSaveable { mutableStateOf("") }
+    var mediaPreview by remember { mutableStateOf<Message?>(null) }
+    val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val target = mediaTarget
+        if (uri != null && target.isNotBlank()) run {
+            view = withContext(Dispatchers.IO) { client.sendMedia(target, uri) }
+        }
+    }
+    val recorder = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val target = mediaTarget
+        val uri = result.data?.data
+        if (result.resultCode == android.app.Activity.RESULT_OK && uri != null && target.isNotBlank()) run {
+            view = withContext(Dispatchers.IO) { client.sendMedia(target, uri) }
+        }
+    }
+    fun pickMedia(type: String) {
+        mediaTarget = peer
+        if (type == "record") {
+            try {
+                recorder.launch(Intent(android.provider.MediaStore.Audio.Media.RECORD_SOUND_ACTION))
+            } catch (_: ActivityNotFoundException) {
+                mediaPicker.launch("audio/*")
+            }
+        } else mediaPicker.launch(type)
+    }
+    mediaPreview?.let { MediaViewer(client, it) { mediaPreview = null } }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            if(view!=null) RynetBar(page, view?.people?.get(peer)?.title ?: "@$peer", ::returnBack) {
-                page="search"; userMatch=null
+            if(view!=null && page!="chat" && page!="profile") {
+                if(page=="chats" && selectedChats.isNotEmpty()) {
+                    SelectionTopBar(
+                        selected=selectedChats.size,
+                        allSelected=selectedChats.size==(view?.chats?.count{it.archived==archivedView}?:0),
+                        close={selectedChats=emptySet()},
+                        toggleAll={
+                            val visible=view?.chats.orEmpty().filter{it.archived==archivedView}.map{it.username}.toSet()
+                            selectedChats=if(selectedChats.size==visible.size) emptySet() else visible
+                        },
+                    )
+                } else RynetBar(if(archivedView && page=="chats") "archive" else page, view?.people?.get(peer)?.title ?: "@$peer", ::returnBack) {
+                    page="search"; userMatch=null; archivedView=false
+                }
             }
         },
         bottomBar = {
-            if(view!=null && page in listOf("chats","settings")) NavigationBar {
-                NavigationBarItem(selected=page=="chats", onClick={page="chats"}, icon={Icon(Icons.Default.Home,null)}, label={Text("Чаты")})
-                NavigationBarItem(selected=false, onClick={searchUsers=true; page="search"}, icon={Icon(Icons.Default.Search,null)}, label={Text("Поиск")})
-                NavigationBarItem(selected=page=="settings", onClick={
-                    page="settings"; run { view=withContext(Dispatchers.IO){client.updateSelf()} }
-                }, icon={Icon(Icons.Default.Settings,null)}, label={Text("Настройки")})
+            if(view!=null && page in listOf("chats","search","settings")) {
+                if(page=="chats" && selectedChats.isNotEmpty()) {
+                    SelectionActions(
+                        archived=archivedView,
+                        archive={
+                            val targets=selectedChats
+                            run {
+                                targets.forEach { username -> view=withContext(Dispatchers.IO){client.archiveChat(username,!archivedView)} }
+                                selectedChats=emptySet()
+                            }
+                        },
+                        delete={bulkRemove=selectedChats},
+                    )
+                } else MainNavigation(page,select={ target ->
+                    page=target; userMatch=null; selectedChats=emptySet(); archivedView=false
+                    if(target=="settings") run { view=withContext(Dispatchers.IO){client.updateSelf()} }
+                },newChat={page="search";term="";userMatch=null;selectedChats=emptySet();archivedView=false})
             }
         }
     ) { insets ->
         Box(Modifier.fillMaxSize().padding(insets)) {
+          AnimatedContent(targetState=page,transitionSpec={
+            val order=mapOf("chats" to 0,"search" to 1,"settings" to 2)
+            val forward=(order[targetState]?:0)>=(order[initialState]?:0)
+            (slideInHorizontally(spring()){if(forward)it/5 else -it/5}+fadeIn(spring())) togetherWith
+                (slideOutHorizontally(spring()){if(forward)-it/5 else it/5}+fadeOut(spring()))
+          },label="page-transition") { currentPage ->
             when {
                 loading -> CircularProgressIndicator(Modifier.align(Alignment.Center))
                 view == null -> {
@@ -254,6 +359,9 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                             val clip=ClipData.newPlainText("Ключ 2FA",data.key)
                             clip.description.extras=android.os.PersistableBundle().apply { putBoolean("android.content.extra.IS_SENSITIVE",true) }
                             clipboard.setPrimaryClip(clip)
+                            scope.launch {
+                                snackbar.showSnackbar("В Google Authenticator нажми «+» и выбери «Ввести ключ настройки».")
+                            }
                         },
                         next={
                             when {
@@ -287,8 +395,12 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                             }
                         })
                 }
-                page=="chat" -> {
+                currentPage=="chat" -> {
                     ConversationScreen(view?.history?.get(peer).orEmpty(), composeText, {composeText=it}, busy,
+                        peer, view?.people?.get(peer)?.title ?: "@$peer", visibleAvatar(peer),
+                        if (view?.people?.get(peer)?.online == true) "В сети" else "@$peer",
+                        back=::returnBack, profile={openProfile(peer,"chat")}, pick=::pickMedia,
+                        thumbnail={message->withContext(Dispatchers.IO){client.mediaThumbnail(message)}}, preview={ mediaPreview=it },
                         send={
                             val owner=peer
                             val text=composeText.trim()
@@ -300,11 +412,11 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                         edit={ message -> edit=EditTarget(peer,message); revised=message.text },
                         remove={ message -> remove=EditTarget(peer,message) })
                 }
-                page=="settings" -> view?.me?.let { me ->
+                currentPage=="settings" -> view?.me?.let { me ->
                     val avatar=visibleAvatar(me.username,avatarStamp)
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp, vertical=8.dp)) {
                         RynetSection {
-                            RynetRow(me.title,"ID ${me.id} · @${me.username}",leading={ RynetAvatar(me.username,avatar,48) })
+                            RynetRow(me.title,"ID ${me.id} · @${me.username}",leading={ RynetAvatar(me.username,avatar,48) },onClick={openProfile(me.username,"settings")})
                             RynetRow("Изменить аватарку","Видна на экране входа",onClick={picker.launch("image/*")})
                             if(me.avatar) RynetRow("Убрать аватарку",onClick={run{view=withContext(Dispatchers.IO){client.avatar(null)}; avatarStamp++}})
                             RynetRow("Изменить ник","Имя, которое увидят в профиле",onClick={nick=me.nickname; actionDialog="nickname"})
@@ -322,48 +434,38 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                         }
                     }
                 }
-                page=="search" -> {
-                    Column(Modifier.fillMaxSize().padding(horizontal=16.dp)) {
-                        RynetField(term, {term=it}, if(searchUsers) "Юзернейм или ID" else "Имя или сообщение", Modifier.fillMaxWidth(),
-                            icon={Icon(Icons.Default.Search,null)}, trailing={
-                                if(term.isNotEmpty()) IconButton(onClick={term=""}) { Icon(Icons.Default.Close,"Очистить") }
-                            })
-                        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(vertical=12.dp)) {
-                            SegmentedButton(!searchUsers,{searchUsers=false},SegmentedButtonDefaults.itemShape(0,2)) { Text("Переписка") }
-                            SegmentedButton(searchUsers,{searchUsers=true},SegmentedButtonDefaults.itemShape(1,2)) { Text("Люди") }
-                        }
-                        if(searchUsers) {
-                            userMatch?.let { found ->
-                                val avatar=visibleAvatar(found.username)
-                                RynetSection {
-                                    RynetRow(found.title,"@${found.username} · ID ${found.id}",leading={RynetAvatar(found.username,avatar)},
-                                        trailing={if(found.online==true) Text("в сети", style=MaterialTheme.typography.labelMedium)},
-                                        onClick={openChat(found.username)})
-                                }
-                            }
-                            if(userMatch==null && term.isBlank()) EmptyState("Поиск пользователей","Введи точный юзернейм или трёхзначный ID.")
-                        } else {
-                            val current=view
-                            val q=term.trim().removePrefix("@").lowercase(Locale.ROOT)
-                            val results=current?.chats.orEmpty().mapNotNull{ chat ->
-                                if (q.isEmpty() || chat.username.contains(q) || chat.contact?.title?.lowercase(Locale.ROOT)?.contains(q)==true) chat
-                                else current?.history?.get(chat.username)?.lastOrNull{ it.text.lowercase(Locale.ROOT).contains(q) }?.let{chat.copy(latest=it)}
-                            }
-                            Chats(results,::openChat)
-                        }
-                    }
+                currentPage=="search" -> {
+                    UnifiedSearch(view,term,{term=it},userMatch,::openChat)
+                }
+                currentPage=="profile" -> {
+                    val person=if(peer==view?.me?.username)view?.me else view?.people?.get(peer)
+                    if(person!=null) UserProfile(
+                        person=person, avatar=visibleAvatar(person.username,avatarStamp), background=visibleBackground(person.username,backgroundStamp),
+                        own=person.username==view?.me?.username, busy=busy, back=::returnBack,
+                        message=if(person.username==view?.me?.username)null else { {openChat(person.username)} },
+                        pickAvatar={picker.launch("image/*")}, pickBackground={backgroundPicker.launch("image/*")},
+                        removeBackground={run{view=withContext(Dispatchers.IO){client.profileBackground(null)};backgroundStamp++}},
+                        saveLayout={x,y->run{view=withContext(Dispatchers.IO){client.profileLayout(x,y)}}},
+                    )
                 }
                 else -> {
-                    val chats=view?.chats.orEmpty()
-                    if(chats.isEmpty()) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
+                    val allChats=view?.chats.orEmpty()
+                    val chats=allChats.filter{it.archived==archivedView}
+                    if(chats.isEmpty() && (!archivedView && allChats.none{it.archived})) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
                         EmptyState("Пока нет чатов","Найди собеседника по юзернейму или ID.")
-                    }
-                    else Column(Modifier.padding(horizontal=16.dp)) { Chats(chats,::openChat) }
-                    FloatingActionButton(onClick={page="search"; searchUsers=true},modifier=Modifier.align(Alignment.BottomEnd).padding(16.dp)) {
-                        Icon(Icons.Default.Add,"Новый чат")
-                    }
+                    } else Column(Modifier.padding(horizontal=16.dp)) { Chats(
+                        chats=chats,
+                        archivedCount=if(archivedView)0 else allChats.count{it.archived},
+                        selected=selectedChats,
+                        open=::openChat,
+                        showArchive={archivedView=true;selectedChats=emptySet()},
+                        select={chat->selectedChats=if(chat.username in selectedChats)selectedChats-chat.username else selectedChats+chat.username},
+                        pin={chat->run{view=withContext(Dispatchers.IO){client.pinChat(chat.username,!chat.pinned)}}},
+                        delete={chat->removeChat=chat.username},
+                    ) }
                 }
             }
+          }
         }
     }
 
@@ -382,6 +484,30 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
             text={Text("Сообщение исчезнет из переписки у обоих участников.")},
             dismissButton={TextButton(onClick={remove=null}){Text("Отмена")}},
             confirmButton={TextButton(enabled=!busy,onClick={run{view=withContext(Dispatchers.IO){client.delete(target.peer,target.message)}; remove=null}}){Text("Удалить")}})
+    }
+
+    removeChat?.let { username ->
+        AlertDialog(onDismissRequest={removeChat=null},icon={Icon(Icons.Default.Delete,null)},title={Text("Удалить чат?")},
+            text={Text("Переписка исчезнет с этого устройства. Новый входящий месседж снова создаст чат.")},
+            dismissButton={TextButton(onClick={removeChat=null}){Text("Отмена")}},
+            confirmButton={TextButton(enabled=!busy,onClick={run{view=withContext(Dispatchers.IO){client.deleteChat(username)};removeChat=null}}){Text("Удалить")}})
+    }
+
+    if(bulkRemove.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest={bulkRemove=emptySet()},
+            icon={Icon(Icons.Default.Delete,null)},
+            title={Text("Удалить выбранные чаты?")},
+            text={Text("Будет удалено чатов: ${bulkRemove.size}. Новое входящее сообщение снова создаст соответствующий чат.")},
+            dismissButton={TextButton(onClick={bulkRemove=emptySet()}){Text("Оставить")}},
+            confirmButton={TextButton(enabled=!busy,onClick={
+                val targets=bulkRemove
+                run {
+                    targets.forEach { username -> view=withContext(Dispatchers.IO){client.deleteChat(username)} }
+                    bulkRemove=emptySet();selectedChats=emptySet()
+                }
+            }){Text("Удалить")}},
+        )
     }
 
     when(actionDialog) {
@@ -405,7 +531,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         "logout" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("Выйти из аккаунта?")},
             dismissButton={TextButton(onClick={actionDialog=""}){Text("Отмена")}},
             confirmButton={TextButton(enabled=!busy,onClick={run{view=withContext(Dispatchers.IO){client.logout()};actionDialog="";resetLogin()}}){Text("Выйти")}})
-        "about" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("main 0.3.0")},
+        "about" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("main 0.3.6")},
             text={Text("Интерфейс на Material 3 в стиле ryNet.")},
             confirmButton={TextButton(onClick={actionDialog=""}){Text("Закрыть")}})
     }
@@ -413,9 +539,9 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable private fun RynetBar(page: String, peer: String, back: () -> Unit, search: () -> Unit) {
-    val title=when(page) { "chat" -> peer; "settings" -> "Настройки"; "search" -> "Поиск"; else -> "Чаты" }
+    val title=when(page) { "profile" -> "Профиль"; "settings" -> "Настройки"; "search" -> "Поиск"; "archive" -> "Архив"; else -> "Чаты" }
     TopAppBar(title={Text(title,maxLines=1,overflow=TextOverflow.Ellipsis)}, navigationIcon={
-        if(page=="chat" || page=="search") IconButton(onClick=back){Icon(Icons.AutoMirrored.Filled.ArrowBack,"Назад")}
+        if(page=="profile" || page=="archive") IconButton(onClick=back){Icon(Icons.AutoMirrored.Filled.ArrowBack,"Назад")}
     }, actions={
         if(page=="chats") IconButton(onClick=search){Icon(Icons.Default.Search,"Поиск")}
     })
@@ -431,7 +557,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         stage==1 -> "Ввести код"; else -> "Облачный пароль" }
     val supporting=when { signup && stage==0 -> "Выбери юзернейм для входа."
         signup -> "Подтверди настройку шестизначным кодом."; stage==0 -> "Введи свой юзернейм."
-        stage==1 -> "Открой аутентификатор и введи код для @${normalize(username)}."
+        stage==1 -> "Введи код для @${normalize(username)} из Google Authenticator."
         else -> "На аккаунте @${normalize(username)} включён облачный пароль." }
     Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState()).padding(horizontal=24.dp, vertical=20.dp),
         horizontalAlignment=Alignment.CenterHorizontally) {
@@ -447,18 +573,18 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         Spacer(Modifier.height(26.dp))
         when(stage) {
             0 -> RynetField(username,userChanged,"Юзернейм",Modifier.fillMaxWidth(),
-                icon=if(signup) null else { { RynetAvatar(username,avatar,32) } })
+                capsule=true, icon=if(signup) null else { { RynetAvatar(username,avatar,32) } })
             1 -> {
                 FilledTonalButton(onClick={authenticator(enrollment)}, enabled=!busy, modifier=Modifier.fillMaxWidth()) {
-                    Text("Открыть аутентификатор")
+                    Text("Открыть Google Authenticator")
                 }
                 if (signup && enrollment != null) {
                     TextButton(onClick={copyKey(enrollment)}, enabled=!busy) { Text("Скопировать ключ") }
                 }
                 Spacer(Modifier.height(8.dp))
-                RynetField(code,codeChanged,"Код 2FA",Modifier.fillMaxWidth(),kind=KeyboardType.Number)
+                RynetField(code,codeChanged,"Код 2FA",Modifier.fillMaxWidth(),kind=KeyboardType.Number,capsule=true)
             }
-            2 -> RynetField(password,passwordChanged,"Облачный пароль",Modifier.fillMaxWidth(),kind=KeyboardType.Password)
+            2 -> RynetField(password,passwordChanged,"Облачный пароль",Modifier.fillMaxWidth(),kind=KeyboardType.Password,capsule=true)
         }
         Spacer(Modifier.height(18.dp))
         val enabled = !busy && when(stage) {
@@ -480,67 +606,271 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
     }
 }
 
-@Composable private fun Chats(chats:List<Conversation>, open:(String)->Unit) {
-    LazyColumn(contentPadding=PaddingValues(bottom=78.dp),verticalArrangement=Arrangement.spacedBy(2.dp)) {
-        items(chats,key={it.username}) { chat ->
-            val avatar=visibleAvatar(chat.username)
-            RynetRow(chat.contact?.title ?: "@${chat.username}", (if(chat.latest.mine) "Вы: " else "")+chat.latest.text,
-                leading={RynetAvatar(chat.username,avatar)}, trailing={
-                    Text(time(chat.latest.time),style=MaterialTheme.typography.labelSmall,
-                        color=MaterialTheme.colorScheme.onSurfaceVariant)
-                },onClick={open(chat.username)})
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun SelectionTopBar(selected:Int,allSelected:Boolean,close:()->Unit,toggleAll:()->Unit){
+    TopAppBar(
+        title={Text("$selected выбрано")},
+        navigationIcon={FilledIconButton(onClick=close,modifier=Modifier.padding(start=8.dp)){Icon(Icons.Default.Close,"Закрыть")}},
+        actions={
+            FilledTonalButton(onClick=toggleAll,modifier=Modifier.padding(end=12.dp)){
+                Icon(if(allSelected)Icons.Default.RemoveDone else Icons.Default.DoneAll,null)
+                Spacer(Modifier.width(8.dp))
+                Text(if(allSelected)"Снять" else "Все")
+            }
+        },
+    )
+}
+
+@Composable
+private fun SelectionActions(archived:Boolean,archive:()->Unit,delete:()->Unit){
+    Surface(
+        modifier=Modifier.fillMaxWidth().navigationBarsPadding().padding(start=16.dp,end=16.dp,top=8.dp,bottom=12.dp),
+        shape=CircleShape,
+        color=MaterialTheme.colorScheme.surfaceContainerHigh,
+        tonalElevation=3.dp,
+        shadowElevation=3.dp,
+    ){
+        Row(Modifier.fillMaxWidth().height(64.dp).padding(horizontal=12.dp),verticalAlignment=Alignment.CenterVertically){
+            FilledTonalButton(onClick=archive,modifier=Modifier.weight(1f).height(48.dp)){
+                Icon(if(archived)Icons.Default.Unarchive else Icons.Default.Archive,null)
+                Spacer(Modifier.width(8.dp))
+                Text(if(archived)"Вернуть" else "Архивировать")
+            }
+            Spacer(Modifier.width(10.dp))
+            FilledIconButton(
+                onClick=delete,
+                modifier=Modifier.size(48.dp),
+                colors=IconButtonDefaults.filledIconButtonColors(containerColor=MaterialTheme.colorScheme.errorContainer,contentColor=MaterialTheme.colorScheme.onErrorContainer),
+            ){Icon(Icons.Default.Delete,"Удалить")}
         }
     }
 }
 
-@Composable private fun ConversationScreen(
-    history: List<Message>, draft: String, changed: (String)->Unit, busy: Boolean, send: ()->Unit,
-    edit: (Message)->Unit, remove: (Message)->Unit,
-) {
-    val scroll=rememberLazyListState()
-    LaunchedEffect(history.lastOrNull()?.id) {
-        if(history.isNotEmpty() && (scroll.firstVisibleItemIndex==0 || !scroll.canScrollForward)) scroll.scrollToItem(history.lastIndex)
-    }
-    Column(Modifier.fillMaxSize().imePadding()) {
-        if(history.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(),contentAlignment=Alignment.Center) {
-            EmptyState("Начало переписки","Сообщения шифруются на твоём устройстве.")
-        } else LazyColumn(Modifier.weight(1f),state=scroll,contentPadding=PaddingValues(14.dp),
-            verticalArrangement=Arrangement.spacedBy(6.dp)) {
-            items(history,key={it.id}) { message ->
-                Row(Modifier.fillMaxWidth(), horizontalArrangement=if(message.mine) Arrangement.End else Arrangement.Start){
-                    var menu by remember{mutableStateOf(false)}
-                    Surface(shape=RoundedCornerShape(18.dp),
-                        color=if(message.mine) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier=Modifier.widthIn(max=316.dp)) {
-                        Column(Modifier.padding(start=13.dp,end=12.dp,top=9.dp,bottom=8.dp)) {
-                            if(message.mine && !message.pending)
-                                Row(verticalAlignment=Alignment.CenterVertically) {
-                                    Text(message.text,Modifier.weight(1f,fill=false),style=MaterialTheme.typography.bodyLarge)
-                                    Box {
-                                        IconButton(onClick={menu=true},modifier=Modifier.size(40.dp)) {Icon(Icons.Default.MoreVert,"Действия с сообщением")}
-                                        DropdownMenu(expanded=menu,onDismissRequest={menu=false}) {
-                                            DropdownMenuItem(text={Text("Изменить")},onClick={menu=false;edit(message)},leadingIcon={Icon(Icons.Default.Edit,null)})
-                                            DropdownMenuItem(text={Text("Удалить")},onClick={menu=false;remove(message)},leadingIcon={Icon(Icons.Default.Delete,null)})
-                                        }
-                                    }
-                                }
-                            else Text(message.text,style=MaterialTheme.typography.bodyLarge)
-                            val suffix=if(message.pending) " · в очереди" else if(message.edited) " · изменено" else ""
-                            Text(time(message.time)+suffix, Modifier.align(Alignment.End).padding(top=3.dp),
-                                style=MaterialTheme.typography.labelSmall,color=MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
+@OptIn(ExperimentalMaterial3Api::class,ExperimentalFoundationApi::class)
+@Composable
+private fun Chats(
+    chats:List<Conversation>,
+    archivedCount:Int,
+    selected:Set<String>,
+    open:(String)->Unit,
+    showArchive:()->Unit,
+    select:(Conversation)->Unit,
+    pin:(Conversation)->Unit={},
+    delete:(Conversation)->Unit={},
+){
+    LazyColumn(contentPadding=PaddingValues(bottom=12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+        if(archivedCount>0){
+            item(key="archive"){
+                Surface(onClick=showArchive,shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh,modifier=Modifier.fillMaxWidth().padding(bottom=7.dp)){
+                    ListItem(
+                        headlineContent={Text("Архив")},
+                        supportingContent={Text("$archivedCount ${if(archivedCount==1)"чат" else "чатов"}")},
+                        leadingContent={Icon(Icons.Default.Archive,"Архив")},
+                        trailingContent={Icon(Icons.Default.ChevronRight,null)},
+                        colors=ListItemDefaults.colors(containerColor=Color.Transparent),
+                    )
                 }
             }
         }
-        Surface(color=MaterialTheme.colorScheme.surfaceContainer, tonalElevation=2.dp) {
-            Row(Modifier.fillMaxWidth().padding(horizontal=10.dp, vertical=7.dp), verticalAlignment=Alignment.Bottom,
-                horizontalArrangement=Arrangement.spacedBy(8.dp)) {
-                RynetField(draft,changed,"Сообщение",Modifier.weight(1f),singleLine=false)
-                FilledIconButton(onClick=send,enabled=draft.isNotBlank() && !busy,modifier=Modifier.size(48.dp)) {
-                    Icon(Icons.AutoMirrored.Filled.Send,"Отправить")
-                }
+        itemsIndexed(chats,key={_,chat->chat.username}){index,chat->
+            val shape=when{
+                chats.size==1->RoundedCornerShape(26.dp)
+                index==0->RoundedCornerShape(topStart=26.dp,topEnd=26.dp,bottomStart=8.dp,bottomEnd=8.dp)
+                index==chats.lastIndex->RoundedCornerShape(topStart=8.dp,topEnd=8.dp,bottomStart=26.dp,bottomEnd=26.dp)
+                else->RoundedCornerShape(8.dp)
+            }
+            val chosen=chat.username in selected
+            val chatContent:@Composable ()->Unit={ChatListItem(chat,shape,chosen,onClick={if(selected.isEmpty())open(chat.username)else select(chat)},onLongClick={select(chat)})}
+            if(selected.isNotEmpty()) chatContent()
+            else {
+                val swipe=rememberSwipeToDismissBoxState(
+                    confirmValueChange={value->
+                        when(value){
+                            SwipeToDismissBoxValue.StartToEnd->pin(chat)
+                            SwipeToDismissBoxValue.EndToStart->delete(chat)
+                            else->Unit
+                        }
+                        false
+                    },
+                    positionalThreshold={it*.32f},
+                )
+                val pinDirection=swipe.dismissDirection==SwipeToDismissBoxValue.StartToEnd
+                SwipeToDismissBox(
+                    state=swipe,
+                    backgroundContent={
+                        Surface(
+                            modifier=Modifier.fillMaxSize(),
+                            shape=shape,
+                            color=if(pinDirection)MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer,
+                            contentColor=if(pinDirection)MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer,
+                        ){
+                            Row(
+                                Modifier.fillMaxSize().padding(horizontal=24.dp),
+                                horizontalArrangement=if(pinDirection)Arrangement.Start else Arrangement.End,
+                                verticalAlignment=Alignment.CenterVertically,
+                            ){
+                                Icon(if(pinDirection)Icons.Default.PushPin else Icons.Default.Delete,if(pinDirection)"Закрепить" else "Удалить")
+                            }
+                        }
+                    },
+                    content={chatContent()},
+                )
             }
         }
     }
 }
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boolean,onClick:()->Unit,onLongClick:()->Unit){
+    val avatar=visibleAvatar(chat.username)
+    val container by animateColorAsState(
+        if(selected)MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+        label="chat-selection",
+    )
+    Surface(
+        modifier=Modifier.fillMaxWidth().combinedClickable(onClick=onClick,onLongClick=onLongClick),
+        shape=shape,
+        color=container,
+    ){
+        ListItem(
+            headlineContent={Text(chat.contact?.title?:"@${chat.username}",maxLines=1,overflow=TextOverflow.Ellipsis)},
+            supportingContent={
+                val preview=(if(chat.latest.mine)"Вы: " else "")+if(chat.latest.media!=null)chat.latest.media.optString("name","Файл")else chat.latest.text
+                Text(preview,maxLines=1,overflow=TextOverflow.Ellipsis)
+            },
+            leadingContent={
+                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                    AnimatedVisibility(selected){
+                        Surface(shape=CircleShape,color=MaterialTheme.colorScheme.primary,contentColor=MaterialTheme.colorScheme.onPrimary,modifier=Modifier.size(24.dp)){
+                            Box(contentAlignment=Alignment.Center){Icon(Icons.Default.Check,null,Modifier.size(16.dp))}
+                        }
+                    }
+                    Box(Modifier.size(52.dp)){
+                        RynetAvatar(chat.username,avatar,52)
+                        if(chat.pinned)Surface(
+                            modifier=Modifier.size(20.dp).align(Alignment.TopEnd),
+                            shape=CircleShape,
+                            color=MaterialTheme.colorScheme.inverseSurface,
+                            contentColor=MaterialTheme.colorScheme.inverseOnSurface,
+                        ){Box(contentAlignment=Alignment.Center){Icon(Icons.Default.PushPin,"Закреплён",Modifier.size(12.dp))}}
+                    }
+                }
+            },
+            trailingContent={
+                Column(horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(5.dp)){
+                    Surface(shape=CircleShape,color=MaterialTheme.colorScheme.surfaceContainerHighest){
+                        Text(time(chat.latest.time),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(horizontal=8.dp,vertical=3.dp))
+                    }
+                    if(chat.latest.mine){
+                        Surface(shape=CircleShape,color=MaterialTheme.colorScheme.secondaryContainer,contentColor=MaterialTheme.colorScheme.onSecondaryContainer,modifier=Modifier.size(28.dp)){
+                            Box(contentAlignment=Alignment.Center){Icon(if(chat.latest.pending)Icons.Default.Schedule else Icons.Default.DoneAll,"Отправлено",Modifier.size(17.dp))}
+                        }
+                    }
+                }
+            },
+            colors=ListItemDefaults.colors(containerColor=Color.Transparent),
+            modifier=Modifier.heightIn(min=88.dp),
+        )
+    }
+}
+
+@Composable private fun UnifiedSearch(view:AccountView?,term:String,changed:(String)->Unit,remote:Person?,open:(String)->Unit){
+ val c=MaterialTheme.colorScheme
+ Column(Modifier.fillMaxSize().padding(horizontal=16.dp)){
+  TextField(term,changed,Modifier.fillMaxWidth(),placeholder={Text("Поиск людей и сообщений")},leadingIcon={Icon(Icons.Default.Search,null)},trailingIcon={if(term.isNotEmpty())IconButton({changed("")}){Icon(Icons.Default.Close,"Очистить")}},shape=CircleShape,singleLine=true,colors=TextFieldDefaults.colors(focusedIndicatorColor=Color.Transparent,unfocusedIndicatorColor=Color.Transparent,focusedContainerColor=c.surfaceContainerHigh,unfocusedContainerColor=c.surfaceContainerHigh))
+  Spacer(Modifier.height(14.dp))
+  if(term.isBlank()){
+   if(view?.recent.orEmpty().isEmpty())EmptyState("Найди собеседника","Ищи по имени, юзернейму, ID или тексту сообщения.")
+   else LazyColumn(verticalArrangement=Arrangement.spacedBy(6.dp)){items(view?.recent.orEmpty(),key={it.username}){p->SearchPerson(p,true,null){open(p.username)}}}
+  }else{
+   val q=term.trim().removePrefix("@").lowercase(Locale.ROOT)
+   val chats=view?.chats.orEmpty().filter{chat->chat.username.contains(q)||chat.contact?.title?.lowercase(Locale.ROOT)?.contains(q)==true||view?.history?.get(chat.username).orEmpty().any{it.text.lowercase(Locale.ROOT).contains(q)}}
+   val remoteOnly=remote?.takeIf{r->chats.none{it.username==r.username}}
+   if(chats.isEmpty()&&remoteOnly==null)EmptyState("Ничего не найдено","Проверь запрос или введи точный юзернейм.")
+   else LazyColumn(verticalArrangement=Arrangement.spacedBy(6.dp)){remoteOnly?.let{item(key="remote-${it.username}"){SearchPerson(it,false,null){open(it.username)}}};items(chats,key={it.username}){chat->val person=chat.contact?:Person(chat.username,0,"",null,true,false,false,false);SearchPerson(person,false,(if(chat.latest.mine)"Вы: " else "")+chat.latest.text){open(chat.username)}}}
+  }
+ }
+}
+
+@Composable private fun SearchPerson(person:Person,recent:Boolean,subtitle:String?,open:()->Unit){
+ val avatar=visibleAvatar(person.username)
+ Surface(onClick=open,shape=RoundedCornerShape(22.dp),color=MaterialTheme.colorScheme.surfaceContainer){ListItem(headlineContent={Text(person.title,maxLines=1,overflow=TextOverflow.Ellipsis)},supportingContent={Text(subtitle?:"@${person.username} · ID ${person.id}",maxLines=1,overflow=TextOverflow.Ellipsis)},leadingContent={Box(Modifier.size(48.dp)){RynetAvatar(person.username,avatar,48);if(recent)Surface(Modifier.size(20.dp).align(Alignment.BottomEnd),CircleShape,MaterialTheme.colorScheme.secondaryContainer){Box(contentAlignment=Alignment.Center){Icon(Icons.Default.History,null,Modifier.size(13.dp),tint=MaterialTheme.colorScheme.onSecondaryContainer)}}}},trailingContent={if(person.online==true)Icon(Icons.Default.Circle,"В сети",Modifier.size(10.dp),tint=MaterialTheme.colorScheme.primary)},colors=ListItemDefaults.colors(containerColor=Color.Transparent),modifier=Modifier.heightIn(min=76.dp))}
+}
+
+@Composable private fun UserProfile(
+ person:Person, avatar:Bitmap?, background:Bitmap?, own:Boolean, busy:Boolean, back:()->Unit,
+ message:(()->Unit)?, pickAvatar:()->Unit, pickBackground:()->Unit, removeBackground:()->Unit,
+ saveLayout:(Float,Float)->Unit,
+){
+ val eject=remember(person.username){Animatable(0f)}
+ val settle=remember(person.username){Animatable(0f)}
+ var editing by remember(person.username){mutableStateOf(false)}
+ var textX by remember(person.username,person.textX){mutableFloatStateOf(person.textX)}
+ var textY by remember(person.username,person.textY){mutableFloatStateOf(person.textY)}
+ LaunchedEffect(person.username){
+  eject.animateTo(1f,tween(210))
+  settle.animateTo(1f,spring(dampingRatio=.68f,stiffness=260f))
+ }
+ Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())){
+  BoxWithConstraints(
+   Modifier.fillMaxWidth().height(520.dp).padding(horizontal=12.dp,vertical=10.dp)
+    .graphicsLayer{
+     alpha=eject.value
+     translationY=(-150f*(1f-eject.value))
+     scaleX=.56f+.44f*settle.value;scaleY=.56f+.44f*settle.value
+     rotationZ=-10f*(1f-settle.value)
+    }.clip(RoundedCornerShape(32.dp))
+    .background(Brush.linearGradient(listOf(MaterialTheme.colorScheme.primaryContainer,MaterialTheme.colorScheme.tertiaryContainer)))
+  ){
+   if(background!=null) Image(background.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
+   Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.08f),Color.Transparent,Color.Black.copy(alpha=.7f)))))
+   IconButton(back,Modifier.align(Alignment.TopStart).padding(10.dp).background(Color.Black.copy(alpha=.32f),CircleShape)){
+    Icon(Icons.AutoMirrored.Filled.ArrowBack,"Назад",tint=Color.White)
+   }
+   if(own) IconButton({editing=!editing},Modifier.align(Alignment.TopEnd).padding(10.dp).background(Color.Black.copy(alpha=.32f),CircleShape),enabled=!busy){
+    Icon(if(editing)Icons.Default.Close else Icons.Default.Edit,if(editing)"Закрыть редактирование" else "Изменить профиль",tint=Color.White)
+   }
+   Column(
+    Modifier.align(Alignment.TopCenter)
+     .offset{IntOffset(((textX-.5f)*constraints.maxWidth).roundToInt(),(textY*constraints.maxHeight-88.dp.toPx()).roundToInt())}
+     .then(if(editing)Modifier.pointerInput(constraints.maxWidth,constraints.maxHeight){
+      detectDragGestures{change,drag->change.consume();textX=(textX+drag.x/constraints.maxWidth).coerceIn(.08f,.92f);textY=(textY+drag.y/constraints.maxHeight).coerceIn(.22f,.9f)}
+     } else Modifier),
+    horizontalAlignment=Alignment.CenterHorizontally
+   ){
+    Box{
+     RynetAvatar(person.username,avatar,112)
+     if(editing) FilledTonalIconButton(pickAvatar,Modifier.align(Alignment.BottomEnd).size(40.dp)){Icon(Icons.Default.PhotoCamera,"Изменить аватарку")}
+    }
+    Spacer(Modifier.height(12.dp))
+    Text(person.title,style=MaterialTheme.typography.headlineMedium,color=Color.White,maxLines=1)
+    Text("@${person.username}",style=MaterialTheme.typography.bodyLarge,color=Color.White.copy(alpha=.82f))
+    if(editing) Text("Перетащи этот блок",style=MaterialTheme.typography.labelMedium,color=Color.White.copy(alpha=.74f))
+   }
+   AnimatedVisibility(editing,Modifier.align(Alignment.BottomCenter)){
+    Surface(Modifier.padding(12.dp).fillMaxWidth(),shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.96f)){
+     Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
+      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
+       FilledTonalButton(pickBackground,Modifier.weight(1f)){Icon(Icons.Default.Wallpaper,null);Spacer(Modifier.width(8.dp));Text("Фон")}
+       if(person.background) FilledTonalIconButton(removeBackground){Icon(Icons.Default.Delete,"Убрать фон")}
+      }
+      Button({saveLayout(textX,textY);editing=false},Modifier.fillMaxWidth(),enabled=!busy){Icon(Icons.Default.Done,null);Spacer(Modifier.width(8.dp));Text("Сохранить положение")}
+     }
+    }
+   }
+  }
+  Column(Modifier.padding(horizontal=16.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
+   AssistChip(onClick={},label={Text(if(person.online==true)"В сети" else "Не в сети")},leadingIcon={Icon(Icons.Default.Circle,null,Modifier.size(10.dp))})
+   RynetSection("Профиль"){
+    RynetRow("ID",person.id.toString(),leading={Icon(Icons.Default.Badge,null)})
+    RynetRow("Юзернейм","@${person.username}",leading={Icon(Icons.Default.AlternateEmail,null)})
+   }
+   message?.let{Button(it,Modifier.fillMaxWidth().heightIn(min=48.dp)){Icon(Icons.Default.Chat,null);Spacer(Modifier.width(8.dp));Text("Написать")}}
+   Spacer(Modifier.height(12.dp))
+  }
+ }
+}
+
+
