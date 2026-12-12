@@ -52,9 +52,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
@@ -815,6 +817,7 @@ private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boo
  var nx by remember(person.username,person.nameX){mutableFloatStateOf(person.nameX)};var ny by remember(person.username,person.nameY){mutableFloatStateOf(person.nameY)}
  var ux by remember(person.username,person.usernameX){mutableFloatStateOf(person.usernameX)};var uy by remember(person.username,person.usernameY){mutableFloatStateOf(person.usernameY)}
  val accent=remember(avatar){avatar?.let{bmp->Color(bmp.getPixel(bmp.width/2,bmp.height/2))}}
+ val cardWidth=(LocalConfiguration.current.screenWidthDp.dp-24.dp)
  LaunchedEffect(person.username){
   eject.animateTo(1f,tween(210))
   settle.animateTo(1f,spring(dampingRatio=.68f,stiffness=260f))
@@ -827,7 +830,7 @@ private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boo
      translationY=(-70f*(1f-eject.value));scaleX=.78f+.22f*settle.value;scaleY=.78f+.22f*settle.value;rotationZ=-4f*(1f-settle.value)
     }.clip(RoundedCornerShape(32.dp))
     .background(Brush.linearGradient(listOf(accent?:MaterialTheme.colorScheme.primaryContainer,(accent?:MaterialTheme.colorScheme.tertiaryContainer).copy(alpha=.72f))))
-    .height(((if(background!=null)(maxWidth*(background.height.toFloat()/background.width)).coerceIn(310.dp,430.dp)else 360.dp)-(scroll.value/7f).dp).coerceAtLeast(250.dp))
+    .height(((if(background!=null)(cardWidth*(background.height.toFloat()/background.width)).coerceIn(310.dp,430.dp)else 360.dp)-(scroll.value/7f).dp).coerceAtLeast(250.dp))
   ){
    if(background!=null) Image(background.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.08f),Color.Transparent,Color.Black.copy(alpha=.7f)))))
