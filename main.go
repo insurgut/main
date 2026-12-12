@@ -1546,9 +1546,9 @@ type profileInfo struct {
 	HasPassword *bool  `json:"has_password,omitempty"`
 	Nickname    string `json:"nickname,omitempty"`
 	AvatarURL   string `json:"avatar_url,omitempty"`
-	BackgroundURL string `json:"background_url,omitempty"`
-	ProfileTextX float64 `json:"profile_text_x"`
-	ProfileTextY float64 `json:"profile_text_y"`
+	BackgroundURL string   `json:"background_url,omitempty"`
+	ProfileTextX  *float64 `json:"profile_text_x,omitempty"`
+	ProfileTextY  *float64 `json:"profile_text_y,omitempty"`
 }
 
 const presenceLifetime = 45
@@ -1571,7 +1571,7 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
         (EXISTS(SELECT 1 FROM bundles b WHERE b.owner=p.owner) OR EXISTS(SELECT 1 FROM android_keys k WHERE k.owner=p.owner)
             OR EXISTS(SELECT 1 FROM android_keys_v3 k WHERE k.owner=p.owner)),
         COALESCE(d.nickname,''),d.avatar IS NOT NULL,a.password IS NOT NULL,
-        pa.background IS NOT NULL,COALESCE(pa.text_x,0.5),COALESCE(pa.text_y,0.72)
+        pa.background IS NOT NULL,pa.owner IS NOT NULL,COALESCE(pa.text_x,0.5),COALESCE(pa.text_y,0.72)
         FROM profiles p JOIN accounts a ON a.name=p.owner LEFT JOIN profile_details d ON d.owner=p.owner
         LEFT JOIN profile_appearance pa ON pa.owner=p.owner WHERE `
 	now := s.stamp()
@@ -1590,8 +1590,9 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var reply profileInfo
-	var visible, online, avatar, password, background bool
-	err := row.Scan(&reply.ID, &reply.Username, &visible, &online, &reply.HasChat, &reply.KeysReady, &reply.Nickname, &avatar, &password, &background, &reply.ProfileTextX, &reply.ProfileTextY)
+	var visible, online, avatar, password, background, appearance bool
+	var textX, textY float64
+	err := row.Scan(&reply.ID, &reply.Username, &visible, &online, &reply.HasChat, &reply.KeysReady, &reply.Nickname, &avatar, &password, &background, &appearance, &textX, &textY)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "user_unavailable")
 		return
@@ -1608,6 +1609,10 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	if background {
 		reply.BackgroundURL = s.origin + "/v1/profile-backgrounds/" + reply.Username
+	}
+	if appearance {
+		reply.ProfileTextX = &textX
+		reply.ProfileTextY = &textY
 	}
 	if reply.Username == owner {
 		reply.HasPassword = &password
