@@ -1691,7 +1691,7 @@ func (s *service) heartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, err := s.db.ExecContext(r.Context(), `INSERT INTO presence_sessions(token,expires)
-       SELECT token,? FROM sessions s WHERE s.token=? AND s.expires>?
+       SELECT token,? FROM sessions s JOIN profiles p ON p.owner=s.owner WHERE s.token=? AND s.expires>? AND p.show_online=1
        ON CONFLICT(token) DO UPDATE SET expires=excluded.expires`, now+presenceLifetime, sess.token, now)
 	if err != nil {
 		internal(w, err)
