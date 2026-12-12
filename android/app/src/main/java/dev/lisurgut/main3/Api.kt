@@ -72,13 +72,13 @@ private fun copyLimited(input: InputStream, output: OutputStream, limit: Long): 
     return total
 }
 
-internal data class Person(val username: String, val id: Int, val nickname: String, val online: Boolean?, val chat: Boolean, val showOnline: Boolean, val hasPassword: Boolean, val avatar: Boolean, val background: Boolean = false, val textX: Float = .5f, val textY: Float = .72f) {
+internal data class Person(val username: String, val id: Int, val nickname: String, val online: Boolean?, val chat: Boolean, val showOnline: Boolean, val hasPassword: Boolean, val avatar: Boolean, val background: Boolean = false, val status: String = "offline", val statusEmoji: String = "", val avatarX: Float = .5f, val avatarY: Float = .34f, val nameX: Float = .5f, val nameY: Float = .66f, val usernameX: Float = .5f, val usernameY: Float = .78f) {
     val title get() = nickname.ifBlank { "@$username" }
     companion object {
         fun read(v: JSONObject) = Person(
             v.getString("username"), v.optInt("id"), v.optString("nickname"), if (v.isNull("online")) null else v.getBoolean("online"),
             v.optBoolean("has_chat"), v.optBoolean("show_online"), v.optBoolean("has_password"), !v.isNull("avatar_url"), !v.isNull("background_url"),
-            v.optDouble("profile_text_x", .5).toFloat().coerceIn(.08f,.92f), v.optDouble("profile_text_y", .72).toFloat().coerceIn(.22f,.9f),
+            v.optString("status","offline"),v.optString("status_emoji"),v.optDouble("avatar_x",.5).toFloat(),v.optDouble("avatar_y",.34).toFloat(),v.optDouble("name_x",.5).toFloat(),v.optDouble("name_y",.66).toFloat(),v.optDouble("username_x",.5).toFloat(),v.optDouble("username_y",.78).toFloat(),
         )
     }
 }
@@ -395,8 +395,21 @@ internal class MainClient(private val context: Context) {
         return updateSelf()
     }
 
-    @Synchronized fun profileLayout(x: Float, y: Float): AccountView {
-        authorized("PUT", "/v1/me/profile/layout", json("text_x" to x.coerceIn(.08f,.92f), "text_y" to y.coerceIn(.22f,.9f)))
+    @Synchronized fun profileLayout(ax:Float,ay:Float,nx:Float,ny:Float,ux:Float,uy:Float): AccountView {
+        authorized("PUT", "/v1/me/profile/layout", json("avatar_x" to ax,"avatar_y" to ay,"name_x" to nx,"name_y" to ny,"username_x" to ux,"username_y" to uy))
+        return updateSelf()
+    }
+
+    @Synchronized fun profileStatus(mode:String,emoji:String=""):AccountView {
+        authorized("PUT","/v1/me/status",json("mode" to mode,"emoji" to emoji))
+        return updateSelf()
+    }
+
+    @Synchronized fun username(value:String):AccountView {
+        val next=normalize(value);val old=name
+        authorized("PUT","/v1/me/username",json("username" to next))
+        val data=profiles.remove(old) ?: error("Аккаунт недоступен.")
+        profiles.put(next,data);state.put("active",next);save()
         return updateSelf()
     }
 
@@ -452,7 +465,7 @@ internal class MainClient(private val context: Context) {
         return authorized("GET", "/v1/encryption-keys/v3/$peer").also { data.put("key", it) }
     }
 
-    @Synchronized fun sendMedia(peer: String, uri: Uri): AccountView {
+    @Synchronized fun sendMedia(peer: String, uri: Uri, caption: String = ""): AccountView {
         require(handlePattern.matches(peer) && peer != name)
         val resolver = context.contentResolver
         val mime = resolver.getType(uri)?.take(120) ?: "application/octet-stream"
@@ -477,9 +490,9 @@ internal class MainClient(private val context: Context) {
             require(total > 0) { "Файл пуст." }
             val id = Wire.upload("/v1/files/$peer", token, encrypted).getString("attachment_id")
             val safeName = displayName.replace(Regex("[\\r\\n\\u0000-\\u001f]"), " ").take(160).ifBlank { "Файл" }
-            val media = json("id" to id, "mime" to mime, "name" to safeName, "size" to total,
+            val media = json("id" to id, "mime" to mime, "name" to safeName, "size" to total, "caption" to caption.take(2048),
                 "key" to Base64.getEncoder().encodeToString(key), "iv" to Base64.getEncoder().encodeToString(aes.iv))
-            return send(peer, "", media)
+            return send(peer, caption.take(2048), media)
         } finally { encrypted.delete() }
     }
 
@@ -583,13 +596,13 @@ internal class MainClient(private val context: Context) {
         val plaintext = runCatching { Encryption.open(keys, theirKey, sender, recipient, id, version, packet) }.getOrNull() ?: return
         val media = if (attachment.isEmpty()) null else runCatching { JSONObject(plaintext) }.getOrNull()
             ?.takeIf { it.optString("id") == attachment } ?: return
-        history.put(id,json("media" to media,"id" to id,"seq" to item.getLong("seq"),"text" to if (media == null) plaintext else "Медиа","time" to item.getLong("created_at"),
+        history.put(id,json("media" to media,"id" to id,"seq" to item.getLong("seq"),"text" to if (media == null) plaintext else media.optString("caption"),"time" to item.getLong("created_at"),
             "mine" to false,"version" to version,"edited" to (version>1)))
     }
 
     @Synchronized fun poll(): AccountView {
         ensureKeys()
-        if (account.optJSONObject("me")?.optBoolean("show_online") == true && System.currentTimeMillis()-lastPresence>20_000) {
+        if (System.currentTimeMillis()-lastPresence>20_000) {
             authorized("POST","/v1/me/presence")
             lastPresence=System.currentTimeMillis()
         }
