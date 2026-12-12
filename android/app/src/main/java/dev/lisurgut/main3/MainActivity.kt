@@ -443,9 +443,13 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                         message=if(person.username==view?.me?.username)null else { {openChat(person.username)} },
                         pickAvatar={picker.launch("image/*")}, pickBackground={backgroundPicker.launch("image/*")},
                         removeBackground={run{view=withContext(Dispatchers.IO){client.profileBackground(null)};backgroundStamp++}},
-                        saveLayout={ax,ay,nx,ny,ux,uy->run{view=withContext(Dispatchers.IO){client.profileLayout(ax,ay,nx,ny,ux,uy)}}},
-                        changeName={nick=person.nickname;actionDialog="nickname"},changeUsername={newHandle=person.username;actionDialog="username"},
-                        setStatus={mode,emoji->run{view=withContext(Dispatchers.IO){client.profileStatus(mode,emoji)}}},
+                        saveProfile={name,handle,ax,ay,nx,ny,ux,uy->run{
+                            var updated=view
+                            if(name.trim()!=person.nickname)updated=withContext(Dispatchers.IO){client.nickname(name)}
+                            if(normalize(handle)!=person.username)updated=withContext(Dispatchers.IO){client.username(handle)}
+                            updated=withContext(Dispatchers.IO){client.profileLayout(ax,ay,nx,ny,ux,uy)}
+                            view=updated;peer=updated.me.username
+                        }},
                     )
                 }
                 else -> {
@@ -535,7 +539,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         "logout" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("Выйти из аккаунта?")},
             dismissButton={TextButton(onClick={actionDialog=""}){Text("Отмена")}},
             confirmButton={TextButton(enabled=!busy,onClick={run{view=withContext(Dispatchers.IO){client.logout()};actionDialog="";resetLogin()}}){Text("Выйти")}})
-        "about" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("main 0.3.7")},
+        "about" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("main 0.3.8")},
             text={Text("Интерфейс на Material 3 в стиле ryNet.")},
             confirmButton={TextButton(onClick={actionDialog=""}){Text("Закрыть")}})
     }
@@ -807,17 +811,20 @@ private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boo
 @Composable private fun UserProfile(
  person:Person, avatar:Bitmap?, background:Bitmap?, own:Boolean, busy:Boolean, back:()->Unit,
  message:(()->Unit)?, pickAvatar:()->Unit, pickBackground:()->Unit, removeBackground:()->Unit,
- saveLayout:(Float,Float,Float,Float,Float,Float)->Unit,changeName:()->Unit,changeUsername:()->Unit,setStatus:(String,String)->Unit,
+ saveProfile:(String,String,Float,Float,Float,Float,Float,Float)->Unit,
 ){
  val eject=remember(person.username){Animatable(0f)}
  val settle=remember(person.username){Animatable(0f)}
  val scroll=rememberScrollState()
  var editing by remember(person.username){mutableStateOf(false)}
+ var draftName by remember(person.username,person.nickname){mutableStateOf(person.nickname)}
+ var draftHandle by remember(person.username){mutableStateOf(person.username)}
  var ax by remember(person.username,person.avatarX){mutableFloatStateOf(person.avatarX)};var ay by remember(person.username,person.avatarY){mutableFloatStateOf(person.avatarY)}
  var nx by remember(person.username,person.nameX){mutableFloatStateOf(person.nameX)};var ny by remember(person.username,person.nameY){mutableFloatStateOf(person.nameY)}
  var ux by remember(person.username,person.usernameX){mutableFloatStateOf(person.usernameX)};var uy by remember(person.username,person.usernameY){mutableFloatStateOf(person.usernameY)}
  val accent=remember(avatar){avatar?.let{bmp->Color(bmp.getPixel(bmp.width/2,bmp.height/2))}}
  val cardWidth=(LocalConfiguration.current.screenWidthDp.dp-24.dp)
+ fun cancelEdit(){editing=false;draftName=person.nickname;draftHandle=person.username;ax=person.avatarX;ay=person.avatarY;nx=person.nameX;ny=person.nameY;ux=person.usernameX;uy=person.usernameY}
  LaunchedEffect(person.username){
   eject.animateTo(1f,tween(210))
   settle.animateTo(1f,spring(dampingRatio=.68f,stiffness=260f))
@@ -831,37 +838,31 @@ private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boo
     }.clip(RoundedCornerShape(32.dp))
     .background(Brush.linearGradient(listOf(accent?:MaterialTheme.colorScheme.primaryContainer,(accent?:MaterialTheme.colorScheme.tertiaryContainer).copy(alpha=.72f))))
     .height(((if(background!=null)(cardWidth*(background.height.toFloat()/background.width)).coerceIn(310.dp,430.dp)else 360.dp)-(scroll.value/7f).dp).coerceAtLeast(250.dp))
+    .clickable(enabled=editing,onClick=pickBackground)
   ){
    if(background!=null) Image(background.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.08f),Color.Transparent,Color.Black.copy(alpha=.7f)))))
-   IconButton(back,Modifier.align(Alignment.TopStart).padding(10.dp).background(Color.Black.copy(alpha=.32f),CircleShape)){
-    Icon(Icons.AutoMirrored.Filled.ArrowBack,"Назад",tint=Color.White)
+   IconButton(if(editing)::cancelEdit else back,Modifier.align(Alignment.TopStart).padding(10.dp).background(Color.Black.copy(alpha=.32f),CircleShape)){
+    Icon(if(editing)Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack,if(editing)"Отменить" else "Назад",tint=Color.White)
    }
-   if(own) IconButton({editing=!editing},Modifier.align(Alignment.TopEnd).padding(10.dp).background(Color.Black.copy(alpha=.32f),CircleShape),enabled=!busy){
-    Icon(if(editing)Icons.Default.Close else Icons.Default.Edit,if(editing)"Закрыть редактирование" else "Изменить профиль",tint=Color.White)
+   if(own) IconButton({if(editing){saveProfile(draftName,draftHandle,ax,ay,nx,ny,ux,uy);editing=false}else editing=true},Modifier.align(Alignment.TopEnd).padding(10.dp).background(Color.Black.copy(alpha=.32f),CircleShape),enabled=!busy&&(!editing||handlePattern.matches(normalize(draftHandle)))){
+    Icon(if(editing)Icons.Default.Done else Icons.Default.Edit,if(editing)"Сохранить" else "Изменить профиль",tint=Color.White)
    }
    Box(Modifier.align(Alignment.TopCenter).offset{IntOffset(((ax-.5f)*constraints.maxWidth).roundToInt(),(ay*constraints.maxHeight-56.dp.toPx()).roundToInt())}.then(if(editing)Modifier.pointerInput(constraints.maxWidth,constraints.maxHeight){detectDragGestures{c,d->c.consume();ax=(ax+d.x/constraints.maxWidth).coerceIn(.12f,.88f);ay=(ay+d.y/constraints.maxHeight).coerceIn(.18f,.76f)}}else Modifier)){
     RynetAvatar(person.username,avatar,112);ProfileStatusBadge(person,Modifier.align(Alignment.BottomEnd));if(editing)FilledTonalIconButton(pickAvatar,Modifier.align(Alignment.TopEnd).size(38.dp)){Icon(Icons.Default.PhotoCamera,"Аватар")}
    }
-   Text(person.title,style=MaterialTheme.typography.headlineMedium,color=Color.White,maxLines=1,modifier=Modifier.align(Alignment.TopCenter).offset{IntOffset(((nx-.5f)*constraints.maxWidth).roundToInt(),(ny*constraints.maxHeight-20.dp.toPx()).roundToInt())}.then(if(editing)Modifier.pointerInput(constraints.maxWidth,constraints.maxHeight){detectDragGestures{c,d->c.consume();nx=(nx+d.x/constraints.maxWidth).coerceIn(.08f,.92f);ny=(ny+d.y/constraints.maxHeight).coerceIn(.12f,.9f)}}else Modifier))
-   Text("@${person.username}",style=MaterialTheme.typography.bodyLarge,color=Color.White.copy(alpha=.82f),modifier=Modifier.align(Alignment.TopCenter).offset{IntOffset(((ux-.5f)*constraints.maxWidth).roundToInt(),(uy*constraints.maxHeight-12.dp.toPx()).roundToInt())}.then(if(editing)Modifier.pointerInput(constraints.maxWidth,constraints.maxHeight){detectDragGestures{c,d->c.consume();ux=(ux+d.x/constraints.maxWidth).coerceIn(.08f,.92f);uy=(uy+d.y/constraints.maxHeight).coerceIn(.12f,.92f)}}else Modifier))
-   if(editing) Surface(Modifier.align(Alignment.BottomCenter).padding(12.dp).fillMaxWidth(),shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha=.96f)){
-     Column(Modifier.padding(12.dp),verticalArrangement=Arrangement.spacedBy(8.dp)){
-      Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(8.dp)){
-       FilledTonalButton(pickBackground,Modifier.weight(1f)){Icon(Icons.Default.Wallpaper,null);Spacer(Modifier.width(8.dp));Text("Фон")}
-       if(person.background) FilledTonalIconButton(removeBackground){Icon(Icons.Default.Delete,"Убрать фон")}
-      }
-      Button({saveLayout(ax,ay,nx,ny,ux,uy);editing=false},Modifier.fillMaxWidth(),enabled=!busy){Icon(Icons.Default.Done,null);Spacer(Modifier.width(8.dp));Text("Сохранить положение")}
-     }
-   }
+   Text(if(editing)draftName.ifBlank{"@${normalize(draftHandle)}"}else person.title,style=MaterialTheme.typography.headlineMedium,color=Color.White,maxLines=1,modifier=Modifier.align(Alignment.TopCenter).offset{IntOffset(((nx-.5f)*constraints.maxWidth).roundToInt(),(ny*constraints.maxHeight-20.dp.toPx()).roundToInt())}.then(if(editing)Modifier.pointerInput(constraints.maxWidth,constraints.maxHeight){detectDragGestures{c,d->c.consume();nx=(nx+d.x/constraints.maxWidth).coerceIn(.08f,.92f);ny=(ny+d.y/constraints.maxHeight).coerceIn(.12f,.9f)}}else Modifier))
+   Text("@${if(editing)normalize(draftHandle)else person.username}",style=MaterialTheme.typography.bodyLarge,color=Color.White.copy(alpha=.82f),modifier=Modifier.align(Alignment.TopCenter).offset{IntOffset(((ux-.5f)*constraints.maxWidth).roundToInt(),(uy*constraints.maxHeight-12.dp.toPx()).roundToInt())}.then(if(editing)Modifier.pointerInput(constraints.maxWidth,constraints.maxHeight){detectDragGestures{c,d->c.consume();ux=(ux+d.x/constraints.maxWidth).coerceIn(.08f,.92f);uy=(uy+d.y/constraints.maxHeight).coerceIn(.12f,.92f)}}else Modifier))
   }
   Column(Modifier.padding(horizontal=16.dp,vertical=12.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){
    RynetSection("Профиль"){
-    if(own&&editing)RynetRow("Имя",person.title,leading={Icon(Icons.Default.Edit,null)},onClick=changeName)
-    if(own&&editing)RynetRow("Юзернейм","@${person.username}",leading={Icon(Icons.Default.AlternateEmail,null)},onClick=changeUsername)
-    if(own&&editing)RynetRow("Статус",when(person.status){"online"->"В сети";"dnd"->"Не беспокоить";"custom"->person.statusEmoji;else->"Автоматически"},leading={Icon(Icons.Default.Bedtime,null)},onClick={setStatus(if(person.status=="dnd")"auto" else "dnd","")})
+    if(own&&editing)RynetField(draftName,{draftName=it.take(32)},"Имя",Modifier.fillMaxWidth(),icon={Icon(Icons.Default.Edit,null)},supporting="Отображается крупным текстом на карточке")
+    else RynetRow("Имя",person.title,leading={Icon(Icons.Default.Person,null)})
+    if(own&&editing)RynetField(draftHandle,{draftHandle=normalize(it).take(32)},"Юзернейм",Modifier.fillMaxWidth(),icon={Icon(Icons.Default.AlternateEmail,null)},supporting="От 3 до 32 символов: a–z, 0–9 и _")
+    else RynetRow("Юзернейм","@${person.username}",leading={Icon(Icons.Default.AlternateEmail,null)})
+    RynetRow("Статус",when(person.status){"online"->"В сети";"dnd"->"Не беспокоить";"custom"->person.statusEmoji;else->"Не в сети"},leading={Icon(Icons.Default.Bedtime,null)})
+    if(own&&editing&&person.background)RynetRow("Удалить фон",leading={Icon(Icons.Default.Delete,null,tint=MaterialTheme.colorScheme.error)},onClick=removeBackground)
     RynetRow("ID",person.id.toString(),leading={Icon(Icons.Default.Badge,null)})
-    RynetRow("Юзернейм","@${person.username}",leading={Icon(Icons.Default.AlternateEmail,null)})
    }
    message?.let{Button(it,Modifier.fillMaxWidth().heightIn(min=48.dp)){Icon(Icons.Default.Chat,null);Spacer(Modifier.width(8.dp));Text("Написать")}}
    Spacer(Modifier.height(12.dp))
