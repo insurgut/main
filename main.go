@@ -54,6 +54,7 @@ CREATE TABLE IF NOT EXISTS android_keys (owner TEXT PRIMARY KEY REFERENCES accou
 CREATE TABLE IF NOT EXISTS login_steps (ticket BLOB PRIMARY KEY, owner TEXT NOT NULL REFERENCES accounts(name), expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS login_steps_expiration ON login_steps(expires);
 CREATE TABLE IF NOT EXISTS profile_details (owner TEXT PRIMARY KEY REFERENCES accounts(name), nickname TEXT NOT NULL DEFAULT '', avatar BLOB);
+CREATE TABLE IF NOT EXISTS profile_appearance (owner TEXT PRIMARY KEY REFERENCES accounts(name), background BLOB, text_x REAL NOT NULL DEFAULT 0.5 CHECK(text_x BETWEEN 0 AND 1), text_y REAL NOT NULL DEFAULT 0.72 CHECK(text_y BETWEEN 0 AND 1));
 CREATE TABLE IF NOT EXISTS android_keys_v3 (owner TEXT PRIMARY KEY REFERENCES accounts(name), encryption TEXT NOT NULL, signature TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS presence_sessions (token BLOB PRIMARY KEY REFERENCES sessions(token) ON DELETE CASCADE, expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS presence_expiry ON presence_sessions(expires);
@@ -291,8 +292,12 @@ func (s *service) routes() http.Handler {
 	m.HandleFunc("POST /v1/auth/login/start", s.stepLogin)
 	m.HandleFunc("POST /v1/auth/login/password", s.finishLogin)
 	m.HandleFunc("GET /v1/avatars/{identifier}", s.avatar)
+	m.HandleFunc("GET /v1/profile-backgrounds/{identifier}", s.profileBackground)
 	m.HandleFunc("PUT /v1/me/avatar", s.authorize(s.putAvatar))
 	m.HandleFunc("DELETE /v1/me/avatar", s.authorize(s.deleteAvatar))
+	m.HandleFunc("PUT /v1/me/profile/background", s.authorize(s.putProfileBackground))
+	m.HandleFunc("DELETE /v1/me/profile/background", s.authorize(s.deleteProfileBackground))
+	m.HandleFunc("PUT /v1/me/profile/layout", s.authorize(s.setProfileLayout))
 	m.HandleFunc("PUT /v1/me/nickname", s.authorize(s.setNickname))
 	m.HandleFunc("POST /v1/auth/logout", s.authorize(s.logout))
 	m.HandleFunc("PUT /v1/auth/password", s.authorize(s.changePassword))
@@ -1541,6 +1546,9 @@ type profileInfo struct {
 	HasPassword *bool  `json:"has_password,omitempty"`
 	Nickname    string `json:"nickname,omitempty"`
 	AvatarURL   string `json:"avatar_url,omitempty"`
+	BackgroundURL string `json:"background_url,omitempty"`
+	ProfileTextX float64 `json:"profile_text_x"`
+	ProfileTextY float64 `json:"profile_text_y"`
 }
 
 const presenceLifetime = 45
@@ -1562,8 +1570,10 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
             EXISTS(SELECT 1 FROM messages WHERE sender=p.owner AND recipient=?),
         (EXISTS(SELECT 1 FROM bundles b WHERE b.owner=p.owner) OR EXISTS(SELECT 1 FROM android_keys k WHERE k.owner=p.owner)
             OR EXISTS(SELECT 1 FROM android_keys_v3 k WHERE k.owner=p.owner)),
-        COALESCE(d.nickname,''),d.avatar IS NOT NULL,a.password IS NOT NULL
-        FROM profiles p JOIN accounts a ON a.name=p.owner LEFT JOIN profile_details d ON d.owner=p.owner WHERE `
+        COALESCE(d.nickname,''),d.avatar IS NOT NULL,a.password IS NOT NULL,
+        pa.background IS NOT NULL,COALESCE(pa.text_x,0.5),COALESCE(pa.text_y,0.72)
+        FROM profiles p JOIN accounts a ON a.name=p.owner LEFT JOIN profile_details d ON d.owner=p.owner
+        LEFT JOIN profile_appearance pa ON pa.owner=p.owner WHERE `
 	now := s.stamp()
 	var row *sql.Row
 	id, parseErr := strconv.Atoi(target)
@@ -1580,8 +1590,8 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var reply profileInfo
-	var visible, online, avatar, password bool
-	err := row.Scan(&reply.ID, &reply.Username, &visible, &online, &reply.HasChat, &reply.KeysReady, &reply.Nickname, &avatar, &password)
+	var visible, online, avatar, password, background bool
+	err := row.Scan(&reply.ID, &reply.Username, &visible, &online, &reply.HasChat, &reply.KeysReady, &reply.Nickname, &avatar, &password, &background, &reply.ProfileTextX, &reply.ProfileTextY)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "user_unavailable")
 		return
@@ -1595,6 +1605,9 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	if avatar {
 		reply.AvatarURL = s.origin + "/v1/avatars/" + reply.Username
+	}
+	if background {
+		reply.BackgroundURL = s.origin + "/v1/profile-backgrounds/" + reply.Username
 	}
 	if reply.Username == owner {
 		reply.HasPassword = &password
@@ -1937,6 +1950,96 @@ func (s *service) deleteAvatar(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(204)
 }
 
+func (s *service) profileBackground(w http.ResponseWriter, r *http.Request) {
+	name := r.PathValue("identifier")
+	if !usernamePattern.MatchString(name) {
+		reject(w, 404, "background_unavailable")
+		return
+	}
+	var data []byte
+	err := s.db.QueryRowContext(r.Context(), `SELECT background FROM profile_appearance WHERE owner=? AND background IS NOT NULL`, name).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		reject(w, 404, "background_unavailable")
+		return
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "private, max-age=30")
+	w.Write(data)
+}
+
+func (s *service) putProfileBackground(w http.ResponseWriter, r *http.Request) {
+	owner := active(r).owner
+	if !s.limit(w, r, "profile-backgrounds:"+owner, 12, 3600) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, 8<<20)
+	raw, err := io.ReadAll(r.Body)
+	if err != nil {
+		reject(w, 413, "background_too_large")
+		return
+	}
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(raw))
+	if err != nil || cfg.Width < 128 || cfg.Height < 128 || cfg.Width > 4096 || cfg.Height > 4096 {
+		reject(w, 400, "invalid_background")
+		return
+	}
+	picture, _, err := image.Decode(bytes.NewReader(raw))
+	if err != nil {
+		reject(w, 400, "invalid_background")
+		return
+	}
+	var encoded bytes.Buffer
+	if err = png.Encode(&encoded, picture); err != nil {
+		internal(w, err)
+		return
+	}
+	_, err = s.db.ExecContext(r.Context(), `INSERT INTO profile_appearance(owner,background) VALUES(?,?)
+        ON CONFLICT(owner) DO UPDATE SET background=excluded.background`, owner, encoded.Bytes())
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, map[string]string{"background_url": s.origin + "/v1/profile-backgrounds/" + owner})
+}
+
+func (s *service) deleteProfileBackground(w http.ResponseWriter, r *http.Request) {
+	_, err := s.db.ExecContext(r.Context(), `UPDATE profile_appearance SET background=NULL WHERE owner=?`, active(r).owner)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (s *service) setProfileLayout(w http.ResponseWriter, r *http.Request) {
+	owner := active(r).owner
+	if !s.limit(w, r, "profile-layout:"+owner, 120, 3600) {
+		return
+	}
+	var in struct {
+		TextX *float64 `json:"text_x"`
+		TextY *float64 `json:"text_y"`
+	}
+	if !readJSON(w, r, 1024, &in) {
+		return
+	}
+	if in.TextX == nil || in.TextY == nil || *in.TextX != *in.TextX || *in.TextY != *in.TextY || *in.TextX < 0.08 || *in.TextX > 0.92 || *in.TextY < 0.22 || *in.TextY > 0.9 {
+		reject(w, 400, "invalid_profile_layout")
+		return
+	}
+	_, err := s.db.ExecContext(r.Context(), `INSERT INTO profile_appearance(owner,text_x,text_y) VALUES(?,?,?)
+        ON CONFLICT(owner) DO UPDATE SET text_x=excluded.text_x,text_y=excluded.text_y`, owner, *in.TextX, *in.TextY)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, map[string]float64{"profile_text_x": *in.TextX, "profile_text_y": *in.TextY})
+}
+
 func (s *service) setNickname(w http.ResponseWriter, r *http.Request) {
 	owner := active(r).owner
 	if !s.limit(w, r, "nickname:"+owner, 30, 3600) {
@@ -2106,3 +2209,4 @@ func (s *service) messageChanges(w http.ResponseWriter, r *http.Request) {
 	rows.Close()
 	write(w, 200, map[string]any{"items": items, "next_after": cursor, "has_more": more})
 }
+
