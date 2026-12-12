@@ -1,0 +1,20 @@
+package dev.lisurgut.main3
+import android.content.*
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.net.Uri
+import android.os.Build
+import android.widget.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.InsertDriveFile
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.*
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
+import java.io.File
+import kotlinx.coroutines.*
+@Composable internal fun MediaViewer(client:MainClient,message:Message,close:()->Unit){val context=LocalContext.current;val media=message.media;val mime=media?.optString("mime","application/octet-stream")?:"application/octet-stream";val name=media?.optString("name","Файл")?:"Файл";val file=remember(message.id){File.createTempFile("main-view-",".data",context.cacheDir)};var ready by remember{mutableStateOf(false)};var failure by remember{mutableStateOf<String?>(null)};DisposableEffect(file){onDispose{file.delete()}};LaunchedEffect(file){withContext(Dispatchers.IO){try{client.openMedia(message,file)}catch(e:Exception){failure=e.message?:"Не удалось открыть файл."}};ready=failure==null};AlertDialog(onDismissRequest=close,title={Text(name)},confirmButton={TextButton(close){Text("Закрыть")}},text={Column(Modifier.fillMaxWidth(),horizontalAlignment=Alignment.CenterHorizontally){when{failure!=null->Text(failure!!);!ready->CircularProgressIndicator();mime.startsWith("image/")->AndroidView(factory={ImageView(it).apply{scaleType=ImageView.ScaleType.FIT_CENTER;if(Build.VERSION.SDK_INT>=28)runCatching{ImageDecoder.decodeDrawable(ImageDecoder.createSource(file))}.onSuccess{d->setImageDrawable(d);(d as? AnimatedImageDrawable)?.start()}.onFailure{failure="Изображение не открылось."}else setImageURI(Uri.fromFile(file))}},modifier=Modifier.fillMaxWidth().heightIn(min=220.dp,max=520.dp));mime.startsWith("video/")||mime.startsWith("audio/")->AndroidView(factory={VideoView(it).apply{setMediaController(MediaController(it));setVideoPath(file.absolutePath);setOnPreparedListener{start()};setOnErrorListener{_,_,_->failure="Формат не воспроизводится.";true}}},onRelease={it.stopPlayback()},modifier=Modifier.fillMaxWidth().height(if(mime.startsWith("audio/"))96.dp else 280.dp));else->{Icon(Icons.AutoMirrored.Filled.InsertDriveFile,null,Modifier.size(72.dp),tint=MaterialTheme.colorScheme.primary);Spacer(Modifier.height(16.dp));Button({try{val uri=FileProvider.getUriForFile(context,"${context.packageName}.files",file);context.startActivity(Intent(Intent.ACTION_VIEW).apply{setDataAndType(uri,mime);addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)})}catch(_:ActivityNotFoundException){failure="Нет приложения для этого формата."}}){Text("Открыть файл")}}}}})}
