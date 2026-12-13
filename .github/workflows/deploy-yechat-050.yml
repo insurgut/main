@@ -1,0 +1,113 @@
+name: Deploy yechat server 0.5.0
+on:
+  push:
+    branches: ['deploy/yechat-0.5.0']
+    paths: ['.github/workflows/deploy-yechat-050.yml']
+permissions:
+  contents: write
+concurrency:
+  group: yechat-production-server
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Retrieve pinned server source and release overlay
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/zipball/ce27d4936532065d025a45a214d3cf56c732e4048fc3dfa37e478a9ce430773a" -o production.zip
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/zipball/$GITHUB_SHA" -o release.zip
+          mkdir source-unzip release-unzip
+          unzip -q production.zip -d source-unzip
+          unzip -q release.zip -d release-unzip
+          mv source-unzip/* production
+          mv release-unzip/* release
+          git -C production init -q
+          git -C production add -A
+          git -C production -c user.name='CI Base' -c user.email='ci@example.invalid' commit -qm 'Pinned production snapshot'
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache-dependency-path: production/go.sum
+      - name: Build tested release without modifying production state
+        working-directory: production
+        env:
+          CGO_ENABLED: '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          git apply --check ../release/server/release-0.5.0.patch
+          git apply ../release/server/release-0.5.0.patch
+          go test -count=1 ./...
+          go vet ./...
+          work=$(mktemp -d)
+          pid=
+          trap 'if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi; rm -rf "$work"' EXIT
+          go build -buildvcs=false -trimpath -o "$work/yechat-server" .
+          xz -T2 -6 -c "$work/yechat-server" > "$work/new.xz"
+          xz -t "$work/new.xz"
+          digest=$(sha256sum "$work/yechat-server" | cut -d ' ' -f1)
+          python - "$digest" <<'PY'
+          import re, sys
+          from pathlib import Path
+          p = Path("run.py")
+          text, n = re.subn(r'(?m)(^\s*digest = ")[0-9a-f]{64}(")', lambda m: m[1]+sys.argv[1]+m[2], p.read_text())
+          assert n == 1
+          p.write_text(text)
+          PY
+          mv "$work/new.xz" x.xz
+          mkdir -p "$work/home" "$work/state"
+          HOME="$work/home" DATA_DIR="$work/state" CTRLFREE_DOMAIN=relay.example CTRLFREE_URL=https://relay.example CTRLFREE_PORT=18042 python3 run.py > "$work/server.log" 2>&1 &
+          pid=$!
+          for i in $(seq 1 40); do
+            if curl -fsS --max-time 1 -H 'Host: relay.example' http://127.0.0.1:18042/v1/15a9 -o "$work/health.json" 2>/dev/null; then break; fi
+            sleep .25
+          done
+          if [ ! -s "$work/health.json" ]; then cat "$work/server.log"; exit 1; fi
+          python3 -c 'import json,sys; assert json.load(open(sys.argv[1])) == {"status":"ok","version":"0.5.0"}' "$work/health.json"
+          for route in 7bc7 2cd7 3b6c f724 b20c dd29/00000000000000000000000000000000; do
+            test "$(curl -s --max-time 2 -H 'Host: relay.example' -o /dev/null -w '%{http_code}' "http://127.0.0.1:18042/v1/$route")" = 401
+          done
+          test "$(curl -s --max-time 2 -X POST -H 'Host: relay.example' -o /dev/null -w '%{http_code}' http://127.0.0.1:18042/v1/4d85)" = 401
+          git add -- main.go run.py x.xz routes.json identity_recovery.go identity_recovery_test.go
+          git diff --cached --check
+      - name: Publish the server-only commit for CtrlFree Git autodeploy
+        working-directory: production
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import base64, json, os
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+          expected = "ce27d4936532065d025a45a214d3cf56c732e4048fc3dfa37e478a9ce430773a"
+          repo = os.environ["GITHUB_REPOSITORY"]
+          assert repo.lower() == "insurgut/main"
+          url = os.environ["GITHUB_API_URL"] + "/repos/" + repo
+          headers = {"Authorization":"Bearer "+os.environ["GH_TOKEN"], "Accept":"application/vnd.github+json", "Content-Type":"application/json", "User-Agent":"yechat-ci"}
+          def call(method, suffix, payload=None):
+              data = json.dumps(payload).encode() if payload is not None else None
+              with urlopen(Request(url+suffix, data=data, headers=headers, method=method), timeout=75) as r:
+                  return json.load(r)
+          assert call("GET", "/git/ref/heads/main")["object"]["sha"] == expected, "main changed, no deploy"
+          base = call("GET", "/git/commits/"+expected)["tree"]["sha"]
+          names = ["main.go","run.py","x.xz","routes.json","identity_recovery.go","identity_recovery_test.go"]
+          items = []
+          for name in names:
+              data = base64.b64encode(Path(name).read_bytes()).decode()
+              blob = call("POST", "/git/blobs", {"content":data, "encoding":"base64"})["sha"]
+              items.append({"path":name, "mode":"100644", "type":"blob", "sha":blob})
+          tree = call("POST", "/git/trees", {"base_tree":base, "tree":items})["sha"]
+          sha = call("POST", "/git/commits", {"message":"Deploy yechat server 0.5.0 with verified interactive identity recovery", "tree":tree, "parents":[expected]})["sha"]
+          assert call("GET", "/git/ref/heads/main")["object"]["sha"] == expected, "main changed, no deploy"
+          result = call("PATCH", "/git/refs/heads/main", {"sha":sha, "force":False})
+          assert result["object"]["sha"] == sha
+          print("Published server commit",sha)
+          PY

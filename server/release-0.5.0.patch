@@ -1,0 +1,378 @@
+diff --git a/main.go b/main.go
+index ea32bc7..073b4d5 100644
+--- a/main.go
++++ b/main.go
+@@ -260,7 +260,7 @@ func openService(root, domain, origin string) (*service, error) {
+ 		}
+ 	}()
+ 	db.SetMaxOpenConns(1)
+-	if _, err = db.Exec(schema + storySchema); err != nil {
++	if _, err = db.Exec(schema + storySchema + identityRecoverySchema); err != nil {
+ 		return nil, err
+ 	}
+ 	if _, err = db.Exec(`INSERT INTO profiles(id,owner)
+@@ -340,7 +340,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
+ 			reject(w, 503, "unavailable")
+ 			return
+ 		}
+-		write(w, 200, map[string]string{"status": "ok", "version": "0.4.8"})
++		write(w, 200, map[string]string{"status": "ok", "version": "0.5.0"})
+ 	})
+ 	route("POST /v1/auth/enroll", s.enroll)
+ 	route("POST /v1/auth/activate", s.activate)
+@@ -385,6 +385,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
+ 	route("POST /v1/messages/{seq}/edit", s.authorize(s.changeMessage))
+ 	route("DELETE /v1/messages/{seq}", s.authorize(s.changeMessage))
+ 	route("PUT /v1/me/encryption-key/v3", s.authorize(s.putAndroidKey))
++	route("POST /v1/me/encryption-key/recover", s.authorize(s.recoverAndroidIdentity))
+ 	route("GET /v1/encryption-keys/v3/{identifier}", s.authorize(s.androidKey))
+ 	route("GET /v1/events", s.authorize(s.events))
+ 	route("GET /v1/me", s.authorize(s.userProfile))
+@@ -812,13 +813,22 @@ func (s *service) login(w http.ResponseWriter, r *http.Request) {
+ 	s.commitSession(w, r, tx, in.Username, 200)
+ }
+ 
+-func (s *service) commitSession(w http.ResponseWriter, r *http.Request, tx *sql.Tx, name string, status int) {
++func (s *service) commitSession(w http.ResponseWriter, r *http.Request, tx *sql.Tx, name string, status int, recovery ...bool) {
+ 	token, digest := mintToken()
++	wantsRecovery := len(recovery) == 1 && recovery[0]
+ 	expires := s.stamp() + sessionLifetime
+-	_, err := tx.ExecContext(r.Context(), `DELETE FROM sessions WHERE token IN (SELECT token FROM sessions WHERE owner=? ORDER BY expires DESC, rowid DESC LIMIT -1 OFFSET 7)`, name)
++	var err error
++	if wantsRecovery {
++		expires = s.stamp() + 180
++	} else {
++		_, err = tx.ExecContext(r.Context(), `DELETE FROM sessions WHERE token IN (SELECT token FROM sessions WHERE owner=? ORDER BY expires DESC, rowid DESC LIMIT -1 OFFSET 7)`, name)
++	}
+ 	if err == nil {
+ 		_, err = tx.ExecContext(r.Context(), `INSERT INTO sessions(token,owner,expires) VALUES(?,?,?)`, digest, name, expires)
+ 	}
++	if err == nil && wantsRecovery {
++		_, err = tx.ExecContext(r.Context(), `INSERT INTO identity_recovery_grants(token,expires) VALUES(?,?)`, digest, s.stamp()+180)
++	}
+ 	if err == nil {
+ 		err = tx.Commit()
+ 	}
+@@ -1690,11 +1700,12 @@ func (s *service) changeChatMessageState(w http.ResponseWriter, r *http.Request,
+ }
+ 
+ type outgoingMessage struct {
+-	Recipient  string `json:"recipient"`
+-	ClientID   string `json:"client_id"`
+-	Ciphertext []byte `json:"ciphertext"`
+-	Attachment string `json:"attachment_id"`
+-	ReplyTo    int64  `json:"reply_to"`
++	Recipient    string `json:"recipient"`
++	ClientID     string `json:"client_id"`
++	Ciphertext   []byte `json:"ciphertext"`
++	Attachment   string `json:"attachment_id"`
++	ReplyTo      int64  `json:"reply_to"`
++	RecipientKey string `json:"recipient_key"`
+ }
+ 
+ func (in outgoingMessage) valid(sender string) bool {
+@@ -1791,6 +1802,15 @@ func (s *service) saveOutgoing(w http.ResponseWriter, ctx context.Context, tx *s
+ 		reject(w, http.StatusForbidden, "new_chat_privacy")
+ 		return message{}, false, false
+ 	}
++	current, err := recipientIdentityCurrent(ctx, tx, in.Recipient, in.RecipientKey)
++	if err != nil {
++		internal(w, err)
++		return message{}, false, false
++	}
++	if !current {
++		reject(w, http.StatusConflict, "peer_key_changed")
++		return message{}, false, false
++	}
+ 	if in.Attachment != "" {
+ 		err = tx.QueryRowContext(ctx, `SELECT 1 FROM files f WHERE f.id=? AND f.owner=? AND f.recipient=? AND f.ready=1 AND f.expires>?
+   AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.attachment=f.id)`, in.Attachment, sender, in.Recipient, s.stamp()).Scan(&exists)
+@@ -2413,6 +2433,7 @@ func (s *service) stepLogin(w http.ResponseWriter, r *http.Request) {
+ 	var in struct {
+ 		Username string `json:"username"`
+ 		Code     string `json:"code"`
++		Recovery bool   `json:"key_recovery"`
+ 	}
+ 	if !readJSON(w, r, 1024, &in) {
+ 		return
+@@ -2468,7 +2489,7 @@ func (s *service) stepLogin(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+ 	if len(password) == 0 {
+-		s.commitSession(w, r, tx, in.Username, 200)
++		s.commitSession(w, r, tx, in.Username, 200, in.Recovery)
+ 		return
+ 	}
+ 	ticket, digest := mintToken()
+@@ -2493,6 +2514,7 @@ func (s *service) finishLogin(w http.ResponseWriter, r *http.Request) {
+ 	var in struct {
+ 		Ticket   string `json:"ticket"`
+ 		Password string `json:"password"`
++		Recovery bool   `json:"key_recovery"`
+ 	}
+ 	if !readJSON(w, r, 2048, &in) {
+ 		return
+@@ -2543,7 +2565,7 @@ func (s *service) finishLogin(w http.ResponseWriter, r *http.Request) {
+ 		reject(w, 401, "login_step_expired")
+ 		return
+ 	}
+-	s.commitSession(w, r, tx, name, 200)
++	s.commitSession(w, r, tx, name, 200, in.Recovery)
+ }
+ 
+ func (s *service) avatar(w http.ResponseWriter, r *http.Request) {
+@@ -2836,9 +2858,10 @@ func (s *service) changeMessage(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 	removing := r.Method == http.MethodDelete
+ 	var in struct {
+-		Revision   int64  `json:"revision"`
+-		Ciphertext []byte `json:"ciphertext"`
+-		Caption    bool   `json:"caption"`
++		Revision     int64  `json:"revision"`
++		Ciphertext   []byte `json:"ciphertext"`
++		Caption      bool   `json:"caption"`
++		RecipientKey string `json:"recipient_key"`
+ 	}
+ 	if !removing {
+ 		if !readJSON(w, r, 100<<10, &in) {
+@@ -2890,6 +2913,15 @@ func (s *service) changeMessage(w http.ResponseWriter, r *http.Request) {
+ 			reject(w, http.StatusForbidden, "communication_unavailable")
+ 			return
+ 		}
++		current, err := recipientIdentityCurrent(ctx, tx, item.Recipient, in.RecipientKey)
++		if err != nil {
++			internal(w, err)
++			return
++		}
++		if !current {
++			reject(w, http.StatusConflict, "peer_key_changed")
++			return
++		}
+ 		if item.Revision != in.Revision {
+ 			reject(w, 409, "message_revision_conflict")
+ 			return
+diff --git a/routes.json b/routes.json
+index 7c5488b..d63ab70 100644
+--- a/routes.json
++++ b/routes.json
+@@ -219,6 +219,11 @@
+     "operation": "/v1/me/encryption-key/v3",
+     "path": "/v1/7c3e"
+   },
++  {
++    "method": "POST",
++    "operation": "/v1/me/encryption-key/recover",
++    "path": "/v1/4d85"
++  },
+   {
+     "method": "GET",
+     "operation": "/v1/encryption-keys/v3/{identifier}",
+diff --git a/identity_recovery.go b/identity_recovery.go
+new file mode 100644
+index 0000000..f741392
+--- /dev/null
++++ b/identity_recovery.go
+@@ -0,0 +1,117 @@
++package main
++
++import (
++	"context"
++	"crypto/sha256"
++	"database/sql"
++	"encoding/hex"
++	"errors"
++	"net/http"
++)
++
++const identityRecoverySchema = `
++CREATE TABLE IF NOT EXISTS identity_recovery_grants (
++ token BLOB PRIMARY KEY REFERENCES sessions(token) ON DELETE CASCADE,
++ expires INTEGER NOT NULL
++);
++CREATE TABLE IF NOT EXISTS recovered_identity (
++ owner INTEGER PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
++ changed INTEGER NOT NULL
++);`
++
++func encryptionFingerprint(publicKey string) string {
++	sum := sha256.Sum256([]byte(publicKey))
++	return hex.EncodeToString(sum[:])
++}
++
++// Recovery is a single, separately confirmed operation, never an implicit side effect of login.
++func (s *service) recoverAndroidIdentity(w http.ResponseWriter, r *http.Request) {
++	sess := active(r)
++	if !s.limit(w, r, "key_recovery:"+sess.owner, 8, 900) {
++		return
++	}
++	var in struct {
++		androidKeyBundle
++		Previous string `json:"previous_key"`
++		Confirm  bool   `json:"confirm"`
++	}
++	if !readJSON(w, r, 12<<10, &in) {
++		return
++	}
++	if !in.Confirm || len(in.Previous) != 64 ||
++		!validPublicBundleField(in.Encryption) || !validPublicBundleField(in.Signature) {
++		reject(w, 400, "invalid_bundle")
++		return
++	}
++	ctx := r.Context()
++	tx, err := s.db.BeginTx(ctx, nil)
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	defer tx.Rollback()
++
++	// Issued only by the interactive authenticator flow, after all configured factors pass.
++	var allowed int
++	err = tx.QueryRowContext(ctx, `SELECT 1 FROM identity_recovery_grants g JOIN sessions s USING(token)
++		WHERE g.token=? AND s.owner=? AND g.expires>? AND s.expires>?`, sess.token, sess.owner, s.stamp(), s.stamp()).Scan(&allowed)
++	if errors.Is(err, sql.ErrNoRows) {
++		reject(w, 403, "recovery_requires_login")
++		return
++	}
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	var current androidKeyBundle
++	err = tx.QueryRowContext(ctx, `SELECT encryption,signature FROM android_keys_v3 WHERE owner=?`, sess.owner).Scan(&current.Encryption, &current.Signature)
++	if errors.Is(err, sql.ErrNoRows) {
++		reject(w, 409, "identity_changed")
++		return
++	}
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	if encryptionFingerprint(current.Encryption) != in.Previous ||
++		current.Encryption == in.Encryption || current.Signature == in.Signature {
++		reject(w, 409, "identity_changed")
++		return
++	}
++	if _, err = tx.ExecContext(ctx, `UPDATE android_keys_v3 SET encryption=?,signature=? WHERE owner=?`, in.Encryption, in.Signature, sess.owner); err == nil {
++		_, err = tx.ExecContext(ctx, `INSERT INTO recovered_identity(owner,changed) SELECT id,? FROM profiles WHERE owner=?
++			ON CONFLICT(owner) DO UPDATE SET changed=excluded.changed`, s.stamp(), sess.owner)
++	}
++	if err == nil {
++		_, err = tx.ExecContext(ctx, `DELETE FROM sessions WHERE owner=? AND token<>?`, sess.owner, sess.token)
++	}
++	if err == nil {
++		_, err = tx.ExecContext(ctx, `UPDATE sessions SET expires=? WHERE token=?`, s.stamp()+sessionLifetime, sess.token)
++	}
++	if err == nil {
++		_, err = tx.ExecContext(ctx, `DELETE FROM login_steps WHERE owner=?`, sess.owner)
++	}
++	if err == nil {
++		_, err = tx.ExecContext(ctx, `DELETE FROM identity_recovery_grants WHERE token=?`, sess.token)
++	}
++	if err == nil {
++		err = tx.Commit()
++	}
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	s.notify(sess.owner)
++	w.WriteHeader(http.StatusNoContent)
++}
++
++// Legacy clients cannot accidentally submit ciphertext to a missing, pre-recovery installation key.
++func recipientIdentityCurrent(ctx context.Context, tx *sql.Tx, recipient, fingerprint string) (bool, error) {
++	var key string
++	err := tx.QueryRowContext(ctx, `SELECT k.encryption FROM profiles p JOIN recovered_identity r ON r.owner=p.id
++		JOIN android_keys_v3 k ON k.owner=p.owner WHERE p.owner=?`, recipient).Scan(&key)
++	if errors.Is(err, sql.ErrNoRows) {
++		return true, nil
++	}
++	return err == nil && encryptionFingerprint(key) == fingerprint, err
++}
+diff --git a/identity_recovery_test.go b/identity_recovery_test.go
+new file mode 100644
+index 0000000..63943e7
+--- /dev/null
++++ b/identity_recovery_test.go
+@@ -0,0 +1,80 @@
++package main
++
++import (
++	"encoding/base64"
++	"testing"
++	"time"
++)
++
++func TestConfirmedIdentityRecoveryAndStaleRecipientGuard(t *testing.T) {
++	s, err := openService(t.TempDir(), "relay.example", "https://relay.example")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer s.close()
++	f := fixture{t: t, s: s}
++	f.tick.Store(1800000000)
++	s.now = func() time.Time { return time.Unix(f.tick.Load(), 0) }
++
++	oldToken, totpKey := f.signup("alice", "sample-cloud-password")
++	bob, _ := f.signup("bob", "")
++	key := func() string { return base64.StdEncoding.EncodeToString(random(48)) }
++	old := androidKeyBundle{Encryption: key(), Signature: key()}
++	next := androidKeyBundle{Encryption: key(), Signature: key()}
++	const recover = "/v1/me/encryption-key/recover"
++	f.request("PUT", "/v1/me/encryption-key/v3", oldToken, old, 204, nil)
++	f.request("PUT", "/v1/me/encryption-key/v3", oldToken, next, 409, nil)
++	oldHash := encryptionFingerprint(old.Encryption)
++	body := map[string]any{
++		"confirm": true, "previous_key": oldHash, "encryption_key": next.Encryption, "signature_key": next.Signature,
++	}
++	f.request("POST", recover, bob, body, 403, nil)
++	f.request("POST", recover, oldToken, body, 403, nil)
++	msg := map[string]any{"recipient": "alice", "client_id": "before-rotation-fixture", "ciphertext": random(32)}
++	f.request("POST", "/v1/messages", bob, msg, 201, nil)
++	login := func() string {
++		var challenge struct{ Ticket string }
++		f.request("POST", "/v1/auth/login/start", "", map[string]any{
++			"username": "alice", "code": totp(totpKey, f.tick.Load()/30), "key_recovery": true,
++		}, 200, &challenge)
++		f.request("POST", "/v1/auth/login/password", "", map[string]any{
++			"ticket": challenge.Ticket, "password": "incorrect", "key_recovery": true,
++		}, 401, nil)
++		var renewed struct{ Token string }
++		f.request("POST", "/v1/auth/login/password", "", map[string]any{
++			"ticket": challenge.Ticket, "password": "sample-cloud-password", "key_recovery": true,
++		}, 200, &renewed)
++		return renewed.Token
++	}
++	f.tick.Add(30)
++	expired := login()
++	f.tick.Add(181)
++	f.request("POST", recover, expired, body, 401, nil)
++	renewed := login()
++	body["confirm"] = false
++	f.request("POST", recover, renewed, body, 400, nil)
++	body["confirm"] = true
++	body["previous_key"] = encryptionFingerprint(key())
++	f.request("POST", recover, renewed, body, 409, nil)
++	body["previous_key"] = oldHash
++	f.request("POST", recover, renewed, body, 204, nil)
++	f.request("POST", recover, renewed, body, 403, nil)
++	f.request("GET", "/v1/me", oldToken, nil, 401, nil)
++	var got androidKeyBundle
++	f.request("GET", "/v1/encryption-keys/v3/alice", bob, nil, 200, &got)
++	if got != next {
++		t.Fatal("new identity was not published")
++	}
++	msg["client_id"] = "after-rotation-fixture"
++	f.request("POST", "/v1/messages", bob, msg, 409, nil)
++	msg["recipient_key"] = oldHash
++	f.request("POST", "/v1/messages", bob, msg, 409, nil)
++	msg["recipient_key"] = encryptionFingerprint(next.Encryption)
++	f.request("POST", "/v1/messages", bob, msg, 201, nil)
++	var history struct{ Items []message }
++	f.tick.Add(181)
++	f.request("GET", "/v1/messages", renewed, nil, 200, &history)
++	if len(history.Items) != 2 {
++		t.Fatal("history rows changed during key recovery")
++	}
++}
