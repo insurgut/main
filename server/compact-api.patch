@@ -1,0 +1,666 @@
+diff --git a/account_actions.go b/account_actions.go
+new file mode 100644
+index 0000000..75f8873
+--- /dev/null
++++ b/account_actions.go
+@@ -0,0 +1,203 @@
++package main
++
++import (
++	"context"
++	"crypto/sha256"
++	"encoding/binary"
++	"net/http"
++	"strconv"
++)
++
++type publicSession struct {
++	ID      int64 `json:"id"`
++	Expires int64 `json:"expires_at"`
++	Current bool  `json:"current"`
++	digest  []byte
++}
++
++func publicSessionID(digest []byte) int64 {
++	namespace := append([]byte("yechat-session-id:"), digest...)
++	hashed := sha256.Sum256(namespace)
++	return int64(binary.BigEndian.Uint64(hashed[:8]) & 0x7fffffffffffffff)
++}
++
++func (s *service) sessionRows(ctx context.Context, current session) ([]publicSession, error) {
++	rows, err := s.db.QueryContext(ctx, `SELECT token,expires,token=? FROM sessions
++		WHERE owner=? AND expires>? ORDER BY expires DESC, rowid DESC`, current.token, current.owner, s.stamp())
++	if err != nil {
++		return nil, err
++	}
++	defer rows.Close()
++	sessions := make([]publicSession, 0)
++	for rows.Next() {
++		var item publicSession
++		if err := rows.Scan(&item.digest, &item.Expires, &item.Current); err != nil {
++			return nil, err
++		}
++		item.ID = publicSessionID(item.digest)
++		sessions = append(sessions, item)
++	}
++	return sessions, rows.Err()
++}
++
++func (s *service) listSessions(w http.ResponseWriter, r *http.Request) {
++	items, err := s.sessionRows(r.Context(), active(r))
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	write(w, 200, map[string]any{"items": items})
++}
++
++func (s *service) revokeSession(w http.ResponseWriter, r *http.Request) {
++	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
++	if err != nil || id < 0 {
++		reject(w, 400, "invalid_session")
++		return
++	}
++	current := active(r)
++	items, err := s.sessionRows(r.Context(), current)
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	for _, item := range items {
++		if item.ID != id {
++			continue
++		}
++		if _, err := s.db.ExecContext(r.Context(), "DELETE FROM sessions WHERE owner=? AND token=?", current.owner, item.digest); err != nil {
++			internal(w, err)
++			return
++		}
++		s.notify(current.owner)
++		w.WriteHeader(204)
++		return
++	}
++	reject(w, 404, "session_unavailable")
++}
++
++func (s *service) revokeOtherSessions(w http.ResponseWriter, r *http.Request) {
++	current := active(r)
++	if _, err := s.db.ExecContext(r.Context(), "DELETE FROM sessions WHERE owner=? AND token<>?", current.owner, current.token); err != nil {
++		internal(w, err)
++		return
++	}
++	s.notify(current.owner)
++	w.WriteHeader(204)
++}
++
++func (s *service) setChatMute(w http.ResponseWriter, r *http.Request) {
++	owner, peer := active(r).owner, r.PathValue("username")
++	var body struct {
++		Until *int64 `json:"until"`
++	}
++	if !readJSON(w, r, 1024, &body) {
++		return
++	}
++	if body.Until == nil || *body.Until < 0 || !usernamePattern.MatchString(peer) || peer == owner {
++		reject(w, 400, "invalid_chat_mute")
++		return
++	}
++	res, err := s.db.ExecContext(r.Context(), `INSERT INTO chat_mutes(owner,peer,until)
++		SELECT a.id,b.id,? FROM profiles a, profiles b WHERE a.owner=? AND b.owner=?
++		ON CONFLICT(owner,peer) DO UPDATE SET until=excluded.until`, *body.Until, owner, peer)
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	changed, err := res.RowsAffected()
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	if changed == 0 {
++		reject(w, 404, "user_unavailable")
++		return
++	}
++	s.notify(owner)
++	w.WriteHeader(204)
++}
++
++func (s *service) chatMutes(ctx context.Context, owner string) (map[string]int64, error) {
++	rows, err := s.db.QueryContext(ctx, `SELECT p.owner,c.until FROM chat_mutes c
++		JOIN profiles p ON p.id=c.peer WHERE c.owner=(SELECT id FROM profiles WHERE owner=?) AND c.until>?`, owner, s.stamp())
++	if err != nil {
++		return nil, err
++	}
++	defer rows.Close()
++	items := make(map[string]int64)
++	for rows.Next() {
++		var peer string
++		var until int64
++		if err = rows.Scan(&peer, &until); err != nil {
++			return nil, err
++		}
++		items[peer] = until
++	}
++	return items, rows.Err()
++}
++
++func (s *service) hideMessage(w http.ResponseWriter, r *http.Request) {
++	owner := active(r).owner
++	seq, err := strconv.ParseInt(r.PathValue("seq"), 10, 64)
++	if err != nil || seq <= 0 {
++		reject(w, 400, "invalid_message")
++		return
++	}
++	result, err := s.db.ExecContext(r.Context(), `INSERT INTO message_hides(owner,seq)
++		SELECT p.id,m.seq FROM profiles p, messages m WHERE p.owner=? AND m.seq=? AND (m.sender=? OR m.recipient=?)
++		ON CONFLICT(owner,seq) DO UPDATE SET seq=excluded.seq`, owner, seq, owner, owner)
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	changed, err := result.RowsAffected()
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	if changed == 0 {
++		reject(w, 404, "message_unavailable")
++		return
++	}
++	s.notify(owner)
++	w.WriteHeader(204)
++}
++
++func (s *service) hiddenMessages(w http.ResponseWriter, r *http.Request) {
++	after := int64(0)
++	if raw := r.URL.Query().Get("after"); raw != "" {
++		var err error
++		after, err = strconv.ParseInt(raw, 10, 64)
++		if err != nil || after < 0 {
++			reject(w, 400, "invalid_cursor")
++			return
++		}
++	}
++	rows, err := s.db.QueryContext(r.Context(), `SELECT cursor,seq FROM message_hides
++		WHERE owner=(SELECT id FROM profiles WHERE owner=?) AND cursor>? ORDER BY cursor LIMIT 501`, active(r).owner, after)
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	defer rows.Close()
++	items := make([]int64, 0, 500)
++	more := false
++	for rows.Next() {
++		if len(items) == cap(items) {
++			more = true
++			break
++		}
++		var seq int64
++		if err = rows.Scan(&after, &seq); err != nil {
++			internal(w, err)
++			return
++		}
++		items = append(items, seq)
++	}
++	if err = rows.Err(); err != nil {
++		internal(w, err)
++		return
++	}
++	write(w, 200, map[string]any{"items": items, "next_after": after, "has_more": more})
++}
+diff --git a/account_actions_test.go b/account_actions_test.go
+new file mode 100644
+index 0000000..35d8460
+--- /dev/null
++++ b/account_actions_test.go
+@@ -0,0 +1,71 @@
++package main
++
++import (
++	"fmt"
++	"net/http"
++	"testing"
++	"time"
++)
++
++func TestPersonalActionsAndSessions(t *testing.T) {
++	s, err := openService(t.TempDir(), "relay.example", "https://relay.example")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer s.close()
++	f := fixture{t: t, s: s}
++	f.tick.Store(1800000000)
++	s.now = func() time.Time { return time.Unix(f.tick.Load(), 0) }
++	alice, secret := f.signup("alice", "")
++	bob, _ := f.signup("bob", "")
++	eve, _ := f.signup("eve", "")
++	f.tick.Add(30)
++	var other struct{ Token string }
++	f.request("POST", "/v1/auth/login", "", map[string]string{
++		"username": "alice", "code": totp(secret, f.tick.Load()/30),
++	}, 200, &other)
++	var sessions struct{ Items []publicSession }
++	f.request("GET", "/v1/me/sessions", alice, nil, 200, &sessions)
++	if len(sessions.Items) != 2 || sessions.Items[0].Current || !sessions.Items[1].Current {
++		t.Fatalf("wrong sessions: %+v", sessions.Items)
++	}
++	revoke := fmt.Sprintf("/v1/me/sessions/%d", sessions.Items[0].ID)
++	f.request("DELETE", revoke, bob, nil, http.StatusNotFound, nil)
++	f.request("DELETE", revoke, alice, nil, http.StatusNoContent, nil)
++	f.request("GET", "/v1/me", other.Token, nil, http.StatusUnauthorized, nil)
++
++	f.request("PUT", "/v1/chats/bob/mute", alice, map[string]int64{"until": f.tick.Load() + 60}, 204, nil)
++	var state struct {
++		Mutes map[string]int64 `json:"chat_mutes"`
++	}
++	f.request("GET", "/v1/chats/state", alice, nil, 200, &state)
++	if state.Mutes["bob"] != f.tick.Load()+60 {
++		t.Fatal("mute missing")
++	}
++	f.request("GET", "/v1/chats/state", bob, nil, 200, &state)
++	if _, leaked := state.Mutes["alice"]; leaked {
++		t.Fatal("mute leaked")
++	}
++	var sent message
++	f.request("POST", "/v1/messages", alice, map[string]any{
++		"recipient": "bob", "client_id": "2753779a-df80-4c24-9eaf-f53cf963b4ce",
++		"ciphertext": []byte("encrypted test fixture"),
++	}, 201, &sent)
++	hide := fmt.Sprintf("/v1/me/messages/%d", sent.Seq)
++	f.request("DELETE", hide, eve, nil, 404, nil)
++	f.request("DELETE", hide, bob, nil, 204, nil)
++	var hidden struct{ Items []int64 }
++	f.request("GET", "/v1/me/hidden-messages", bob, nil, 200, &hidden)
++	if len(hidden.Items) != 1 || hidden.Items[0] != sent.Seq {
++		t.Fatalf("wrong hidden messages: %v", hidden.Items)
++	}
++	var visible struct{ Items []message }
++	f.request("GET", "/v1/messages", bob, nil, 200, &visible)
++	if len(visible.Items) != 0 {
++		t.Fatal("hidden message still visible")
++	}
++	f.request("GET", "/v1/messages", alice, nil, 200, &visible)
++	if len(visible.Items) != 1 {
++		t.Fatal("hide affected the other participant")
++	}
++}
+diff --git a/f_test.go b/f_test.go
+index c55e75e..e43fb52 100644
+--- a/f_test.go
++++ b/f_test.go
+@@ -162,7 +162,7 @@ func (f *fixture) request(method, path, token string, body any, status int, out
+ 	if err != nil {
+ 		f.t.Fatal(err)
+ 	}
+-	req := httptest.NewRequest(method, "https://relay.example"+path, bytes.NewReader(raw))
++	req := httptest.NewRequest(method, "https://relay.example"+testPublicPath(path), bytes.NewReader(raw))
+ 	if token != "" {
+ 		req.Header.Set("Authorization", "Bearer "+token)
+ 	}
+@@ -345,7 +345,7 @@ func TestRelay(t *testing.T) {
+ 	}))
+ 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+ 	defer cancel()
+-	conn, _, err := websocket.Dial(ctx, strings.Replace(sHTTP.URL, "http", "ws", 1)+"/v1/events", &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + bob}}})
++	conn, _, err := websocket.Dial(ctx, strings.Replace(sHTTP.URL, "http", "ws", 1)+compactPath("/v1/events"), &websocket.DialOptions{HTTPHeader: http.Header{"Authorization": {"Bearer " + bob}}})
+ 	if err != nil {
+ 		sHTTP.Close()
+ 		t.Fatal(err)
+@@ -414,7 +414,7 @@ func TestConcurrentLogin(t *testing.T) {
+ 		wait.Add(1)
+ 		go func() {
+ 			defer wait.Done()
+-			req := httptest.NewRequest("POST", "https://relay.example/v1/auth/login", strings.NewReader(body))
++			req := httptest.NewRequest("POST", "https://relay.example"+compactPath("/v1/auth/login"), strings.NewReader(body))
+ 			rec := httptest.NewRecorder()
+ 			handler.ServeHTTP(rec, req)
+ 			results <- rec.Code
+@@ -615,7 +615,7 @@ func TestStagedLoginProfilesAndRevisions(t *testing.T) {
+ 	f.request("PUT", "/v1/me/avatar", alice, imageBytes.Bytes(), 200, nil)
+ 	var profile map[string]any
+ 	f.request("GET", "/v1/users/alice", bob, nil, 200, &profile)
+-	if profile["nickname"] != "Алиса" || !strings.HasSuffix(profile["avatar_url"].(string), "/v1/avatars/alice") || profile["has_password"] != nil {
++	if profile["nickname"] != "Алиса" || !strings.HasSuffix(profile["avatar_url"].(string), testPublicPath("/v1/avatars/alice")) || profile["has_password"] != nil {
+ 		t.Fatal(profile)
+ 	}
+ 	var avatar []byte
+diff --git a/main.go b/main.go
+index efaf082..a008be4 100644
+--- a/main.go
++++ b/main.go
+@@ -49,6 +49,13 @@ CREATE INDEX IF NOT EXISTS enrollments_expiry ON enrollments(expires);
+ CREATE TABLE IF NOT EXISTS sessions (token BLOB PRIMARY KEY, owner TEXT NOT NULL REFERENCES accounts(name), expires INTEGER NOT NULL);
+ CREATE INDEX IF NOT EXISTS sessions_owner ON sessions(owner, expires);
+ CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires);
++CREATE TABLE IF NOT EXISTS message_hides (
++    cursor INTEGER PRIMARY KEY AUTOINCREMENT, owner INTEGER NOT NULL REFERENCES profiles(id),
++    seq INTEGER NOT NULL REFERENCES messages(seq), UNIQUE(owner,seq));
++CREATE INDEX IF NOT EXISTS message_hides_owner_cursor ON message_hides(owner,cursor);
++CREATE TABLE IF NOT EXISTS chat_mutes (
++    owner INTEGER NOT NULL REFERENCES profiles(id), peer INTEGER NOT NULL REFERENCES profiles(id),
++    until INTEGER NOT NULL, PRIMARY KEY(owner,peer));
+ CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY CHECK(id BETWEEN 100 AND 999), owner TEXT NOT NULL UNIQUE REFERENCES accounts(name), show_online INTEGER NOT NULL DEFAULT 0 CHECK(show_online IN (0,1)));
+ CREATE TABLE IF NOT EXISTS android_keys (owner TEXT PRIMARY KEY REFERENCES accounts(name), encryption TEXT NOT NULL, signature TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS login_steps (ticket BLOB PRIMARY KEY, owner TEXT NOT NULL REFERENCES accounts(name), expires INTEGER NOT NULL);
+@@ -298,60 +305,70 @@ func internal(w http.ResponseWriter, err error) {
+ 	reject(w, 500, "internal_error")
+ }
+ 
+-func (s *service) routes() http.Handler {
+-	m := http.NewServeMux()
+-	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
++func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
++	route("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+ 		if err := s.db.PingContext(r.Context()); err != nil {
+ 			reject(w, 503, "unavailable")
+ 			return
+ 		}
+-		write(w, 200, map[string]string{"status": "ok", "version": "0.3.11"})
++		write(w, 200, map[string]string{"status": "ok", "version": "0.4.0"})
+ 	})
+-	m.HandleFunc("POST /v1/auth/enroll", s.enroll)
+-	m.HandleFunc("POST /v1/auth/activate", s.activate)
+-	m.HandleFunc("POST /v1/auth/login", s.login)
+-	m.HandleFunc("POST /v1/auth/login/start", s.stepLogin)
+-	m.HandleFunc("POST /v1/auth/login/password", s.finishLogin)
+-	m.HandleFunc("GET /v1/avatars/{identifier}", s.avatar)
+-	m.HandleFunc("GET /v1/profile-backgrounds/{identifier}", s.profileBackground)
+-	m.HandleFunc("PUT /v1/me/avatar", s.authorize(s.putAvatar))
+-	m.HandleFunc("DELETE /v1/me/avatar", s.authorize(s.deleteAvatar))
+-	m.HandleFunc("PUT /v1/me/profile/background", s.authorize(s.putProfileBackground))
+-	m.HandleFunc("DELETE /v1/me/profile/background", s.authorize(s.deleteProfileBackground))
+-	m.HandleFunc("PUT /v1/me/profile/layout", s.authorize(s.setProfileLayout))
+-	m.HandleFunc("PUT /v1/me/status", s.authorize(s.setProfileStatus))
+-	m.HandleFunc("PUT /v1/me/username", s.authorize(s.setUsername))
+-	m.HandleFunc("PUT /v1/me/nickname", s.authorize(s.setNickname))
+-	m.HandleFunc("POST /v1/auth/logout", s.authorize(s.logout))
+-	m.HandleFunc("PUT /v1/auth/password", s.authorize(s.changePassword))
+-	m.HandleFunc("POST /v1/auth/revoke-all", s.authorize(s.revokeAll))
+-	m.HandleFunc("PUT /v1/keys", s.authorize(s.putKeys))
+-	m.HandleFunc("POST /v1/keys/{username}/claim", s.authorize(s.claimKeys))
+-	m.HandleFunc("POST /v1/messages", s.authorize(s.sendMessage))
+-	m.HandleFunc("GET /v1/messages", s.authorize(s.messages))
+-	m.HandleFunc("GET /v1/chats/state", s.authorize(s.chatState))
+-	m.HandleFunc("GET /v1/me/chat-folders", s.authorize(s.getChatFolders))
+-	m.HandleFunc("PUT /v1/me/chat-folders", s.authorize(s.putChatFolders))
+-	m.HandleFunc("PUT /v1/me/chat-reads", s.authorize(s.markManyChatsRead))
+-	m.HandleFunc("PUT /v1/chats/{username}/read", s.authorize(s.markChatRead))
+-	m.HandleFunc("PUT /v1/messages/{seq}/reaction", s.authorize(s.setReaction))
+-	m.HandleFunc("PUT /v1/messages/{seq}/pin", s.authorize(s.setMessagePin))
+-	m.HandleFunc("GET /v1/messages/changes", s.authorize(s.messageChanges))
+-	m.HandleFunc("PATCH /v1/messages/{seq}", s.authorize(s.changeMessage))
+-	m.HandleFunc("POST /v1/messages/{seq}/edit", s.authorize(s.changeMessage))
+-	m.HandleFunc("DELETE /v1/messages/{seq}", s.authorize(s.changeMessage))
+-	m.HandleFunc("PUT /v1/me/encryption-key/v3", s.authorize(s.putAndroidKey))
+-	m.HandleFunc("GET /v1/encryption-keys/v3/{identifier}", s.authorize(s.androidKey))
+-	m.HandleFunc("GET /v1/events", s.authorize(s.events))
+-	m.HandleFunc("GET /v1/me", s.authorize(s.userProfile))
+-	m.HandleFunc("PUT /v1/me/encryption-key", s.authorize(s.putAndroidKey))
+-	m.HandleFunc("GET /v1/encryption-keys/{identifier}", s.authorize(s.androidKey))
+-	m.HandleFunc("GET /v1/users/{identifier}", s.authorize(s.userProfile))
+-	m.HandleFunc("GET /v1/users/id/{identifier}", s.authorize(s.userProfile))
+-	m.HandleFunc("PUT /v1/me/privacy", s.authorize(s.setPrivacy))
+-	m.HandleFunc("POST /v1/me/presence", s.authorize(s.heartbeat))
+-	m.HandleFunc("POST /v1/files/{username}", s.authorize(s.upload))
+-	m.HandleFunc("GET /v1/file/{id}", s.authorize(s.download))
++	route("POST /v1/auth/enroll", s.enroll)
++	route("POST /v1/auth/activate", s.activate)
++	route("POST /v1/auth/login", s.login)
++	route("POST /v1/auth/login/start", s.stepLogin)
++	route("POST /v1/auth/login/password", s.finishLogin)
++	route("GET /v1/avatars/{identifier}", s.avatar)
++	route("GET /v1/profile-backgrounds/{identifier}", s.profileBackground)
++	route("PUT /v1/me/avatar", s.authorize(s.putAvatar))
++	route("DELETE /v1/me/avatar", s.authorize(s.deleteAvatar))
++	route("PUT /v1/me/profile/background", s.authorize(s.putProfileBackground))
++	route("DELETE /v1/me/profile/background", s.authorize(s.deleteProfileBackground))
++	route("PUT /v1/me/profile/layout", s.authorize(s.setProfileLayout))
++	route("PUT /v1/me/status", s.authorize(s.setProfileStatus))
++	route("PUT /v1/me/username", s.authorize(s.setUsername))
++	route("PUT /v1/me/nickname", s.authorize(s.setNickname))
++	route("POST /v1/auth/logout", s.authorize(s.logout))
++	route("PUT /v1/auth/password", s.authorize(s.changePassword))
++	route("POST /v1/auth/revoke-all", s.authorize(s.revokeAll))
++	route("GET /v1/me/sessions", s.authorize(s.listSessions))
++	route("DELETE /v1/me/sessions/{id}", s.authorize(s.revokeSession))
++	route("POST /v1/me/sessions/revoke-others", s.authorize(s.revokeOtherSessions))
++	route("PUT /v1/keys", s.authorize(s.putKeys))
++	route("POST /v1/keys/{username}/claim", s.authorize(s.claimKeys))
++	route("POST /v1/messages", s.authorize(s.sendMessage))
++	route("GET /v1/messages", s.authorize(s.messages))
++	route("GET /v1/chats/state", s.authorize(s.chatState))
++	route("GET /v1/me/chat-folders", s.authorize(s.getChatFolders))
++	route("PUT /v1/me/chat-folders", s.authorize(s.putChatFolders))
++	route("PUT /v1/me/chat-reads", s.authorize(s.markManyChatsRead))
++	route("PUT /v1/chats/{username}/read", s.authorize(s.markChatRead))
++	route("PUT /v1/chats/{username}/mute", s.authorize(s.setChatMute))
++	route("GET /v1/me/hidden-messages", s.authorize(s.hiddenMessages))
++	route("DELETE /v1/me/messages/{seq}", s.authorize(s.hideMessage))
++	route("PUT /v1/messages/{seq}/reaction", s.authorize(s.setReaction))
++	route("PUT /v1/messages/{seq}/pin", s.authorize(s.setMessagePin))
++	route("GET /v1/messages/changes", s.authorize(s.messageChanges))
++	route("PATCH /v1/messages/{seq}", s.authorize(s.changeMessage))
++	route("POST /v1/messages/{seq}/edit", s.authorize(s.changeMessage))
++	route("DELETE /v1/messages/{seq}", s.authorize(s.changeMessage))
++	route("PUT /v1/me/encryption-key/v3", s.authorize(s.putAndroidKey))
++	route("GET /v1/encryption-keys/v3/{identifier}", s.authorize(s.androidKey))
++	route("GET /v1/events", s.authorize(s.events))
++	route("GET /v1/me", s.authorize(s.userProfile))
++	route("PUT /v1/me/encryption-key", s.authorize(s.putAndroidKey))
++	route("GET /v1/encryption-keys/{identifier}", s.authorize(s.androidKey))
++	route("GET /v1/users/{identifier}", s.authorize(s.userProfile))
++	route("GET /v1/users/id/{identifier}", s.authorize(s.userProfile))
++	route("PUT /v1/me/privacy", s.authorize(s.setPrivacy))
++	route("POST /v1/me/presence", s.authorize(s.heartbeat))
++	route("POST /v1/files/{username}", s.authorize(s.upload))
++	route("GET /v1/file/{id}", s.authorize(s.download))
++}
++
++func (s *service) routes() http.Handler {
++	mux, route := compactRouter()
++	s.bindRoutes(route)
+ 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 		w.Header().Set("Cache-Control", "no-store")
+ 		w.Header().Set("X-Content-Type-Options", "nosniff")
+@@ -364,7 +381,7 @@ func (s *service) routes() http.Handler {
+ 			reject(w, 403, "invalid_origin")
+ 			return
+ 		}
+-		m.ServeHTTP(w, r)
++		mux.ServeHTTP(w, r)
+ 	})
+ }
+ 
+@@ -1283,7 +1300,12 @@ func (s *service) chatState(w http.ResponseWriter, r *http.Request) {
+ 		internal(w, err)
+ 		return
+ 	}
+-	write(w, 200, map[string]any{"reads": reads, "reactions": reactions, "pinned": pinned, "chat_folders": folders, "chat_peer_ids": peerIDs})
++	mutes, err := s.chatMutes(ctx, owner)
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	write(w, 200, map[string]any{"reads": reads, "reactions": reactions, "pinned": pinned, "chat_folders": folders, "chat_peer_ids": peerIDs, "chat_mutes": mutes})
+ }
+ 
+ type chatFolder struct {
+@@ -1695,9 +1717,12 @@ func (s *service) messages(w http.ResponseWriter, r *http.Request) {
+ 	}
+ 	const fields = `m.seq,m.sender,m.recipient,m.client_id,m.body,m.attachment,m.created,coalesce(v.revision,1),coalesce(v.changed_at,0),
+ 		coalesce((SELECT target FROM message_replies WHERE seq=m.seq),0)`
+-	const visible = ` FROM messages m LEFT JOIN message_versions v ON v.seq=m.seq WHERE m.seq>? AND coalesce(v.deleted,0)=0 `
++	const visible = ` FROM messages m LEFT JOIN message_versions v ON v.seq=m.seq
++		WHERE m.seq>? AND coalesce(v.deleted,0)=0 AND NOT EXISTS (
++			SELECT 1 FROM message_hides h WHERE h.seq=m.seq AND h.owner=(SELECT id FROM profiles WHERE owner=?)
++		) `
+ 	rows, err := s.db.QueryContext(r.Context(), `SELECT `+fields+visible+` AND m.sender=?
+-     UNION ALL SELECT `+fields+visible+` AND m.recipient=? ORDER BY 1 LIMIT ?`, after, owner, after, owner, limit+1)
++     UNION ALL SELECT `+fields+visible+` AND m.recipient=? ORDER BY 1 LIMIT ?`, after, owner, owner, after, owner, owner, limit+1)
+ 	if err != nil {
+ 		internal(w, err)
+ 		return
+@@ -2067,10 +2092,10 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
+ 		reply.Online = &online
+ 	}
+ 	if avatar {
+-		reply.AvatarURL = s.origin + "/v1/avatars/" + reply.Username
++		reply.AvatarURL = s.origin + compactResource("/v1/avatars/{identifier}", reply.Username)
+ 	}
+ 	if background {
+-		reply.BackgroundURL = s.origin + "/v1/profile-backgrounds/" + reply.Username
++		reply.BackgroundURL = s.origin + compactResource("/v1/profile-backgrounds/{identifier}", reply.Username)
+ 	}
+ 	if appearance {
+ 		reply.ProfileTextX = &textX
+@@ -2429,7 +2454,7 @@ func (s *service) putAvatar(w http.ResponseWriter, r *http.Request) {
+ 		internal(w, err)
+ 		return
+ 	}
+-	write(w, 200, map[string]string{"avatar_url": s.origin + "/v1/avatars/" + owner})
++	write(w, 200, map[string]string{"avatar_url": s.origin + compactResource("/v1/avatars/{identifier}", owner)})
+ }
+ 
+ func (s *service) deleteAvatar(w http.ResponseWriter, r *http.Request) {
+@@ -2494,7 +2519,7 @@ func (s *service) putProfileBackground(w http.ResponseWriter, r *http.Request) {
+ 		internal(w, err)
+ 		return
+ 	}
+-	write(w, 200, map[string]string{"background_url": s.origin + "/v1/profile-backgrounds/" + owner})
++	write(w, 200, map[string]string{"background_url": s.origin + compactResource("/v1/profile-backgrounds/{identifier}", owner)})
+ }
+ 
+ func (s *service) deleteProfileBackground(w http.ResponseWriter, r *http.Request) {
+diff --git a/routes.go b/routes.go
+new file mode 100644
+index 0000000..7ce3454
+--- /dev/null
++++ b/routes.go
+@@ -0,0 +1,48 @@
++package main
++
++import (
++	"crypto/sha256"
++	"encoding/hex"
++	"net/http"
++	"strings"
++)
++
++// Each operation path has a stable public identifier. Parameters stay in their
++// original order, and methods sharing a path share the same identifier.
++func compactPath(template string) string {
++	digest := sha256.Sum256([]byte(template))
++	id := hex.EncodeToString(digest[:2])
++	path := "/v1/" + id
++	for _, part := range strings.Split(template, "/") {
++		if strings.HasPrefix(part, "{") {
++			path += "/" + part
++		}
++	}
++	return path
++}
++
++func compactResource(template, identifier string) string {
++	path, _, _ := strings.Cut(compactPath(template), "{")
++	return path + identifier
++}
++
++func compactRouter() (*http.ServeMux, func(string, http.HandlerFunc)) {
++	mux := http.NewServeMux()
++	ids := make(map[string]string)
++	return mux, func(pattern string, handler http.HandlerFunc) {
++		method, template, ok := strings.Cut(pattern, " ")
++		if !ok {
++			panic("missing method in route pattern")
++		}
++		path := compactPath(template)
++		id := strings.SplitN(path[len("/v1/"):], "/", 2)[0]
++		if previous, found := ids[id]; found && previous != template {
++			panic("route hash collision: " + previous + " and " + template)
++		}
++		ids[id] = template
++		mux.HandleFunc(method+" "+path, func(w http.ResponseWriter, r *http.Request) {
++			r.Pattern = pattern
++			handler(w, r)
++		})
++	}
++}
+diff --git a/routes_test.go b/routes_test.go
+new file mode 100644
+index 0000000..d9930a1
+--- /dev/null
++++ b/routes_test.go
+@@ -0,0 +1,73 @@
++package main
++
++import (
++	"net/http"
++	"net/http/httptest"
++	"strings"
++	"testing"
++)
++
++func testPublicPath(path string) string {
++	value, query, _ := strings.Cut(path, "?")
++	segments := strings.Split(value, "/")
++	alias := ""
++	exact := false
++	s := &service{}
++	s.bindRoutes(func(pattern string, _ http.HandlerFunc) {
++		_, template, _ := strings.Cut(pattern, " ")
++		if exact && template != value {
++			return
++		}
++		parts := strings.Split(template, "/")
++		if len(parts) != len(segments) {
++			return
++		}
++		var values []string
++		for i, part := range parts {
++			if strings.HasPrefix(part, "{") {
++				if segments[i] == "" {
++					return
++				}
++				values = append(values, segments[i])
++			} else if part != segments[i] {
++				return
++			}
++		}
++		alias, _, _ = strings.Cut(compactPath(template), "/{")
++		exact = template == value
++		for _, value := range values {
++			alias += "/" + value
++		}
++	})
++	if alias == "" {
++		return path
++	}
++	if query != "" {
++		alias += "?" + query
++	}
++	return alias
++}
++
++func TestShortRoutes(t *testing.T) {
++	s, err := openService(t.TempDir(), "relay.example", "https://relay.example")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer s.close()
++	handler := s.routes()
++	for _, row := range []struct {
++		path string
++		want int
++	}{
++		{"/healthz", http.StatusNotFound},
++		{"/v1/me", http.StatusNotFound},
++		{compactPath("/healthz"), http.StatusOK},
++		{compactPath("/v1/me"), http.StatusUnauthorized},
++	} {
++		w := httptest.NewRecorder()
++		handler.ServeHTTP(w, httptest.NewRequest("GET", "https://relay.example"+row.path, nil))
++		if w.Code != row.want {
++			t.Errorf("%s returned %d, want %d", row.path, w.Code, row.want)
++		}
++	}
++}

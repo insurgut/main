@@ -1,4 +1,4 @@
-name: yeчат APK
+name: yeчат 0.4.0 APK
 
 on:
   push:
@@ -35,12 +35,16 @@ jobs:
         working-directory: upstream
         run: |
           git apply ../overlay/*/fork/main-connector.patch
+          for patch in ../overlay/*/fork/ru-*.patch; do
+            [ -f "$patch" ] || continue
+            git apply "$patch"
+          done
           printf 'TELEGRAM_API_ID=0\nTELEGRAM_API_HASH=00000000000000000000000000000000\n' > secrets.properties
       - name: Assemble APK
         working-directory: upstream
         run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug --stacktrace --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-arm64
+          name: yechat-0.4.0-arm64
           path: upstream/app/build/outputs/apk/foss/debug/*arm64-v8a*.apk
           if-no-files-found: error

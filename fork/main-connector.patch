@@ -89,12 +89,511 @@ index 97cc4d3..1baaf40 100644
      <!-- TDLib's connection to Telegram's data centers. Every permission needs the owner's approval
           (CLAUDE.md) and is pinned by AppManifestTest. -->
      <uses-permission android:name="android.permission.INTERNET" />
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/PingogramApplication.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/PingogramApplication.kt
+index 2b19950..1fd69e5 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/PingogramApplication.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/PingogramApplication.kt
+@@ -1,7 +1,10 @@
+ package dev.kyralabs.pingogram
+ 
+ import android.app.Application
++import android.app.LocaleManager
+ import android.content.Context
++import android.os.Build
++import android.os.LocaleList
+ import androidx.hilt.work.HiltWorkerFactory
+ import androidx.work.Configuration
+ import coil3.ImageLoader
+@@ -30,6 +33,7 @@ import dev.kyralabs.pingogram.core.tdlib.TdlibClient
+ import dev.kyralabs.pingogram.core.ui.image.trimBlurredMinithumbnails
+ import dev.kyralabs.pingogram.core.ui.theme.warmUpGoogleSansFlex
+ import dev.kyralabs.pingogram.feature.calls.Calls
++import dev.kyralabs.pingogram.language.DEFAULT_APP_LANGUAGE
+ import dev.kyralabs.pingogram.feature.miniapp.web.MiniAppProfiles
+ import dev.kyralabs.pingogram.startup.FirstFrameSettings
+ import dev.kyralabs.pingogram.startup.LoginHint
+@@ -183,6 +187,12 @@ class PingogramApplication :
+     }
+ 
+     override fun onCreate() {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
++            val locales = getSystemService(LocaleManager::class.java)
++            if (locales.applicationLocales.isEmpty) {
++                locales.applicationLocales = LocaleList.forLanguageTags(DEFAULT_APP_LANGUAGE)
++            }
++        }
+         // Keeps the last crash on the device for "Send feedback", which the user shares themselves; first, so a crash
+         // while the app starts is kept too.
+         CrashRecorder(this).install()
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/language/PlatformAppLanguageRepository.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/language/PlatformAppLanguageRepository.kt
+index 434da74..f3c188a 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/language/PlatformAppLanguageRepository.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/language/PlatformAppLanguageRepository.kt
+@@ -56,7 +56,7 @@ class PlatformAppLanguageRepository
+          */
+         val inAppLanguage: StateFlow<InAppLanguage?> by lazy {
+             preference.languageTag
+-                .map(::InAppLanguage)
++                .map { InAppLanguage(it ?: DEFAULT_APP_LANGUAGE) }
+                 .stateIn(scope, SharingStarted.Eagerly, initialValue = null)
+         }
+ 
+@@ -66,7 +66,7 @@ class PlatformAppLanguageRepository
+             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                 // Read at each collection: Android's settings change it without telling the app, other than by
+                 // creating its activity again, and the screen collects again when it shows.
+-                flow { emit(localeManager().applicationLocales.firstTagOrNull()) }.flowOn(io)
++                flow { emit(localeManager().applicationLocales.firstTagOrNull() ?: DEFAULT_APP_LANGUAGE) }.flowOn(io)
+             } else {
+                 inAppLanguage.filterNotNull().map { it.languageTag }
+             }
+@@ -75,8 +75,7 @@ class PlatformAppLanguageRepository
+             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                 // Android keeps it and creates the activity again in that language.
+                 withContext(io) {
+-                    localeManager().applicationLocales =
+-                        languageTag?.let(LocaleList::forLanguageTags) ?: LocaleList.getEmptyLocaleList()
++                    localeManager().applicationLocales = LocaleList.forLanguageTags(languageTag ?: DEFAULT_APP_LANGUAGE)
+                 }
+                 Outcome.Success(Unit)
+             } else {
+@@ -119,3 +118,4 @@ internal fun readLocaleConfig(
+ private fun XmlResourceParser.localeName(): String? = getAttributeValue(ANDROID_NAMESPACE, "name")
+ 
+ private const val ANDROID_NAMESPACE = "http://schemas.android.com/apk/res/android"
++internal const val DEFAULT_APP_LANGUAGE = "ru"
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+new file mode 100644
+index 0000000..feb78ed
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+@@ -0,0 +1,420 @@
++package dev.kyralabs.pingogram.navigation
++
++import android.content.Context
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.net.Uri
++import androidx.activity.compose.BackHandler
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.animation.core.Animatable
++import androidx.compose.animation.core.spring
++import androidx.compose.foundation.Image
++import androidx.compose.foundation.background
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.gestures.detectDragGestures
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.BoxWithConstraints
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.offset
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.safeDrawingPadding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.layout.widthIn
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.foundation.text.KeyboardOptions
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material3.AlertDialog
++import androidx.compose.material3.Button
++import androidx.compose.material3.Card
++import androidx.compose.material3.CircularProgressIndicator
++import androidx.compose.material3.FilledTonalIconButton
++import androidx.compose.material3.Icon
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedTextField
++import androidx.compose.material3.Surface
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableIntStateOf
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.Brush
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.asImageBitmap
++import androidx.compose.ui.graphics.graphicsLayer
++import androidx.compose.ui.input.pointer.pointerInput
++import androidx.compose.ui.layout.ContentScale
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.text.input.KeyboardType
++import androidx.compose.ui.text.input.PasswordVisualTransformation
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.IntOffset
++import androidx.compose.ui.unit.dp
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
++import dev.kyralabs.pingogram.core.tdlib.main.Person
++import dev.kyralabs.pingogram.core.tdlib.main.ProfileCardData
++import dev.kyralabs.pingogram.core.tdlib.main.ProfileCardEdit
++import dev.kyralabs.pingogram.core.ui.R as UiR
++import kotlin.math.roundToInt
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++
++@Composable
++internal fun MainProfileCardRoute(
++    userId: Long?,
++    onBack: () -> Unit,
++    onChat: (Long) -> Unit,
++    editImmediately: Boolean = false,
++) {
++    val relay = activeMainRelay()
++    var data by remember(relay, userId) { mutableStateOf<ProfileCardData?>(null) }
++    var error by remember(relay, userId) { mutableStateOf<String?>(null) }
++    var attempt by remember { mutableIntStateOf(0) }
++    LaunchedEffect(relay, userId, attempt) {
++        error = null
++        try {
++            data = checkNotNull(relay) { "Войди в аккаунт." }.profileCard(userId)
++        } catch (cancelled: CancellationException) {
++            throw cancelled
++        } catch (failure: Exception) {
++            error = failure.localizedMessage ?: "Не удалось открыть профиль."
++        }
++    }
++
++    val loaded = data
++    if (loaded != null && relay != null) {
++        ProfileCardScreen(loaded, relay, onBack, onChat, editImmediately) { data = it }
++    } else {
++        Box(Modifier.fillMaxSize().safeDrawingPadding()) {
++            FilledTonalIconButton(onClick = onBack, modifier = Modifier.padding(12.dp)) {
++                Icon(painterResource(UiR.drawable.ic_arrow_back), "Назад")
++            }
++            Column(
++                Modifier.align(Alignment.Center).padding(24.dp),
++                horizontalAlignment = Alignment.CenterHorizontally,
++            ) {
++                val message = error
++                if (message == null) {
++                    CircularProgressIndicator()
++                } else {
++                    Text(message)
++                    TextButton(onClick = { attempt++ }) { Text("Повторить") }
++                }
++            }
++        }
++    }
++}
++
++private data class Position(val x: Float, val y: Float) {
++    fun move(dx: Float, dy: Float, minX: Float, minY: Float, maxY: Float) =
++        Position((x + dx).coerceIn(minX, 1f - minX), (y + dy).coerceIn(minY, maxY))
++}
++
++private fun avatarPosition(person: Person) = Position(person.avatarX, person.avatarY)
++private fun namePosition(person: Person) = Position(person.nameX, person.nameY)
++private fun usernamePosition(person: Person) = Position(person.usernameX, person.usernameY)
++
++@Composable
++private fun ProfileCardScreen(
++    data: ProfileCardData,
++    relay: MainRelayClient,
++    onBack: () -> Unit,
++    onChat: (Long) -> Unit,
++    editImmediately: Boolean,
++    onSaved: (ProfileCardData) -> Unit,
++) {
++    val person = data.person
++    val context = LocalContext.current
++    val scope = rememberCoroutineScope()
++    val scroll = rememberScrollState()
++    var editing by remember(person.id) { mutableStateOf(editImmediately && data.own) }
++    var busy by remember(person.id) { mutableStateOf(false) }
++    var draftName by remember(person.id, person.nickname) { mutableStateOf(person.nickname) }
++    var draftUsername by remember(person.id, person.username) { mutableStateOf(person.username) }
++    var avatar by remember(person.id, person.avatarX, person.avatarY) { mutableStateOf(avatarPosition(person)) }
++    var name by remember(person.id, person.nameX, person.nameY) { mutableStateOf(namePosition(person)) }
++    var username by remember(person.id, person.usernameX, person.usernameY) { mutableStateOf(usernamePosition(person)) }
++    var avatarUri by remember(person.id) { mutableStateOf<Uri?>(null) }
++    var avatarPreview by remember(person.id) { mutableStateOf<Bitmap?>(null) }
++    var backgroundUri by remember(person.id) { mutableStateOf<Uri?>(null) }
++    var backgroundPreview by remember(person.id) { mutableStateOf<Bitmap?>(null) }
++    var backgroundChanged by remember(person.id) { mutableStateOf(false) }
++    var passwordOpen by remember(person.id) { mutableStateOf(false) }
++    var error by remember(person.id) { mutableStateOf<String?>(null) }
++    val entrance = remember(person.id) { Animatable(0f) }
++    LaunchedEffect(person.id) {
++        entrance.animateTo(1f, spring(dampingRatio = .8f, stiffness = 230f))
++    }
++
++    fun clearImages() {
++        avatarUri = null
++        avatarPreview = null
++        backgroundUri = null
++        backgroundPreview = null
++        backgroundChanged = false
++    }
++
++    fun cancel() {
++        editing = false
++        draftName = person.nickname
++        draftUsername = person.username
++        avatar = avatarPosition(person)
++        name = namePosition(person)
++        username = usernamePosition(person)
++        clearImages()
++        error = null
++    }
++
++    fun run(action: suspend () -> Unit) {
++        if (busy) return
++        busy = true
++        error = null
++        scope.launch {
++            try {
++                action()
++            } catch (cancelled: CancellationException) {
++                throw cancelled
++            } catch (failure: Exception) {
++                error = failure.localizedMessage ?: "Не удалось сохранить изменения."
++            } finally {
++                busy = false
++            }
++        }
++    }
++
++    val pickAvatar = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
++        if (uri != null && editing) run {
++            avatarPreview = readPreview(context, uri)
++            avatarUri = uri
++        }
++    }
++    val pickBackground = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
++        if (uri != null && editing) run {
++            backgroundPreview = readPreview(context, uri)
++            backgroundUri = uri
++            backgroundChanged = true
++        }
++    }
++    val background = if (editing && backgroundChanged) backgroundPreview else data.background
++    val photo = avatarPreview ?: data.avatar
++    val photoColor = remember(photo) {
++        photo?.let { Color(it.getPixel(it.width / 2, it.height / 2)) }
++    }
++    val tint = photoColor ?: MaterialTheme.colorScheme.primaryContainer
++    val normalized = draftUsername.trim().removePrefix("@").lowercase(java.util.Locale.ROOT)
++    val canSave = normalized.matches(Regex("[a-z0-9_]{3,32}"))
++
++    BackHandler(enabled = editing) { if (!busy) cancel() }
++    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(scroll).padding(12.dp)) {
++        BoxWithConstraints(Modifier.fillMaxWidth()) {
++            val expanded = background?.let { (maxWidth * (it.height.toFloat() / it.width)).coerceIn(260.dp, 370.dp) }
++                ?: 310.dp
++            val collapse = if (editing) 0.dp else (scroll.value / 8f).dp
++            Card(
++                modifier = Modifier.fillMaxWidth().height((expanded - collapse).coerceAtLeast(225.dp))
++                    .graphicsLayer {
++                        val progress = entrance.value.coerceIn(0f, 1f)
++                        alpha = progress
++                        translationY = -48.dp.toPx() * (1f - progress)
++                        scaleX = .85f + .15f * progress
++                        scaleY = .85f + .15f * progress
++                    },
++                shape = MaterialTheme.shapes.extraLarge,
++            ) {
++                BoxWithConstraints(
++                    Modifier.fillMaxSize().background(Brush.linearGradient(listOf(tint, MaterialTheme.colorScheme.tertiaryContainer)))
++                        .clickable(enabled = editing && !busy, onClickLabel = "Выбрать обложку") {
++                            pickBackground.launch("image/*")
++                        },
++                ) {
++                    background?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
++                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(.19f), Color.Black.copy(.58f)))))
++                    val width = constraints.maxWidth
++                    val height = constraints.maxHeight
++                    val draggable = editing && !busy
++                    Box(
++                        Modifier.align(Alignment.TopCenter)
++                            .offset { IntOffset(((avatar.x - .5f) * width).roundToInt(), (avatar.y * height - 46.dp.toPx()).roundToInt()) }
++                            .moveCardPart(draggable, width, height) { dx, dy -> avatar = avatar.move(dx, dy, .16f, .22f, .76f) },
++                    ) {
++                        Surface(Modifier.size(92.dp), shape = CircleShape, color = MaterialTheme.colorScheme.secondaryContainer) {
++                            if (photo != null) {
++                                Image(photo.asImageBitmap(), "Аватар", Modifier.fillMaxSize().clip(CircleShape), contentScale = ContentScale.Crop)
++                            } else {
++                                Box(contentAlignment = Alignment.Center) {
++                                    Text(person.title.removePrefix("@").take(1).uppercase(), style = MaterialTheme.typography.headlineLarge)
++                                }
++                            }
++                        }
++                        if (editing) {
++                            FilledTonalIconButton(
++                                onClick = { pickAvatar.launch("image/*") },
++                                modifier = Modifier.align(Alignment.BottomEnd),
++                                enabled = !busy,
++                            ) { Icon(painterResource(UiR.drawable.ic_add_a_photo), "Сменить аватар") }
++                        }
++                    }
++                    Text(
++                        if (editing) draftName.ifBlank { "@$normalized" } else person.title,
++                        style = MaterialTheme.typography.headlineSmall,
++                        color = Color.White,
++                        maxLines = 1,
++                        overflow = TextOverflow.Ellipsis,
++                        modifier = Modifier.align(Alignment.TopCenter).widthIn(max = maxWidth * .66f)
++                            .offset { IntOffset(((name.x - .5f) * width).roundToInt(), (name.y * height - 15.dp.toPx()).roundToInt()) }
++                            .moveCardPart(draggable, width, height) { dx, dy -> name = name.move(dx, dy, .16f, .2f, .9f) },
++                    )
++                    Text(
++                        "@${if (editing) normalized else person.username}",
++                        style = MaterialTheme.typography.bodyMedium,
++                        color = Color.White,
++                        maxLines = 1,
++                        overflow = TextOverflow.Ellipsis,
++                        modifier = Modifier.align(Alignment.TopCenter).widthIn(max = maxWidth * .66f)
++                            .offset { IntOffset(((username.x - .5f) * width).roundToInt(), (username.y * height - 10.dp.toPx()).roundToInt()) }
++                            .moveCardPart(draggable, width, height) { dx, dy -> username = username.move(dx, dy, .16f, .2f, .92f) },
++                    )
++                    FilledTonalIconButton(
++                        onClick = { if (editing) cancel() else onBack() },
++                        modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
++                        enabled = !busy,
++                    ) {
++                        Icon(painterResource(if (editing) UiR.drawable.ic_close else UiR.drawable.ic_arrow_back), if (editing) "Отменить" else "Назад")
++                    }
++                    if (data.own) {
++                        FilledTonalIconButton(
++                            onClick = {
++                                if (editing) run {
++                                    val edit = ProfileCardEdit(
++                                        draftName.trim(), normalized, avatar.x, avatar.y, name.x, name.y,
++                                        username.x, username.y, avatarUri, backgroundChanged, backgroundUri,
++                                    )
++                                    onSaved(relay.saveProfileCard(edit))
++                                    clearImages()
++                                    editing = false
++                                } else editing = true
++                            },
++                            modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
++                            enabled = !busy && (!editing || canSave),
++                        ) {
++                            Icon(painterResource(if (editing) UiR.drawable.ic_check else UiR.drawable.ic_edit), if (editing) "Сохранить" else "Редактировать")
++                        }
++                    }
++                }
++            }
++        }
++        Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
++            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
++            if (editing) {
++                OutlinedTextField(
++                    value = draftName, onValueChange = { draftName = it.take(32) },
++                    label = { Text("Имя") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth(),
++                    shape = MaterialTheme.shapes.extraLarge,
++                )
++                OutlinedTextField(
++                    value = draftUsername, onValueChange = { draftUsername = it.take(33) },
++                    label = { Text("Юзернейм") }, singleLine = true, enabled = !busy, modifier = Modifier.fillMaxWidth(),
++                    shape = MaterialTheme.shapes.extraLarge,
++                )
++                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++                    TextButton(enabled = !busy, onClick = { pickBackground.launch("image/*") }) { Text("Сменить обложку") }
++                    if (background != null) TextButton(enabled = !busy, onClick = {
++                        backgroundUri = null
++                        backgroundPreview = null
++                        backgroundChanged = true
++                    }) { Text("Убрать обложку") }
++                }
++            } else {
++                Text("ID ${person.id}", style = MaterialTheme.typography.bodyMedium)
++                if (data.own) {
++                    TextButton(enabled = !busy, onClick = { passwordOpen = true }) { Text("Облачный пароль") }
++                } else {
++                    Button(onClick = { onChat(person.id.toLong()) }, modifier = Modifier.fillMaxWidth()) { Text("Написать") }
++                }
++            }
++        }
++    }
++    if (passwordOpen) {
++        CloudPasswordDialog(person.hasPassword, busy, onClose = { passwordOpen = false }) { code, current, next ->
++            run {
++                relay.saveCloudPassword(code, current, next)
++                onSaved(relay.profileCard(null))
++                passwordOpen = false
++            }
++        }
++    }
++}
++
++private fun Modifier.moveCardPart(enabled: Boolean, width: Int, height: Int, move: (Float, Float) -> Unit): Modifier =
++    if (!enabled) this else pointerInput(width, height) {
++        detectDragGestures { change, delta ->
++            change.consume()
++            move(delta.x / width, delta.y / height)
++        }
++    }
++
++private suspend fun readPreview(context: Context, uri: Uri): Bitmap = withContext(Dispatchers.IO) {
++    val resolver = context.contentResolver
++    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
++    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
++    require(bounds.outWidth > 0 && bounds.outHeight > 0) { "Не удалось открыть изображение." }
++    var sample = 1
++    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1600) sample *= 2
++    val options = BitmapFactory.Options().apply { inSampleSize = sample }
++    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
++        ?: error("Не удалось открыть изображение.")
++}
++
++@Composable
++private fun CloudPasswordDialog(
++    hasPassword: Boolean,
++    busy: Boolean,
++    onClose: () -> Unit,
++    onSave: (String, String, String) -> Unit,
++) {
++    var code by remember { mutableStateOf("") }
++    var current by remember { mutableStateOf("") }
++    var next by remember { mutableStateOf("") }
++    AlertDialog(
++        onDismissRequest = { if (!busy) onClose() },
++        title = { Text("Облачный пароль") },
++        text = {
++            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
++                if (hasPassword) OutlinedTextField(current, { current = it }, label = { Text("Действующий пароль") },
++                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
++                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
++                OutlinedTextField(next, { next = it }, label = { Text("Новый пароль") },
++                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
++                    supportingText = { Text(if (hasPassword) "Оставь пустым, чтобы снять пароль." else "Минимум 12 символов.") },
++                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
++                OutlinedTextField(code, { code = it.filter { ch -> ch in '0'..'9' }.take(6) }, label = { Text("Код из Google Authenticator") },
++                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
++            }
++        },
++        confirmButton = {
++            TextButton(
++                onClick = { onSave(code, current, next) },
++                enabled = !busy && code.length == 6 && (!hasPassword || current.isNotEmpty()) &&
++                    (next.length >= 12 || hasPassword && next.isEmpty()),
++            ) { Text("Сохранить") }
++        },
++        dismissButton = { TextButton(enabled = !busy, onClick = onClose) { Text("Отмена") } },
++    )
++}
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt
 new file mode 100644
-index 0000000..28f7878
+index 0000000..db0047e
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt
-@@ -0,0 +1,239 @@
+@@ -0,0 +1,244 @@
 +package dev.kyralabs.pingogram.navigation
 +
 +import android.content.ActivityNotFoundException
@@ -147,12 +646,17 @@ index 0000000..28f7878
 +
 +@Composable
 +internal fun MainSignInRoute(viewModel: MainSignInViewModel = hiltViewModel()) {
++    val relay = activeMainRelay(viewModel) ?: return
++    MainSignInForm(relay)
++}
++
++@Composable
++internal fun activeMainRelay(viewModel: MainSignInViewModel = hiltViewModel()): MainRelayClient? {
 +    val registry by viewModel.accounts.registry.collectAsStateWithLifecycle()
 +    val slot = registry.active
-+    val relay = remember(slot, registry.slots) {
++    return remember(slot, registry.slots) {
 +        viewModel.accounts.all().firstOrNull { it.slot.index == slot }?.client as? MainRelayClient
-+    } ?: return
-+    MainSignInForm(relay)
++    }
 +}
 +
 +@Composable
@@ -355,6 +859,106 @@ index 192d7da..a230f37 100644
          mainGraph(navController, search, besideList, onOpenLinkTarget, headerActions, shares, chatComing)
      }
      SessionNavigationEffect(navController, uiState)
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ProfileNavigation.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ProfileNavigation.kt
+index 499e63b..aad1b70 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ProfileNavigation.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ProfileNavigation.kt
+@@ -4,59 +4,36 @@ import androidx.compose.runtime.State
+ import androidx.navigation.NavDestination.Companion.hasRoute
+ import androidx.navigation.NavGraphBuilder
+ import androidx.navigation.NavHostController
++import androidx.navigation.compose.composable
+ import androidx.navigation.toRoute
+ import dev.kyralabs.pingogram.core.navigation.ChatInfoRoute
+ import dev.kyralabs.pingogram.core.navigation.ChatRoute
+ import dev.kyralabs.pingogram.core.navigation.ChatsRoute
+ import dev.kyralabs.pingogram.core.navigation.ProfileRoute
+-import dev.kyralabs.pingogram.feature.chat.navigation.navigateToChatExport
+ import dev.kyralabs.pingogram.feature.chats.navigation.addMembersScreen
+-import dev.kyralabs.pingogram.feature.contacts.navigation.navigateToEditContact
+ import dev.kyralabs.pingogram.feature.media.navigation.navigateToMediaViewer
+ import dev.kyralabs.pingogram.feature.media.navigation.navigateToNewStoryAlbum
+ import dev.kyralabs.pingogram.feature.media.navigation.navigateToProfileStoryViewer
+ import dev.kyralabs.pingogram.feature.media.navigation.navigateToStoryAlbum
+-import dev.kyralabs.pingogram.feature.media.profilemusic.ProfileMusicSection
+ import dev.kyralabs.pingogram.feature.media.storyalbum.rememberProfileStoriesItems
+-import dev.kyralabs.pingogram.feature.miniapp.navigation.navigateToMiniApp
+ import dev.kyralabs.pingogram.feature.profile.navigation.chatInfoScreens
+ import dev.kyralabs.pingogram.feature.profile.navigation.pollStatisticsScreen
+ import dev.kyralabs.pingogram.feature.profile.navigation.popBackStackAfterGroupChange
+-import dev.kyralabs.pingogram.feature.profile.navigation.profileScreen
+ import dev.kyralabs.pingogram.feature.profile.ui.ProfileStoriesSlot
+-import dev.kyralabs.pingogram.feature.settings.navigation.navigateToChatWallpaper
+ 
+-/**
+- * A user's profile (`REQUIREMENTS.md` FR-P2), pushed above the screen it is opened from. Its "Message" returns to the
+- * conversation below it when that is the user's chat; otherwise the chat (also a secret chat just started, a group a
+- * mention named, a file at its message) opens in the Chats tab's detail pane on expanded and wider windows
+- * ([besideList], [navigateToChat]) and is pushed above the profile on others, so back returns to the profile. Another
+- * profile and a photo, video or GIF in the media viewer are pushed above it. "Add to contacts" and "Edit contact" push
+- * the contact editor (`EditContactRoute`, `feature:contacts`) above it, "Export chat" the export page
+- * (`ChatExportRoute`, `feature:chat`), "Wallpaper for this chat" the chat's own wallpaper (`ChatWallpaperRoute`,
+- * `feature:settings`). Its Stories tab is `feature:media`'s, a story or an album opening above it.
+- */
+ internal fun NavGraphBuilder.profile(
+     navController: NavHostController,
+     besideList: State<Boolean>,
+ ) {
+-    profileScreen(
+-        onBack = { navController.popBackStack() },
+-        onOpenChat = { chatId -> navController.openChatFromProfile(chatId, besideList = besideList.value) },
+-        onOpenProfile = { userId -> navController.navigateToProfile(userId) },
+-        onOpenMedia = { chatId, messageId -> navController.navigateToMediaViewer(chatId, messageId) },
+-        onOpenMessage = { chatId, messageId ->
+-            navController.navigateToChat(chatId, messageId, inPane = besideList.value)
+-        },
+-        onEditContact = { userId -> navController.navigateToEditContact(userId) },
+-        onExportChat = { chatId -> navController.navigateToChatExport(chatId) },
+-        onChatWallpaper = { chatId -> navController.navigateToChatWallpaper(chatId) },
+-        stories = profileStories(navController),
+-        profileMusic = { userId, isSelf, modifier -> ProfileMusicSection(userId, isSelf, modifier) },
+-        // Deleting the chat with a deleted account takes the conversation below with it.
+-        onChatDeleted = { navController.popBackStackToChats() },
+-        onOpenMiniApp = navController::navigateToMiniApp,
+-    )
++    composable<ProfileRoute> { entry ->
++        val userId = entry.toRoute<ProfileRoute>().userId
++        MainProfileCardRoute(
++            userId = userId.takeIf { it > 0 },
++            onBack = { navController.popBackStack() },
++            onChat = { navController.openChatFromProfile(it, besideList.value) },
++            editImmediately = userId == 0L,
++        )
++    }
+ }
+ 
+ /** Pushes the profile of user [userId], unless it is shown already. */
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
+index 40b7d47..9160fe3 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
+@@ -2,6 +2,8 @@ package dev.kyralabs.pingogram.navigation
+ 
+ import androidx.navigation.NavGraphBuilder
+ import androidx.navigation.NavHostController
++import dev.kyralabs.pingogram.core.navigation.EditProfileRoute
++import dev.kyralabs.pingogram.core.navigation.ProfileRoute
+ import dev.kyralabs.pingogram.feature.calls.navigation.recentCallsScreen
+ import dev.kyralabs.pingogram.feature.scanner.ScanPurpose
+ import dev.kyralabs.pingogram.feature.scanner.navigation.navigateToQrScanner
+@@ -15,7 +17,11 @@ import dev.kyralabs.pingogram.feature.settings.navigation.settingsScreen
+  * Settings home opens too.
+  */
+ internal fun NavGraphBuilder.settings(navController: NavHostController) {
+-    val open = { route: Any -> navController.navigate(route) { launchSingleTop = true } }
++    val open = { route: Any ->
++        navController.navigate(if (route == EditProfileRoute) ProfileRoute(0) else route) {
++            launchSingleTop = true
++        }
++    }
+     val scanQrCode = { forDeviceLogin: Boolean ->
+         navController.navigateToQrScanner(if (forDeviceLogin) ScanPurpose.DeviceLogin else ScanPurpose.Any)
+     }
 diff --git a/app/src/main/res/drawable/ic_launcher_foreground.xml b/app/src/main/res/drawable/ic_launcher_foreground.xml
 index 13fa269..9fda52d 100644
 --- a/app/src/main/res/drawable/ic_launcher_foreground.xml
@@ -540,10 +1144,10 @@ index 8943013..239a0cf 100644
      fun parametersProvider(provider: AndroidTdlibParametersProvider): TdlibParametersProvider
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
 new file mode 100644
-index 0000000..3d2899d
+index 0000000..57177aa
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
-@@ -0,0 +1,845 @@
+@@ -0,0 +1,914 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -588,6 +1192,7 @@ index 0000000..3d2899d
 +
 +internal val server = "https://main.ctrlfr.ee"
 +private const val protocol = "main-hpke-v3"
++private const val forwardedProtocol = "main-forward-v1"
 +internal val handlePattern = Regex("[a-z0-9_]{3,32}")
 +internal fun normalize(name: String) = name.trim().removePrefix("@").lowercase(Locale.ROOT)
 +internal fun json(vararg values: Pair<String, Any?>) = JSONObject().apply { values.forEach { (name, value) -> put(name, value ?: JSONObject.NULL) } }
@@ -618,7 +1223,7 @@ index 0000000..3d2899d
 +    return total
 +}
 +
-+internal data class Person(val username: String, val id: Int, val nickname: String, val online: Boolean?, val chat: Boolean, val showOnline: Boolean, val hasPassword: Boolean, val avatar: Boolean, val background: Boolean = false, val status: String = "offline", val statusEmoji: String = "", val avatarX: Float = .5f, val avatarY: Float = .34f, val nameX: Float = .5f, val nameY: Float = .66f, val usernameX: Float = .5f, val usernameY: Float = .78f) {
++data class Person(val username: String, val id: Int, val nickname: String, val online: Boolean?, val chat: Boolean, val showOnline: Boolean, val hasPassword: Boolean, val avatar: Boolean, val background: Boolean = false, val status: String = "offline", val statusEmoji: String = "", val avatarX: Float = .5f, val avatarY: Float = .34f, val nameX: Float = .5f, val nameY: Float = .66f, val usernameX: Float = .5f, val usernameY: Float = .78f) {
 +    val title get() = nickname.ifBlank { "@$username" }
 +    companion object {
 +        fun read(v: JSONObject) = Person(
@@ -628,8 +1233,8 @@ index 0000000..3d2899d
 +        )
 +    }
 +}
-+internal data class Message(val seq: Long, val id: String, val text: String, val time: Long, val mine: Boolean, val version: Int, val edited: Boolean, val pending: Boolean, val media: JSONObject? = null, val replyTo: Long = 0)
-+internal data class Conversation(val username: String, val latest: Message, val contact: Person?, val pinned: Boolean = false, val archived: Boolean = false, val unread: Int = 0, val readByPeer: Long = 0, val readByMe: Long = 0, val profileId: Int = 0)
++internal data class Message(val seq: Long, val id: String, val text: String, val time: Long, val mine: Boolean, val version: Int, val edited: Boolean, val pending: Boolean, val media: JSONObject? = null, val replyTo: Long = 0, val forwardedFrom: String = "")
++internal data class Conversation(val username: String, val latest: Message, val contact: Person?, val pinned: Boolean = false, val archived: Boolean = false, val unread: Int = 0, val readByPeer: Long = 0, val readByMe: Long = 0, val profileId: Int = 0, val muteUntil: Long = 0)
 +internal data class Reaction(val emoji: String, val mine: Boolean)
 +internal data class ChatDetails(val peer: String, val pin: Long, val reactions: Map<Long, List<Reaction>>)
 +internal data class AccountView(
@@ -649,7 +1254,7 @@ index 0000000..3d2899d
 +private object Wire {
 +    fun request(method: String, path: String, token: String = "", data: ByteArray? = null, type: String = "application/json", max: Int = 8 shl 20): Pair<Int, ByteArray> {
 +        require(path.startsWith("/v1/"))
-+        val connection = URL(server + path).openConnection() as HttpURLConnection
++        val connection = URL(server + MainRoutes.path(path)).openConnection() as HttpURLConnection
 +        try {
 +            connection.instanceFollowRedirects = false
 +            connection.connectTimeout = 7000
@@ -692,13 +1297,13 @@ index 0000000..3d2899d
 +            "folder_revision_conflict" -> "Папки изменились на другом устройстве. Открой редактор заново."
 +            "invalid_folders" -> "Проверь названия, порядок и состав папок."
 +            "rate_limited" -> "Слишком много попыток. Попробуй чуть позже."
-+            else -> if (status == 404 && path == "/v1/auth/login/start") "Для входа нужен сервер MAIN 0.3.0." else "Сервер ответил HTTP $status."
++            else -> if (status == 404 && path.startsWith("/v1/auth/")) "Для входа и регистрации нужен сервер yeчат 0.4.0." else "Сервер ответил HTTP $status."
 +        })
 +    }
 +
 +    fun upload(path: String, token: String, file: File): JSONObject {
 +        require(path.startsWith("/v1/") && file.length() in 1..(81L shl 20))
-+        val connection = URL(server + path).openConnection() as HttpURLConnection
++        val connection = URL(server + MainRoutes.path(path)).openConnection() as HttpURLConnection
 +        try {
 +            connection.instanceFollowRedirects = false
 +            connection.connectTimeout = 7000
@@ -720,7 +1325,7 @@ index 0000000..3d2899d
 +
 +    fun download(path: String, token: String, destination: File) {
 +        require(path.startsWith("/v1/"))
-+        val connection = URL(server + path).openConnection() as HttpURLConnection
++        val connection = URL(server + MainRoutes.path(path)).openConnection() as HttpURLConnection
 +        try {
 +            connection.instanceFollowRedirects = false
 +            connection.connectTimeout = 7000
@@ -914,6 +1519,28 @@ index 0000000..3d2899d
 +
 +    @Synchronized fun updateSelf(): AccountView {
 +        account.put("me", authorized("GET", "/v1/me"))
++        save()
++        return snapshot()
++    }
++
++    @Synchronized fun readProfile(id: Long): Person =
++        Person.read(authorized("GET", "/v1/users/id/$id"))
++
++    @Synchronized fun sessions(): List<JSONObject> =
++        authorized("GET", "/v1/me/sessions").items("items").objects()
++
++    @Synchronized fun revokeSession(id: Long) {
++        authorized("DELETE", "/v1/me/sessions/$id")
++    }
++
++    @Synchronized fun revokeOtherSessions() {
++        authorized("POST", "/v1/me/sessions/revoke-others")
++    }
++
++    @Synchronized fun muteChat(peer: String, seconds: Int): AccountView {
++        val until = if (seconds > 0) System.currentTimeMillis() / 1000 + seconds else 0
++        authorized("PUT", "/v1/chats/$peer/mute", json("until" to until))
++        account.node("chat_mutes").put(peer, until)
 +        save()
 +        return snapshot()
 +    }
@@ -1140,13 +1767,23 @@ index 0000000..3d2899d
 +        } finally { file.delete() }
 +    }
 +
-+    @Synchronized fun send(peer: String, text: String, media: JSONObject? = null, replyTo: Long = 0): AccountView {
++    @Synchronized fun send(peer: String, text: String, media: JSONObject? = null, replyTo: Long = 0, forwardedFrom: String = ""): AccountView {
 +        require(handlePattern.matches(peer) && peer != name && (media != null || text.isNotBlank()) && text.toByteArray().size <= 8192) { "Сообщение пустое или слишком длинное." }
 +        ensureKeys()
 +        account.node("hidden_chats").remove(peer)
 +        val id = UUID.randomUUID().toString()
-+        val sealed = Encryption.seal(keys, keyFor(peer), name, peer, id, 1, media?.toString() ?: text, if (media == null) protocol else "main-media-v1")
-+        val record = json("id" to id, "text" to text, "time" to System.currentTimeMillis()/1000, "mine" to true, "version" to 1, "pending" to true, "reply_to" to replyTo)
++        val format = when {
++            media != null -> "main-media-v1"
++            forwardedFrom.isNotBlank() -> forwardedProtocol
++            else -> protocol
++        }
++        val payload = when (format) {
++            "main-media-v1" -> requireNotNull(media).toString()
++            forwardedProtocol -> json("text" to text, "from" to forwardedFrom.take(80)).toString()
++            else -> text
++        }
++        val sealed = Encryption.seal(keys, keyFor(peer), name, peer, id, 1, payload, format)
++        val record = json("id" to id, "text" to text, "time" to System.currentTimeMillis()/1000, "mine" to true, "version" to 1, "pending" to true, "reply_to" to replyTo, "forwarded_from" to forwardedFrom)
 +        peers.node(peer).node("history").put(id, record)
 +        val outgoing = json("recipient" to peer, "client_id" to id, "ciphertext" to sealed)
 +        if (replyTo > 0) outgoing.put("reply_to", replyTo)
@@ -1181,9 +1818,11 @@ index 0000000..3d2899d
 +        return snapshot()
 +    }
 +
-+    @Synchronized fun delete(peer: String, message: Message): AccountView {
-+        require(message.mine && message.seq > 0)
-+        authorized("DELETE", "/v1/messages/${message.seq}")
++    @Synchronized fun delete(peer: String, message: Message, forEveryone: Boolean = true): AccountView {
++        require(message.seq > 0 && (!forEveryone || message.mine))
++        val path = if (forEveryone) "/v1/messages/${message.seq}" else "/v1/me/messages/${message.seq}"
++        authorized("DELETE", path)
++        if (!forEveryone) account.node("hidden_messages").put(message.seq.toString(), true)
 +        peers.node(peer).node("history").remove(message.id)
 +        save()
 +        return snapshot()
@@ -1195,6 +1834,7 @@ index 0000000..3d2899d
 +        val remote=if (sender==name) recipient else sender
 +        val hidden = account.node("hidden_chats")
 +        val itemSeq = item.optLong("seq")
++        if (account.node("hidden_messages").has(itemSeq.toString())) return
 +        if (itemSeq <= hidden.optLong(remote, -1L)) return
 +        if (hidden.has(remote)) hidden.remove(remote)
 +        val id=item.getString("client_id")
@@ -1204,7 +1844,12 @@ index 0000000..3d2899d
 +        val version=max(item.optInt("revision",1),1)
 +        if (sender==name || (old!=null && old.optInt("version")>=version)) return
 +        val attachment = item.optString("attachment_id")
-+        val packet=Encryption.packet(item.optString("ciphertext"), if (attachment.isEmpty()) protocol else "main-media-v1") ?: return
++        val encoded = item.optString("ciphertext")
++        val packet = if (attachment.isEmpty()) {
++            Encryption.packet(encoded, protocol) ?: Encryption.packet(encoded, forwardedProtocol)
++        } else {
++            Encryption.packet(encoded, "main-media-v1")
++        } ?: return
 +        val theirKey = try { keyFor(remote) } catch (error: Failure) {
 +            if (error.code == "keys_unavailable") return
 +            throw error
@@ -1212,7 +1857,12 @@ index 0000000..3d2899d
 +        val plaintext = runCatching { Encryption.open(keys, theirKey, sender, recipient, id, version, packet) }.getOrNull() ?: return
 +        val media = if (attachment.isEmpty()) null else runCatching { JSONObject(plaintext) }.getOrNull()
 +            ?.takeIf { it.optString("id") == attachment } ?: return
-+        history.put(id,json("media" to media,"id" to id,"seq" to item.getLong("seq"),"reply_to" to item.optLong("reply_to"),"text" to if (media == null) plaintext else media.optString("caption"),"time" to item.getLong("created_at"),
++        val forwarded = if (packet.optString("v") == forwardedProtocol) {
++            runCatching { JSONObject(plaintext) }.getOrNull() ?: return
++        } else null
++        val text = media?.optString("caption") ?: forwarded?.optString("text") ?: plaintext
++        history.put(id,json("media" to media,"id" to id,"seq" to item.getLong("seq"),"reply_to" to item.optLong("reply_to"),"text" to text,"time" to item.getLong("created_at"),
++            "forwarded_from" to forwarded?.optString("from")?.take(80).orEmpty(),
 +            "mine" to false,"version" to version,"edited" to (version>1)))
 +    }
 +
@@ -1271,6 +1921,11 @@ index 0000000..3d2899d
 +        chatStateOwner = name
 +        chatStateAvailable = true
 +        var dirty = false
++        val mutes = result.optJSONObject("chat_mutes") ?: JSONObject()
++        if (mutes.toString() != account.node("chat_mutes").toString()) {
++            account.put("chat_mutes", mutes)
++            dirty = true
++        }
 +        val folders = result.optJSONObject("chat_folders")
 +        foldersAvailable = folders != null
 +        if (folders != null && account.optJSONObject("chat_folders")?.optLong("revision") != folders.optLong("revision")) {
@@ -1327,9 +1982,26 @@ index 0000000..3d2899d
 +                if (!response.optBoolean("has_more")) break
 +            }
 +        }
++        syncHiddenMessages()
 +        syncChatState(openChat)
 +        fillMissingPeerIds()
 +        return snapshot()
++    }
++
++    private fun syncHiddenMessages() {
++        for (page in 1..4) {
++            val after = account.optLong("hidden_after")
++            val response = authorized("GET", "/v1/me/hidden-messages?after=$after")
++            val items = response.items("items")
++            if (items.length() == 0) break
++            val hidden = account.node("hidden_messages")
++            for (index in 0 until items.length()) {
++                hidden.put(items.getLong(index).toString(), true)
++            }
++            account.put("hidden_after", response.getLong("next_after"))
++            save()
++            if (!response.optBoolean("has_more")) break
++        }
 +    }
 +
 +    private fun fillMissingPeerIds() {
@@ -1365,8 +2037,8 @@ index 0000000..3d2899d
 +        val history=peers.keys().asSequence().associateWith {
 +            peers.getJSONObject(it).node("history").keys().asSequence().mapNotNull { id ->
 +                val data=peers.getJSONObject(it).node("history").optJSONObject(id)
-+                data?.let { d -> Message(d.optLong("seq"), id, d.optString("text"), d.optLong("time"), d.optBoolean("mine"),
-+                    d.optInt("version",1),d.optBoolean("edited"),d.optBoolean("pending"), d.optJSONObject("media"), d.optLong("reply_to")) }
++                data?.takeUnless { row -> account.node("hidden_messages").has(row.optLong("seq").toString()) }?.let { d -> Message(d.optLong("seq"), id, d.optString("text"), d.optLong("time"), d.optBoolean("mine"),
++                    d.optInt("version",1),d.optBoolean("edited"),d.optBoolean("pending"), d.optJSONObject("media"), d.optLong("reply_to"), d.optString("forwarded_from")) }
 +            }.sortedWith(compareBy<Message>{m->m.time}.thenBy{m->m.seq}).toList()
 +        }
 +        val chats=history.mapNotNull { (user,log)->log.lastOrNull()?.let {
@@ -1380,6 +2052,7 @@ index 0000000..3d2899d
 +                account.node("read_remote").optLong(user),
 +                account.node("read_mine").optLong(user),
 +                account.node("chat_peer_ids").optInt(user,people[user]?.id ?: 0),
++                account.node("chat_mutes").optLong(user),
 +            )
 +        } }.sortedWith(compareByDescending<Conversation>{it.pinned}.thenByDescending{it.latest.time})
 +        val recentPeople = (0 until account.items("recent").length()).mapNotNull { index -> people[account.items("recent").optString(index)] }
@@ -1496,13 +2169,14 @@ index 0000000..4c25c6e
 +}.orEmpty()
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
 new file mode 100644
-index 0000000..93507a8
+index 0000000..fe5caa1
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
-@@ -0,0 +1,488 @@
+@@ -0,0 +1,623 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
++import android.graphics.Bitmap
 +import android.net.Uri
 +import dagger.hilt.android.qualifiers.ApplicationContext
 +import dev.kyralabs.pingogram.core.tdlib.AuthState
@@ -1519,6 +2193,27 @@ index 0000000..93507a8
 +import kotlinx.coroutines.sync.Mutex
 +import kotlinx.coroutines.sync.withLock
 +import org.drinkless.tdlib.TdApi
++
++data class ProfileCardData(
++    val person: Person,
++    val own: Boolean,
++    val avatar: Bitmap?,
++    val background: Bitmap?,
++)
++
++data class ProfileCardEdit(
++    val name: String,
++    val username: String,
++    val avatarX: Float,
++    val avatarY: Float,
++    val nameX: Float,
++    val nameY: Float,
++    val usernameX: Float,
++    val usernameY: Float,
++    val avatar: Uri?,
++    val backgroundChanged: Boolean,
++    val background: Uri?,
++)
 +
 +/** Bridges Pingogram's existing repository contract to MAIN. TdApi objects are local transport models here. */
 +@Singleton
@@ -1598,6 +2293,42 @@ index 0000000..93507a8
 +        completeLogin(relay.activate(enrollment, code))
 +    }
 +
++    suspend fun profileCard(userId: Long?): ProfileCardData = onRelay {
++        val me = checkNotNull(snapshot?.me) { "Войди в аккаунт." }
++        val own = userId == null || userId == me.id.toLong()
++        val person = if (own) relay.updateSelf().me else relay.readProfile(requireNotNull(userId))
++        cardData(person, own)
++    }
++
++    suspend fun saveProfileCard(edit: ProfileCardEdit): ProfileCardData = onRelay {
++        val me = checkNotNull(snapshot?.me) { "Войди в аккаунт." }
++        val username = normalize(edit.username)
++        require(handlePattern.matches(username)) { "Проверь юзернейм." }
++        require(edit.name.length <= 32) { "Имя должно быть не длиннее 32 символов." }
++        if (username != me.username && !relay.usernameIsAvailable(username)) error("Этот юзернейм занят.")
++        if (edit.avatar != null) {
++            publish(relay.avatar(edit.avatar))
++            media.invalidateAvatar(me.username)
++        }
++        if (edit.backgroundChanged) publish(relay.profileBackground(edit.background))
++        if (edit.name != me.nickname) publish(relay.nickname(edit.name))
++        publish(relay.profileLayout(edit.avatarX, edit.avatarY, edit.nameX, edit.nameY, edit.usernameX, edit.usernameY))
++        if (username != me.username) publish(relay.username(username))
++        cardData(requireNotNull(snapshot).me, true)
++    }
++
++    suspend fun saveCloudPassword(code: String, current: String, next: String) = onRelay {
++        check(snapshot != null) { "Войди в аккаунт." }
++        publish(relay.replacePassword(code, current, next))
++    }
++
++    private fun cardData(person: Person, own: Boolean) = ProfileCardData(
++        person,
++        own,
++        if (person.avatar) loadAvatar(person.username) else null,
++        if (person.background) loadProfileBackground(person.username) else null,
++    )
++
 +    private suspend fun completeLogin(view: AccountView) {
 +        publish(view)
 +        setConnection(true)
@@ -1657,7 +2388,10 @@ index 0000000..93507a8
 +            }
 +        }
 +        for (removed in before.values.filter { prior -> prior.profileId > 0 && view.chats.none { it.profileId == prior.profileId } }) {
-+            events.emit(TdApi.UpdateChatLastMessage(removed.profileId.toLong(), null, emptyArray()))
++            val id = removed.profileId.toLong()
++            val deleted = old?.history?.get(removed.username).orEmpty().filter { it.seq > 0 }.map { it.seq }.toLongArray()
++            if (deleted.isNotEmpty()) events.emit(TdApi.UpdateDeleteMessages(id, deleted, true, false))
++            events.emit(TdApi.UpdateChatLastMessage(id, null, emptyArray()))
 +        }
 +        if (lastFolders != view.folders) {
 +            lastFolders = view.folders
@@ -1711,6 +2445,44 @@ index 0000000..93507a8
 +        if (view == null) return TdApi.Error(401, "MAIN sign-in required")
 +        return when (function) {
 +            is TdApi.GetMe -> userFor(view.me.id.toLong(),view.me.username,view.me,media)
++            is TdApi.GetActiveSessions -> TdApi.Sessions(
++                relay.sessions().map { entry ->
++                    TdApi.Session().apply {
++                        id = entry.getLong("id")
++                        isCurrent = entry.getBoolean("current")
++                        deviceType = if (isCurrent) TdApi.SessionDeviceTypeAndroid() else TdApi.SessionDeviceTypeUnknown()
++                        applicationName = "yeчат"
++                        applicationVersion = ""
++                        deviceModel = if (isCurrent) android.os.Build.MODEL else ""
++                        platform = if (isCurrent) "Android" else ""
++                        systemVersion = if (isCurrent) android.os.Build.VERSION.RELEASE else ""
++                        logInDate = (entry.getLong("expires_at") - 30L * 24L * 60L * 60L).toInt()
++                        lastActiveDate = logInDate
++                        ipAddress = ""
++                        location = ""
++                    }
++                }.toTypedArray(), 30,
++            )
++            is TdApi.TerminateSession -> {
++                relay.revokeSession(function.sessionId)
++                TdApi.Ok()
++            }
++            is TdApi.TerminateAllOtherSessions -> {
++                relay.revokeOtherSessions()
++                TdApi.Ok()
++            }
++            is TdApi.SetProfilePhoto -> {
++                val photo = (function.photo as? TdApi.InputChatPhotoStatic)?.photo as? TdApi.InputFileLocal
++                    ?: return unsupported()
++                media.invalidateAvatar(view.me.username)
++                publish(relay.avatar(Uri.fromFile(File(photo.path))))
++                TdApi.Ok()
++            }
++            is TdApi.DeleteProfilePhoto -> {
++                media.invalidateAvatar(view.me.username)
++                publish(relay.avatar(null))
++                TdApi.Ok()
++            }
 +            is TdApi.GetOption -> if (function.name == "my_id") {
 +                TdApi.OptionValueInteger(view.me.id.toLong())
 +            } else {
@@ -1800,9 +2572,11 @@ index 0000000..93507a8
 +                    ?: return TdApi.Error(404, "Message unavailable")
 +                TdApi.MessageProperties().apply {
 +                    canBeReplied = true
-+                    canBeEdited = message.mine && message.media == null
++                    canBeEdited = message.mine && message.media == null && message.forwardedFrom.isBlank()
++                    canBeForwarded = message.media == null
 +                    canBePinned = view.chatStateAvailable
 +                    canBeDeletedForAllUsers = message.mine
++                    canBeDeletedOnlyForSelf = true
 +                    canBeCopied = true
 +                    canBeSaved = true
 +                }
@@ -1842,6 +2616,29 @@ index 0000000..93507a8
 +                sent.messageFor(function.chatId,message,media)
 +            }
 +            is TdApi.GetFile -> media.file(function.fileId) ?: TdApi.Error(404, "File unavailable")
++            is TdApi.ForwardMessages -> {
++                if (function.options?.schedulingState != null || function.topicId != null) return unsupported()
++                val target = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
++                val source = view.handleFor(function.fromChatId) ?: return TdApi.Error(404, "Чат недоступен")
++                val messages = function.messageIds.map { view.findMessage(function.fromChatId, it) }
++                if (messages.any { it == null || it.media != null || it.text.isBlank() }) return unsupported()
++                val results = ArrayList<TdApi.Message>(messages.size)
++                for (message in messages.filterNotNull()) {
++                    val origin = when {
++                        function.sendCopy -> ""
++                        message.forwardedFrom.isNotBlank() -> message.forwardedFrom
++                        message.mine -> "@${view.me.username}"
++                        else -> "@$source"
++                    }
++                    val before = snapshot?.history?.get(target).orEmpty().map { it.id }.toSet()
++                    val current = relay.send(target, message.text, forwardedFrom = origin)
++                    publish(current)
++                    val forwarded = current.history[target]?.lastOrNull { it.mine && it.seq > 0 && it.id !in before }
++                        ?: return TdApi.Error(503, "Пересылка не подтверждена")
++                    results += current.messageFor(function.chatId, forwarded, media)
++                }
++                TdApi.Messages(results.size, results.toTypedArray())
++            }
 +            is TdApi.DownloadFile -> {
 +                val file = media.fetch(function.fileId) ?: return TdApi.Error(404, "File unavailable")
 +                events.emit(TdApi.UpdateFile(file))
@@ -1850,8 +2647,8 @@ index 0000000..93507a8
 +            is TdApi.DeleteMessages -> {
 +                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404,"Chat unavailable")
 +                val selected = function.messageIds.map { view.findMessage(function.chatId,it) }
-+                if (selected.any { it == null || !it.mine } || !function.revoke) return unsupported()
-+                for (message in selected.filterNotNull()) publish(relay.delete(peer,message))
++                if (selected.any { it == null || function.revoke && !it.mine }) return unsupported()
++                for (message in selected.filterNotNull()) publish(relay.delete(peer, message, function.revoke))
 +                TdApi.Ok()
 +            }
 +            is TdApi.EditMessageText -> {
@@ -1859,7 +2656,7 @@ index 0000000..93507a8
 +                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Chat unavailable")
 +                val message = view.findMessage(function.chatId, function.messageId)
 +                    ?: return TdApi.Error(404, "Message unavailable")
-+                if (!message.mine || message.media != null) return unsupported()
++                if (!message.mine || message.media != null || message.forwardedFrom.isNotBlank()) return unsupported()
 +                val edited = relay.edit(peer, message, text.text.text)
 +                publish(edited)
 +                edited.findMessage(function.chatId, function.messageId)?.let { edited.messageFor(function.chatId, it, media) }
@@ -1869,6 +2666,17 @@ index 0000000..93507a8
 +                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Chat unavailable")
 +                if (function.chatList !is TdApi.ChatListMain) return unsupported()
 +                publish(relay.pinChat(peer, function.isPinned))
++                TdApi.Ok()
++            }
++            is TdApi.SetChatNotificationSettings -> {
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
++                val settings = function.notificationSettings
++                val muted = relay.muteChat(peer, if (settings.useDefaultMuteFor) 0 else settings.muteFor)
++                publish(muted)
++                val updated = muted.chats.firstOrNull { it.username == peer }
++                events.emit(TdApi.UpdateChatNotificationSettings(
++                    function.chatId, muted.chatFor(function.chatId, peer, updated, media).notificationSettings,
++                ))
 +                TdApi.Ok()
 +            }
 +            is TdApi.AddChatToList -> {
@@ -1990,10 +2798,10 @@ index 0000000..93507a8
 +}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt
 new file mode 100644
-index 0000000..6861d52
+index 0000000..49579fe
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt
-@@ -0,0 +1,116 @@
+@@ -0,0 +1,122 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -2043,6 +2851,12 @@ index 0000000..6861d52
 +    }
 +
 +    fun file(id: Int): TdApi.File? = files[id]?.let { describe(id, it) } ?: avatars[id]?.let(::avatar)
++
++    fun invalidateAvatar(username: String) {
++        val previous = avatarIds.remove(username) ?: return
++        avatars.remove(previous)
++        File(cache, "avatar-$username.png").delete()
++    }
 +
 +    fun fetch(id: Int): TdApi.File? {
 +        avatars[id]?.let { username ->
@@ -2112,10 +2926,10 @@ index 0000000..6861d52
 +}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
 new file mode 100644
-index 0000000..13e685b
+index 0000000..d5c1f45
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
-@@ -0,0 +1,139 @@
+@@ -0,0 +1,146 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import org.drinkless.tdlib.TdApi
@@ -2162,7 +2976,11 @@ index 0000000..13e685b
 +        val file = media.avatar(it.username)
 +        TdApi.ChatPhotoInfo(file, file, null, false, false)
 +    }
-+    notificationSettings = TdApi.ChatNotificationSettings()
++    notificationSettings = TdApi.ChatNotificationSettings().apply {
++        useDefaultMuteFor = false
++        muteFor = ((chat?.muteUntil ?: 0L) - System.currentTimeMillis() / 1000)
++            .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
++    }
 +    permissions = TdApi.ChatPermissions().apply {
 +        canSendBasicMessages = true
 +        canSendPhotos = true
@@ -2212,6 +3030,9 @@ index 0000000..13e685b
 +    authorSignature = ""
 +    val caption = TdApi.FormattedText(source.text, emptyArray())
 +    content = media.content(source, caption) ?: TdApi.MessageText(caption, null, null)
++    if (source.forwardedFrom.isNotBlank()) {
++        forwardInfo = TdApi.MessageForwardInfo(TdApi.MessageOriginHiddenUser(source.forwardedFrom), date, null, "")
++    }
 +    if (source.replyTo > 0) replyTo = TdApi.MessageReplyToMessage().apply {
 +        chatId = peer
 +        messageId = source.replyTo
@@ -2254,4 +3075,78 @@ index 0000000..13e685b
 +    }
 +    return MainFolder(id,name.text.text,icon,colorId,includeContacts,excludeRead,excludeArchived,
 +        includedChatIds.map(Long::toInt),excludedChatIds.map(Long::toInt),pinnedChatIds.map(Long::toInt))
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt
+new file mode 100644
+index 0000000..0304750
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt
+@@ -0,0 +1,68 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++/** Public route identifiers match the first four hexadecimal digits of SHA-256 of the server route templates. */
++internal object MainRoutes {
++    private val exact = mapOf(
++        "/healthz" to "15a9",
++        "/v1/auth/activate" to "ff78",
++        "/v1/auth/enroll" to "02d5",
++        "/v1/auth/login" to "701a",
++        "/v1/auth/login/password" to "59fe",
++        "/v1/auth/login/start" to "fe6e",
++        "/v1/auth/logout" to "97fd",
++        "/v1/auth/password" to "02d3",
++        "/v1/auth/revoke-all" to "b403",
++        "/v1/chats/state" to "6bf3",
++        "/v1/events" to "b20c",
++        "/v1/keys" to "5077",
++        "/v1/me" to "ab62",
++        "/v1/me/avatar" to "a51d",
++        "/v1/me/chat-folders" to "dd27",
++        "/v1/me/chat-reads" to "86d5",
++        "/v1/me/encryption-key" to "c349",
++        "/v1/me/encryption-key/v3" to "7c3e",
++        "/v1/me/hidden-messages" to "ef85",
++        "/v1/me/nickname" to "c4d0",
++        "/v1/me/presence" to "a33a",
++        "/v1/me/privacy" to "3b6c",
++        "/v1/me/profile/background" to "a333",
++        "/v1/me/profile/layout" to "5b73",
++        "/v1/me/sessions" to "8fae",
++        "/v1/me/sessions/revoke-others" to "1ec8",
++        "/v1/me/status" to "1fb1",
++        "/v1/me/username" to "8911",
++        "/v1/messages" to "c64f",
++        "/v1/messages/changes" to "4411",
++    )
++    private val parameterized = listOf(
++        Regex("/v1/avatars/([^/]+)") to "8240",
++        Regex("/v1/chats/([^/]+)/mute") to "ab8f",
++        Regex("/v1/chats/([^/]+)/read") to "8397",
++        Regex("/v1/encryption-keys/v3/([^/]+)") to "bca0",
++        Regex("/v1/encryption-keys/([^/]+)") to "1acb",
++        Regex("/v1/file/([^/]+)") to "f041",
++        Regex("/v1/files/([^/]+)") to "6c1d",
++        Regex("/v1/keys/([^/]+)/claim") to "9141",
++        Regex("/v1/me/messages/([^/]+)") to "c725",
++        Regex("/v1/me/sessions/([^/]+)") to "517e",
++        Regex("/v1/messages/([^/]+)") to "86f0",
++        Regex("/v1/messages/([^/]+)/edit") to "f7d9",
++        Regex("/v1/messages/([^/]+)/pin") to "418c",
++        Regex("/v1/messages/([^/]+)/reaction") to "2b2f",
++        Regex("/v1/profile-backgrounds/([^/]+)") to "9d58",
++        Regex("/v1/users/id/([^/]+)") to "bc0a",
++        Regex("/v1/users/([^/]+)") to "6e1f",
++    )
++
++    fun path(request: String): String {
++        val path = request.substringBefore('?')
++        val query = request.substring(path.length)
++        exact[path]?.let { return "/v1/$it$query" }
++        for ((pattern, id) in parameterized) {
++            val match = pattern.matchEntire(path) ?: continue
++            val suffix = match.groupValues.drop(1).joinToString(separator = "/", prefix = "/")
++            return "/v1/$id$suffix$query"
++        }
++        error("Маршрут не зарегистрирован.")
++    }
 +}
