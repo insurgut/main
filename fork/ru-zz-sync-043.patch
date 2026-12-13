@@ -1,0 +1,421 @@
+diff --git a/core/tdlib/build.gradle.kts b/core/tdlib/build.gradle.kts
+index 159204e..a19af41 100644
+--- a/core/tdlib/build.gradle.kts
++++ b/core/tdlib/build.gradle.kts
+@@ -10,9 +10,11 @@ plugins {
+ dependencies {
+     api(projects.core.common)
+     implementation(libs.androidx.lifecycle.process)
++    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+     implementation("com.google.crypto.tink:tink-android:1.24.0")
+ 
+     testImplementation(projects.core.testing)
++    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+     testImplementation(libs.kotlinx.coroutines.test)
+     testImplementation(libs.turbine)
+ }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+index 999d1ba..d263e54 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+@@ -1099,28 +1099,35 @@ internal class MainClient(private val context: Context, slot: Int) {
+         }
+     }
+ 
+-    @Synchronized fun poll(openChat: String? = null, foreground: Boolean): AccountView {
++    @Synchronized fun pollMessages(): Pair<AccountView?, Boolean> {
+         ensureKeys()
+-        if (!foreground) lastPresence = 0
+-        if (foreground && System.currentTimeMillis()-lastPresence>20_000) {
+-            authorized("POST","/v1/me/presence")
+-            lastPresence=System.currentTimeMillis()
+-        }
++        var changed = account.items("outbox").length() > 0
+         flush()
+-        for (changes in listOf(false,true)) {
+-            val cursor=if(changes) "edits_after" else "after"
+-            val path=if(changes) "/v1/messages/changes" else "/v1/messages"
++        var more = false
++        for (changes in listOf(false, true)) {
++            val cursor = if (changes) "edits_after" else "after"
++            val path = if (changes) "/v1/messages/changes" else "/v1/messages"
+             for (page in 1..4) {
+-                val response=authorized("GET","$path?after=${account.optLong(cursor)}")
+-                val batch=response.getJSONArray("items").objects()
++                val response = authorized("GET", "$path?after=${account.optLong(cursor)}")
++                val batch = response.getJSONArray("items").objects()
++                if (batch.isEmpty()) break
++                changed = true
+                 batch.forEach(::ingest)
+-                if(batch.isNotEmpty()) {
+-                    account.put(cursor,response.getLong("next_after"))
+-                    save()
+-                }
++                account.put(cursor, response.getLong("next_after"))
++                save()
+                 if (!response.optBoolean("has_more")) break
++                if (page == 4) more = true
+             }
+         }
++        return (if (changed) snapshot() else null) to more
++    }
++
++    @Synchronized fun pollChatState(openChat: String?, foreground: Boolean): AccountView {
++        if (!foreground) lastPresence = 0
++        if (foreground && System.currentTimeMillis() - lastPresence > 20_000) {
++            authorized("POST", "/v1/me/presence")
++            lastPresence = System.currentTimeMillis()
++        }
+         syncHiddenMessages()
+         syncChatState(openChat)
+         fillMissingPeerIds()
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+index af282b9..00b7aa0 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean
+ import javax.inject.Inject
+ import javax.inject.Singleton
+ import kotlinx.coroutines.*
++import kotlinx.coroutines.channels.Channel
+ import kotlinx.coroutines.flow.*
+ import kotlinx.coroutines.sync.Mutex
+ import kotlinx.coroutines.sync.withLock
+@@ -60,6 +61,10 @@ class MainRelayClient internal constructor(
+     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+     private val lock = Mutex()
+     private val started = AtomicBoolean()
++    private val syncWake = Channel<Unit>(Channel.CONFLATED)
++    private val syncSession = MutableStateFlow<String?>(null)
++    private val socketReady = AtomicBoolean()
++    private val syncEvents = MainSyncEvents()
+     private val events = MutableSharedFlow<TdApi.Update>(extraBufferCapacity = 64)
+     private val authorization = MutableStateFlow<AuthState>(AuthState.Initializing)
+     private val connection = MutableStateFlow(ConnectionState.Connecting)
+@@ -75,6 +80,15 @@ class MainRelayClient internal constructor(
+ 
+     override fun start() {
+         if (!started.compareAndSet(false, true)) return
++        scope.launch {
++            syncSession.collectLatest { token ->
++                if (token != null) syncEvents.listen(
++                    token,
++                    setReady = { socketReady.set(it) },
++                    wake = { syncWake.trySend(Unit) },
++                )
++            }
++        }
+         scope.launch {
+             lock.withLock {
+                 snapshot = runCatching { relay.restore() }.getOrNull()
+@@ -82,36 +96,75 @@ class MainRelayClient internal constructor(
+                 if (snapshot != null) announcePreferences()
+                 setAuth(if (snapshot == null) TdApi.AuthorizationStateWaitPhoneNumber() else TdApi.AuthorizationStateReady())
+             }
++            var lastChatSync = 0L
+             while (isActive) {
++                var catchUp = false
++                var synced = false
+                 lock.withLock {
+                     if (snapshot != null && networkType !is TdApi.NetworkTypeNone) {
+-                        try {
+-                            publish(relay.poll(openChat, ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)))
++                        synced = syncStep {
++                            val (view, more) = relay.pollMessages()
++                            if (view != null) publish(view)
++                            catchUp = more
+                             setConnection(true)
+-                            storyFeed.refreshIfDue()
+-                        } catch (error: Failure) {
+-                            if (error.code == "invalid_token") {
+-                                relay.clearSession()
+-                                notifications.clear()
+-                                snapshot = null
+-                                media.reset()
+-                                storyFeed.reset()
+-                                setAuth(TdApi.AuthorizationStateClosed())
+-                                setAuth(TdApi.AuthorizationStateWaitPhoneNumber())
++                        }
++                    }
++                }
++                // A user action waiting on the relay can run before non-message state is fetched.
++                yield()
++                val now = android.os.SystemClock.elapsedRealtime()
++                if (synced && (!catchUp && (lastChatSync == 0L || now - lastChatSync >= 3_500))) {
++                    lock.withLock {
++                        if (snapshot != null && networkType !is TdApi.NetworkTypeNone) {
++                            if (syncStep(markOffline = false) {
++                                    val foreground = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
++                                    publish(relay.pollChatState(openChat, foreground))
++                                }) {
++                                lastChatSync = now
+                             }
+-                            setConnection(false)
+-                        } catch (error: CancellationException) {
+-                            throw error
+-                        } catch (_: Exception) {
+-                            setConnection(false)
++                            storyFeed.refreshIfDue()
+                         }
+                     }
+                 }
+-                delay(3_500)
++                if (catchUp) {
++                    delay(70)
++                } else {
++                    withTimeoutOrNull(if (socketReady.get()) 12_000 else 3_500) {
++                        syncWake.receive()
++                    }
++                }
+             }
+         }
+     }
+ 
++    private suspend fun syncStep(markOffline: Boolean = true, action: suspend () -> Unit): Boolean {
++        try {
++            action()
++            return true
++        } catch (error: Failure) {
++            if (error.code == "invalid_token") {
++                relay.clearSession()
++                notifications.clear()
++                snapshot = null
++                media.reset()
++                storyFeed.reset()
++                setAuth(TdApi.AuthorizationStateClosed())
++                setAuth(TdApi.AuthorizationStateWaitPhoneNumber())
++                setConnection(false)
++            } else if (markOffline) setConnection(false)
++        } catch (cancelled: CancellationException) {
++            throw cancelled
++        } catch (_: Exception) {
++            if (markOffline) setConnection(false)
++        }
++        return false
++    }
++
++    private fun updateSyncSession() {
++        syncSession.value = if (snapshot != null && networkType !is TdApi.NetworkTypeNone) relay.callToken() else null
++        if (syncSession.value == null) socketReady.set(false)
++    }
++
+     suspend fun login(username: String, code: String): String? = onRelay {
+         val step = relay.step(normalize(username), code)
+         step.account?.let { completeLogin(it) }
+@@ -227,6 +280,13 @@ class MainRelayClient internal constructor(
+ 
+     private suspend fun setAuth(state: TdApi.AuthorizationState) {
+         authorization.value = requireNotNull(AuthState.from(state))
++        if (state is TdApi.AuthorizationStateReady) {
++            updateSyncSession()
++            syncWake.trySend(Unit)
++        } else {
++            syncSession.value = null
++            socketReady.set(false)
++        }
+         events.emit(TdApi.UpdateAuthorizationState(state))
+     }
+ 
+@@ -245,6 +305,7 @@ class MainRelayClient internal constructor(
+     private suspend fun publish(view: AccountView) {
+         val old = snapshot
+         snapshot = view
++        if (syncSession.value != null) updateSyncSession()
+         if (old?.me != view.me) emitIdentity(view.me)
+         val before = old?.chats.orEmpty().associateBy { it.profileId }
+         for (chat in view.chats.filter { it.profileId > 0 }) {
+@@ -263,17 +324,19 @@ class MainRelayClient internal constructor(
+             if (oldChat != null) {
+                 for ((seq, message) in after) {
+                     val previous = prior[seq]
+-                    val td = view.messageFor(id, message, media)
+-                    if (previous == null) events.emit(TdApi.UpdateNewMessage(td))
+-                    else {
+-                        if (previous.text != message.text) events.emit(TdApi.UpdateMessageContent(id, seq, td.content))
++                    if (previous == null) {
++                        events.emit(TdApi.UpdateNewMessage(view.messageFor(id, message, media)))
++                    } else {
++                        if (previous.text != message.text) {
++                            events.emit(TdApi.UpdateMessageContent(id, seq, view.messageFor(id, message, media).content))
++                        }
+                         val oldState = old?.chatDetails?.takeIf { it.peer == chat.username }
+                         val newState = view.chatDetails?.takeIf { it.peer == chat.username }
+                         if ((oldState?.pin == seq) != (newState?.pin == seq)) {
+-                            events.emit(TdApi.UpdateMessageIsPinned(id, seq, td.isPinned))
++                            events.emit(TdApi.UpdateMessageIsPinned(id, seq, newState?.pin == seq))
+                         }
+                         if (oldState?.reactions?.get(seq).orEmpty() != newState?.reactions?.get(seq).orEmpty()) {
+-                            val info = td.interactionInfo ?: TdApi.MessageInteractionInfo(0, 0, null, null)
++                            val info = view.messageFor(id, message, media).interactionInfo ?: TdApi.MessageInteractionInfo(0, 0, null, null)
+                             events.emit(TdApi.UpdateMessageInteractionInfo(id, seq, info))
+                         }
+                     }
+@@ -364,7 +427,10 @@ class MainRelayClient internal constructor(
+         }
+         when (function) {
+             is TdApi.SetNetworkType -> {
++                val wasOffline = networkType is TdApi.NetworkTypeNone
+                 networkType = function.type
++                if (view != null) updateSyncSession()
++                if (wasOffline && networkType !is TdApi.NetworkTypeNone) syncWake.trySend(Unit)
+                 setConnection(networkType !is TdApi.NetworkTypeNone && view != null && connection.value == ConnectionState.Ready)
+                 return TdApi.Ok()
+             }
+@@ -885,6 +951,7 @@ class MainRelayClient internal constructor(
+             }
+             is TdApi.OpenChat -> {
+                 openChat = view.handleFor(function.chatId)
++                syncWake.trySend(Unit)
+                 notifications.dismiss(function.chatId.toInt(), Int.MAX_VALUE)
+                 TdApi.Ok()
+             }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainSyncEvents.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainSyncEvents.kt
+new file mode 100644
+index 0000000..1cd5b0e
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainSyncEvents.kt
+@@ -0,0 +1,81 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicBoolean
++import kotlin.coroutines.resume
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.isActive
++import kotlinx.coroutines.suspendCancellableCoroutine
++import okhttp3.OkHttpClient
++import okhttp3.Request
++import okhttp3.Response
++import okhttp3.WebSocket
++import okhttp3.WebSocketListener
++
++/** The socket carries only sync hints. The authenticated HTTPS cursor remains authoritative. */
++internal class MainSyncEvents(private val endpoint: String = server + MainRoutes.path("/v1/events")) {
++    suspend fun listen(token: String, setReady: (Boolean) -> Unit, wake: () -> Unit) {
++        val request = Request.Builder()
++            .url(endpoint)
++            .header("Authorization", "Bearer $token")
++            .build()
++        var backoff = 750L
++        while (currentCoroutineContext().isActive) {
++            val useful = try {
++                awaitSocket(request, setReady, wake)
++            } finally {
++                setReady(false)
++            }
++            delay(if (useful) 750L else backoff)
++            backoff = if (useful) 750L else (backoff * 2).coerceAtMost(25_000)
++        }
++    }
++
++    private suspend fun awaitSocket(request: Request, setReady: (Boolean) -> Unit, wake: () -> Unit): Boolean =
++        suspendCancellableCoroutine { done ->
++            val opened = AtomicBoolean(false)
++            val finished = AtomicBoolean(false)
++            fun finish() {
++                if (finished.compareAndSet(false, true) && done.isActive) done.resume(opened.get())
++            }
++            val socket = socketClient.newWebSocket(request, object : WebSocketListener() {
++                override fun onOpen(webSocket: WebSocket, response: Response) {
++                    if (!done.isActive) {
++                        webSocket.cancel()
++                        return
++                    }
++                    opened.set(true)
++                    setReady(true)
++                    // Catch up even if a proxy discarded the first notification.
++                    wake()
++                }
++
++                override fun onMessage(webSocket: WebSocket, text: String) {
++                    if (done.isActive && text == "{\"type\":\"sync\"}") wake()
++                }
++
++                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
++                    webSocket.close(1000, null)
++                }
++
++                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = finish()
++
++                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
++                    response?.body?.close()
++                    finish()
++                }
++            })
++            done.invokeOnCancellation { socket.cancel() }
++        }
++
++    private companion object {
++        val socketClient = OkHttpClient.Builder()
++            .followRedirects(false)
++            .followSslRedirects(false)
++            .connectTimeout(7, TimeUnit.SECONDS)
++            .readTimeout(0, TimeUnit.SECONDS)
++            .pingInterval(25, TimeUnit.SECONDS)
++            .build()
++    }
++}
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/MainSyncEventsTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/MainSyncEventsTest.kt
+new file mode 100644
+index 0000000..1820943
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/MainSyncEventsTest.kt
+@@ -0,0 +1,57 @@
++package dev.kyralabs.pingogram.core.tdlib
++
++import dev.kyralabs.pingogram.core.tdlib.main.MainSyncEvents
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicInteger
++import kotlinx.coroutines.cancelAndJoin
++import kotlinx.coroutines.channels.Channel
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.withTimeout
++import okhttp3.Response
++import okhttp3.WebSocket
++import okhttp3.WebSocketListener
++import okhttp3.mockwebserver.MockResponse
++import okhttp3.mockwebserver.MockWebServer
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNotNull
++import org.junit.Test
++
++class MainSyncEventsTest {
++    @Test
++    fun `authenticated socket wakes first on connect and again only for a sync hint`() {
++        MockWebServer().use { server ->
++            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
++                override fun onOpen(webSocket: WebSocket, response: Response) {
++                    webSocket.send("{\"type\":\"ignore\"}")
++                    webSocket.send("{\"type\":\"sync\"}")
++                }
++            }))
++            server.start()
++            runBlocking {
++                val signals = Channel<Unit>(Channel.UNLIMITED)
++                val count = AtomicInteger()
++                val socket = MainSyncEvents(server.url("/v1/b20c").toString())
++                val listener = launch {
++                    socket.listen("fixture-token", setReady = {}, wake = {
++                        count.incrementAndGet()
++                        signals.trySend(Unit)
++                    })
++                }
++                try {
++                    withTimeout(2_000) {
++                        signals.receive()
++                        signals.receive()
++                    }
++                    val request = server.takeRequest(1, TimeUnit.SECONDS)
++                    assertNotNull(request)
++                    assertEquals("Bearer fixture-token", request?.getHeader("Authorization"))
++                    assertEquals("/v1/b20c", request?.path)
++                    assertEquals(2, count.get())
++                } finally {
++                    listener.cancelAndJoin()
++                }
++            }
++        }
++    }
++}
