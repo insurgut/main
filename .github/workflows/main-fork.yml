@@ -61,7 +61,7 @@ jobs:
           unzip -q overlay.zip -d overlay
           unzip -q main.zip -d main-source
           mv main-source/* main
-          git -C main apply ../overlay/*/fork/main-exporter.patch
+          git -C main apply "$PWD"/overlay/*/fork/main-exporter.patch
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
