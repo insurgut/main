@@ -30,6 +30,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.kyralabs.pingogram.core.ui.component.avatarInitials
@@ -179,7 +180,10 @@ internal fun PingogramComposer(
     val currentDraft by rememberUpdatedState(draft)
     val onChange by rememberUpdatedState(changed)
     LaunchedEffect(draft) {
-        if (text.text.toString() != draft) text.edit { replace(0, length, draft); placeCursorAtEnd() }
+        if (text.text.toString() != draft) text.edit {
+            replace(0, length, draft)
+            selection = TextRange(length)
+        }
     }
     LaunchedEffect(text) {
         snapshotFlow { text.text.toString() }.collect { edited ->

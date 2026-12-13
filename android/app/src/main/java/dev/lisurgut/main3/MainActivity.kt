@@ -670,10 +670,10 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
             subtitle={},
             subtitleMinHeight=ButtonDefaults.ExtraSmallContainerHeight,
             actions={
-                FilledTonalIconButton(search,Modifier.size(tabHeaderActionSize()),shapes=IconButtonDefaults.shapes()){
+                FilledTonalIconButton(onClick=search,modifier=Modifier.size(tabHeaderActionSize()),shapes=IconButtonDefaults.shapes()){
                     Icon(painterResource(R.drawable.ic_ping_search),"Поиск")
                 }
-                IconButton(profile,Modifier.size(tabHeaderActionSize()),shapes=IconButtonDefaults.shapes()){
+                IconButton(onClick=profile,modifier=Modifier.size(tabHeaderActionSize()),shapes=IconButtonDefaults.shapes()){
                     Icon(painterResource(R.drawable.ic_ping_person_filled),"Мой профиль")
                 }
             },
