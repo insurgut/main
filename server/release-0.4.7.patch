@@ -1,0 +1,377 @@
+diff --git a/.github/workflows/server.yml b/.github/workflows/server.yml
+index 8c182f8..f3ecd8e 100644
+--- a/.github/workflows/server.yml
++++ b/.github/workflows/server.yml
+@@ -42,9 +42,9 @@ jobs:
+           digest=$(sha256sum dist/main-server | cut -d ' ' -f1)
+           sed -E "s/(digest = \x22)[0-9a-f]{64}(\x22)/\1${digest}\2/" run.py > dist/run.py
+           cp requirements.txt routes.json README.md dist/
+-          (cd dist && zip -q yechat-0.4.1-server-linux-amd64.zip run.py x.xz requirements.txt routes.json README.md)
++          (cd dist && zip -q yechat-0.4.7-server-linux-amd64.zip run.py x.xz requirements.txt routes.json README.md)
+       - uses: actions/upload-artifact@v4
+         with:
+-          name: yechat-0.4.1-server-linux-amd64
+-          path: dist/yechat-0.4.1-server-linux-amd64.zip
++          name: yechat-0.4.7-server-linux-amd64
++          path: dist/yechat-0.4.7-server-linux-amd64.zip
+           if-no-files-found: error
+diff --git a/README.md b/README.md
+index b72e062..33fe614 100644
+--- a/README.md
++++ b/README.md
+@@ -1,4 +1,4 @@
+-# yeчат 0.4.3
++# yeчат 0.4.7
+ 
+ ## Запуск сервера
+ 
+@@ -39,3 +39,9 @@
+ 
+ - При открытом подключении клиент получает сигнал о новых сообщениях по WebSocket и сразу догоняет историю по курсору. Обычный опрос остаётся резервом.
+ - Для защищённого звука оба телефона должны быть на 0.4.3. Звук идёт по HTTPS/WebSocket через тот же домен. Сервер передаёт только зашифрованные кадры, а ключи обмениваются между клиентами. Новый аудиорежим не требует TURN.
++
++## yeчат 0.4.7
++
++- После обрыва обновлённые Android-клиенты восстанавливают защищённое аудио в том же звонке.
++- Реле допускает замену своего аудиосокета только для той же сессии и более новой попытки, а также проверяет канал контрольными пакетами. Для уже принятых защищённых звонков сервер сохраняет сессию до 120 секунд без связи.
++- Формат зашифрованных кадров, данные и сессии учётных записей не менялись. Клиенты 0.4.3–0.4.6 продолжают подключаться.
+diff --git a/call_audio.go b/call_audio.go
+index ab916c7..e857f81 100644
+--- a/call_audio.go
++++ b/call_audio.go
+@@ -5,6 +5,7 @@ import (
+ 	"encoding/base64"
+ 	"encoding/json"
+ 	"net/http"
++	"strconv"
+ 	"strings"
+ 	"time"
+ 
+@@ -14,10 +15,12 @@ import (
+ // Header contains only the sequence number. The fixed payload is 20ms of PCM16
+ // (16kHz mono) protected with a client-generated AES-GCM key the relay never receives.
+ const encryptedAudioFrameBytes = 8 + 640 + 16
++const audioAttemptHeader = "X-YeChat-Audio-Attempt"
+ 
+ type callAudioPipe struct {
+ 	// Tiny queue: prioritize current speech instead of replaying stale audio.
+-	inbox chan []byte
++	inbox  chan []byte
++	cancel context.CancelFunc
+ }
+ 
+ func (c *rtcCall) stopAudio() {
+@@ -43,26 +46,76 @@ func (s *service) handleCallAudio(w http.ResponseWriter, r *http.Request) {
+ 		internal(w, err)
+ 		return
+ 	}
++	attemptHeader := r.Header.Get(audioAttemptHeader)
++	var attempt uint32
++	if attemptHeader != "" {
++		number, err := strconv.ParseUint(attemptHeader, 10, 32)
++		if err != nil || number == 0 {
++			reject(w, 400, "invalid_audio_attempt")
++			return
++		}
++		attempt = uint32(number)
++	}
+ 	b := &s.calls
++	// Keep the old stream live until its replacement actually completes the upgrade.
++	admit := func(c *rtcCall) int {
++		if c == nil || c.state != "active" || !c.allowed(p) || !c.audioRelay || !c.answer {
++			return 404
++		}
++		if attempt == 0 {
++			if c.audioPeers[p.ID] != nil || c.audioAttempts[p.ID] != 0 {
++				return 409
++			}
++		} else if attempt <= c.audioAttempts[p.ID] {
++			return 409
++		}
++		return 0
++	}
+ 	b.mu.Lock()
+ 	b.reap(s.stamp())
+-	c := b.calls[id]
+-	if c == nil || c.state != "active" || !c.allowed(p) || !c.audioRelay || !c.answer {
+-		b.mu.Unlock()
+-		reject(w, 404, "call_unavailable")
++	status := admit(b.calls[id])
++	b.mu.Unlock()
++	if status == 404 {
++		reject(w, status, "call_unavailable")
+ 		return
+ 	}
+-	if c.audioPeers[p.ID] != nil {
++	if status == 409 {
++		reject(w, status, "audio_already_connected")
++		return
++	}
++
++	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
++	if err != nil {
++		return
++	}
++	defer conn.CloseNow()
++	conn.SetReadLimit(encryptedAudioFrameBytes)
++	ctx, cancel := context.WithCancel(r.Context())
++	defer cancel()
++	sess := active(r)
++
++	b.mu.Lock()
++	c := b.calls[id]
++	if admit(c) != 0 {
+ 		b.mu.Unlock()
+-		reject(w, 409, "audio_already_connected")
+ 		return
+ 	}
+ 	if c.audioPeers == nil {
+ 		c.audioPeers = make(map[int64]*callAudioPipe, 2)
+ 		c.audioDone = make(chan struct{})
+ 	}
+-	pipe := &callAudioPipe{inbox: make(chan []byte, 5)}
++	if c.audioAttempts == nil {
++		c.audioAttempts = make(map[int64]uint32, 2)
++	}
++	if incumbent := c.audioPeers[p.ID]; incumbent != nil {
++		incumbent.cancel()
++	}
++	if attempt > 0 {
++		c.audioAttempts[p.ID] = attempt
++	}
++	pipe := &callAudioPipe{inbox: make(chan []byte, 5), cancel: cancel}
+ 	c.audioPeers[p.ID] = pipe
++	c.touch(p, s.stamp())
+ 	done := c.audioDone
+ 	other := c.recipient.ID
+ 	if other == p.ID {
+@@ -77,15 +130,33 @@ func (s *service) handleCallAudio(w http.ResponseWriter, r *http.Request) {
+ 		}
+ 	}()
+ 
+-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+-	if err != nil {
+-		return
+-	}
+-	defer conn.CloseNow()
+-	conn.SetReadLimit(encryptedAudioFrameBytes)
+-	ctx, cancel := context.WithCancel(r.Context())
+-	defer cancel()
+-	sess := active(r)
++	// Probe TCP blackholes without blocking the media writer, even when no one is speaking.
++	// Only successful pong + live auth extend the active call.
++	go func() {
++		defer cancel()
++		ticker := time.NewTicker(10 * time.Second)
++		defer ticker.Stop()
++		for {
++			select {
++			case <-ctx.Done():
++				return
++			case <-done:
++				return
++			case <-ticker.C:
++				op, stop := context.WithTimeout(ctx, 4*time.Second)
++				ok := s.liveSession(op, sess) && conn.Ping(op) == nil
++				stop()
++				if !ok {
++					return
++				}
++				b.mu.Lock()
++				if c.audioPeers[p.ID] == pipe {
++					c.touch(p, s.stamp())
++				}
++				b.mu.Unlock()
++			}
++		}
++	}()
+ 	go func() {
+ 		defer cancel()
+ 		// Valid PCM20 cadence is 50/s; allow TCP bursts but bound the sender.
+@@ -104,6 +175,10 @@ func (s *service) handleCallAudio(w http.ResponseWriter, r *http.Request) {
+ 			}
+ 			balance--
+ 			b.mu.Lock()
++			if c.audioPeers[p.ID] != pipe {
++				b.mu.Unlock()
++				return
++			}
+ 			target := c.audioPeers[other]
+ 			if target != nil {
+ 				select {
+@@ -123,21 +198,12 @@ func (s *service) handleCallAudio(w http.ResponseWriter, r *http.Request) {
+ 			b.mu.Unlock()
+ 		}
+ 	}()
+-	ticker := time.NewTicker(12 * time.Second)
+-	defer ticker.Stop()
+ 	for {
+ 		select {
+ 		case <-ctx.Done():
+ 			return
+ 		case <-done:
+ 			return
+-		case <-ticker.C:
+-			op, stop := context.WithTimeout(ctx, 3*time.Second)
+-			ok := s.liveSession(op, sess)
+-			stop()
+-			if !ok {
+-				return
+-			}
+ 		case frame := <-pipe.inbox:
+ 			op, stop := context.WithTimeout(ctx, time.Second)
+ 			err := conn.Write(op, websocket.MessageBinary, frame)
+diff --git a/call_audio_test.go b/call_audio_test.go
+index fadbda6..74ddf17 100644
+--- a/call_audio_test.go
++++ b/call_audio_test.go
+@@ -39,17 +39,20 @@ func TestEncryptedYeChatAudioRelay(t *testing.T) {
+ 	defer ts.Close()
+ 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+ 	defer cancel()
+-	dial := func(token string) (*websocket.Conn, *http.Response, error) {
++	dial := func(token string, attempt ...string) (*websocket.Conn, *http.Response, error) {
+ 		path := strings.ReplaceAll(compactPath("/v1/calls/{id}/audio"), "{id}", current.ID)
+ 		header := http.Header{}
+ 		if token != "" {
+ 			header.Set("Authorization", "Bearer "+token)
+ 		}
++		if len(attempt) > 0 {
++			header.Set(audioAttemptHeader, attempt[0])
++		}
+ 		return websocket.Dial(ctx, "wss"+strings.TrimPrefix(ts.URL, "https")+path, &websocket.DialOptions{HTTPHeader: header, HTTPClient: ts.Client()})
+ 	}
+-	blocked := func(token string, want int) {
++	blocked := func(token string, want int, attempt ...string) {
+ 		t.Helper()
+-		c, r, e := dial(token)
++		c, r, e := dial(token, attempt...)
+ 		if c != nil {
+ 			c.CloseNow()
+ 		}
+@@ -105,6 +108,35 @@ func TestEncryptedYeChatAudioRelay(t *testing.T) {
+ 	}
+ 	roundTrip(a, b, 6)
+ 	roundTrip(b, a, 10)
++	blocked(sameAccount, 404, "1")
++	blocked(eve, 404, "1")
++	blocked(alice, 400, "0")
++	blocked(alice, 400, "4294967296")
++	a2, _, err := dial(alice, "1")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer a2.CloseNow()
++	// The old socket must close promptly even if the client didn't close it.
++	oldCtx, oldCancel := context.WithTimeout(ctx, time.Second)
++	_, _, staleErr := a.Read(oldCtx)
++	oldCancel()
++	if staleErr == nil || oldCtx.Err() == context.DeadlineExceeded {
++		t.Fatalf("old socket not replaced promptly: %v", staleErr)
++	}
++	blocked(alice, 409, "1")
++	blocked(alice, 409)
++	roundTrip(a2, b, 11)
++	roundTrip(b, a2, 12)
++	a2.CloseNow()
++	blocked(alice, 409, "1") // old attempt stays stale even with no live socket
++	a3, _, err := dial(alice, "2")
++	if err != nil {
++		t.Fatal(err)
++	}
++	defer a3.CloseNow()
++	roundTrip(a3, b, 13)
++	roundTrip(b, a3, 14)
+ 	f.request("POST", actionPath, alice, map[string]string{"action": "end"}, 200, nil)
+ 	if _, _, err := b.Read(ctx); err == nil {
+ 		t.Fatal("finished media connection remained open")
+@@ -125,3 +157,29 @@ func freshCallMediaSession(t *testing.T, f *fixture, owner string) string {
+ 	}
+ 	return token
+ }
++
++func TestEncryptedCallHeartbeatGrace(t *testing.T) {
++	newBroker := func(relay, answered bool) (*callBroker, *rtcCall) {
++		c := &rtcCall{state: "active", caller: callAccount{ID: 1}, recipient: callAccount{ID: 2}, audioRelay: relay, answer: answered}
++		return &callBroker{calls: map[string]*rtcCall{"test": c}, current: map[int64]string{1: "test", 2: "test"}}, c
++	}
++	b, c := newBroker(true, true)
++	b.sweep(90)
++	if c.state != "active" {
++		t.Fatal("negotiated relay call must survive over 60 seconds of interrupted media")
++	}
++	b.sweep(120)
++	if c.state != "ended" {
++		t.Fatal("abandoned relay call must expire")
++	}
++	b, c = newBroker(false, true)
++	b.sweep(75)
++	if c.state != "ended" {
++		t.Fatal("legacy call expiration changed")
++	}
++	b, c = newBroker(true, false)
++	b.sweep(45)
++	if c.state != "ended" {
++		t.Fatal("unfinished encrypted handshake deadline changed")
++	}
++}
+diff --git a/calls.go b/calls.go
+index 1c2b917..fcc548a 100644
+--- a/calls.go
++++ b/calls.go
+@@ -12,13 +12,14 @@ import (
+ )
+ 
+ const (
+-	maxCallSlots         = 5
+-	maxCallQueue         = 100
+-	maxCallSignals       = 200
+-	callQueueSeconds     = 120
+-	callRingSeconds      = 45
+-	callHeartbeatSeconds = 75
+-	callTerminalSeconds  = 20
++	maxCallSlots              = 5
++	maxCallQueue              = 100
++	maxCallSignals            = 200
++	callQueueSeconds          = 120
++	callRingSeconds           = 45
++	callHeartbeatSeconds      = 75
++	callAudioHeartbeatSeconds = 120
++	callTerminalSeconds       = 20
+ )
+ 
+ type callAccount struct {
+@@ -41,6 +42,7 @@ type rtcCall struct {
+ 	audioRelay                bool
+ 	audioPeers                map[int64]*callAudioPipe
+ 	audioDone                 chan struct{}
++	audioAttempts             map[int64]uint32
+ 	signals                   []rtcCallSignal
+ }
+ type rtcCallView struct {
+@@ -98,7 +100,11 @@ func (b *callBroker) reap(now int64) {
+ 				activeSlots++
+ 			}
+ 		case "active":
+-			if (!c.answer && now-c.changed >= callRingSeconds) || now-c.callerSeen >= callHeartbeatSeconds || now-c.recipientSeen >= callHeartbeatSeconds {
++			heartbeat := int64(callHeartbeatSeconds)
++			if c.audioRelay && c.answer {
++				heartbeat = callAudioHeartbeatSeconds
++			}
++			if (!c.answer && now-c.changed >= callRingSeconds) || now-c.callerSeen >= heartbeat || now-c.recipientSeen >= heartbeat {
+ 				b.finish(c, now)
+ 			} else {
+ 				activeSlots++
+diff --git a/main.go b/main.go
+index 63939b8..9940f53 100644
+--- a/main.go
++++ b/main.go
+@@ -331,7 +331,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
+ 			reject(w, 503, "unavailable")
+ 			return
+ 		}
+-		write(w, 200, map[string]string{"status": "ok", "version": "0.4.3"})
++		write(w, 200, map[string]string{"status": "ok", "version": "0.4.7"})
+ 	})
+ 	route("POST /v1/auth/enroll", s.enroll)
+ 	route("POST /v1/auth/activate", s.activate)
