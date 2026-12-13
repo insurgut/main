@@ -1,0 +1,1330 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
+index 32559baa54972a692e63f952c7aea2bb3aa76d0a..654892c46cb4743eef492b5c0578bf96b10826b0 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
+@@ -12,7 +12,7 @@ import dev.kyralabs.pingogram.core.navigation.ProfileRoute
+ import dev.kyralabs.pingogram.core.navigation.TwoStepVerificationRoute
+ import dev.kyralabs.pingogram.core.navigation.YeChatCloudPasswordRoute
+ import dev.kyralabs.pingogram.core.navigation.YeChatPrivacyRoute
+-import dev.kyralabs.pingogram.feature.calls.navigation.recentCallsScreen
++import dev.kyralabs.pingogram.core.navigation.RecentCallsRoute
+ import dev.kyralabs.pingogram.feature.scanner.ScanPurpose
+ import dev.kyralabs.pingogram.feature.scanner.navigation.navigateToQrScanner
+ import dev.kyralabs.pingogram.feature.settings.navigation.popBackStackAfterProfileSaved
+@@ -60,5 +60,5 @@ internal fun NavGraphBuilder.settings(navController: NavHostController) {
+         MainProfileCardRoute(userId = null, onBack = { navController.popBackStack() }, onChat = {}, openPassword = true)
+     }
+     // Recent calls, from the Contacts tab (LocalRecentCallsLauncher, provided by PingogramApp).
+-    recentCallsScreen(onBack = { navController.popBackStack() })
++    composable<RecentCallsRoute> { YeChatRecentCallsRoute(onBack = { navController.popBackStack() }) }
+ }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHistory.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHistory.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..882c1cd6ed8f8c1c490309e3b8c714a38a28fdee
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHistory.kt
+@@ -0,0 +1,175 @@
++package dev.kyralabs.pingogram.navigation
++
++import android.content.Context
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateMapOf
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.runtime.setValue
++import androidx.compose.runtime.staticCompositionLocalOf
++import androidx.compose.ui.text.intl.Locale
++import dev.kyralabs.pingogram.core.domain.model.CallOutcome
++import dev.kyralabs.pingogram.core.domain.model.FileRef
++import dev.kyralabs.pingogram.core.domain.model.ProfilePhoto
++import dev.kyralabs.pingogram.core.tdlib.TdResult
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
++import dev.kyralabs.pingogram.core.ui.component.LocalCallStarter
++import dev.kyralabs.pingogram.core.ui.text.UiText
++import dev.kyralabs.pingogram.feature.calls.R
++import dev.kyralabs.pingogram.feature.calls.history.CallFilter
++import dev.kyralabs.pingogram.feature.calls.history.RecentCallsContent
++import dev.kyralabs.pingogram.feature.calls.history.RecentCallsEvent
++import dev.kyralabs.pingogram.feature.calls.history.RecentCallsItem
++import dev.kyralabs.pingogram.feature.calls.history.RecentCallsScreen
++import dev.kyralabs.pingogram.feature.calls.history.RecentCallsUiState
++import dev.kyralabs.pingogram.feature.calls.history.StartCallChoice
++import dev.kyralabs.pingogram.feature.calls.history.StartCallSheet
++import dev.kyralabs.pingogram.feature.calls.ui.CallPerson
++import java.time.Instant
++import java.time.LocalDate
++import java.time.ZoneId
++import java.time.format.DateTimeFormatter
++import java.time.format.FormatStyle
++import kotlinx.collections.immutable.toImmutableList
++import org.drinkless.tdlib.TdApi
++import org.json.JSONArray
++import org.json.JSONObject
++import dev.kyralabs.pingogram.core.ui.R as UiR
++
++internal val LocalYeChatCallHistory = staticCompositionLocalOf<YeChatCallHistory?> { null }
++
++internal data class YeChatHistoryRow(
++    val key: String,
++    val peer: String,
++    val userId: Long,
++    val name: String,
++    val timestamp: Long,
++    val incoming: Boolean,
++    val outcome: CallOutcome,
++    val duration: Long,
++)
++
++/** A device-local list, scoped by the relay account rather than by the reusable account slot. */
++internal class YeChatCallHistory(context: Context, accountId: Long, val relay: MainRelayClient) {
++    private val prefs = context.getSharedPreferences("yechat-recents-$accountId", Context.MODE_PRIVATE)
++    var rows by mutableStateOf(load())
++        private set
++
++    fun add(
++        key: String, peer: String, person: CallPerson, timestamp: Long,
++        incoming: Boolean, outcome: CallOutcome, duration: Long,
++    ) {
++        save((listOf(YeChatHistoryRow(key, peer, person.userId, person.name, timestamp, incoming, outcome, duration)) +
++            rows.filterNot { it.key == key }).sortedByDescending { it.timestamp }.take(100))
++    }
++
++    fun delete(key: String) = save(rows.filterNot { it.key == key })
++
++    private fun load(): List<YeChatHistoryRow> {
++        val saved = runCatching { JSONArray(prefs.getString("calls", "[]") ?: "[]") }.getOrNull() ?: return emptyList()
++        return (0 until minOf(saved.length(), 100)).mapNotNull { i ->
++            runCatching {
++                val row = saved.getJSONObject(i)
++                YeChatHistoryRow(row.getString("key"), row.getString("peer"), row.getLong("uid"), row.getString("name"),
++                    row.getLong("at"), row.getBoolean("incoming"), CallOutcome.valueOf(row.getString("result")), row.getLong("time"))
++            }.getOrNull()
++        }
++    }
++
++    private fun save(next: List<YeChatHistoryRow>) {
++        rows = next
++        val json = JSONArray()
++        next.forEach { row ->
++            json.put(JSONObject().put("key", row.key).put("peer", row.peer).put("uid", row.userId).put("name", row.name)
++                .put("at", row.timestamp).put("incoming", row.incoming).put("result", row.outcome.name).put("time", row.duration))
++        }
++        prefs.edit().putString("calls", json.toString()).apply()
++    }
++}
++
++internal suspend fun MainRelayClient.yeChatCallPerson(peer: String, userId: Long = 0): CallPerson {
++    val known = if (userId > 0) (send(TdApi.GetChat(userId)) as? TdResult.Success)?.value else null
++    val chat = known ?: (send(TdApi.SearchPublicChat(peer)) as? TdResult.Success)?.value
++    val photo = chat?.photo?.let { p ->
++        ProfilePhoto(FileRef(p.small.id, p.small.size), FileRef(p.big.id, p.big.size), null)
++    }
++    return CallPerson(chat?.id ?: userId, chat?.title.orEmpty().ifBlank { "@$peer" }, photo)
++}
++
++internal fun formatYeChatCallDuration(seconds: Long): String {
++    val mins = seconds / 60
++    val sec = (seconds % 60).toString().padStart(2, '0')
++    return if (mins < 60) "${mins.toString().padStart(2, '0')}:$sec"
++        else "${mins / 60}:${(mins % 60).toString().padStart(2, '0')}:$sec"
++}
++
++@Composable
++internal fun YeChatRecentCallsRoute(onBack: () -> Unit) {
++    val history = LocalYeChatCallHistory.current
++    val calls = LocalCallStarter.current
++    val locale = Locale.current.platformLocale
++    var filter by rememberSaveable { mutableStateOf(CallFilter.All) }
++    var starting by rememberSaveable { mutableStateOf(false) }
++    val rows = history?.rows.orEmpty()
++    val photos = remember(history) { mutableStateMapOf<String, ProfilePhoto>() }
++    LaunchedEffect(history, rows) {
++        if (history == null) return@LaunchedEffect
++        // Resolve current file handles just for the visible head; old IDs aren't stable across process restarts.
++        rows.take(24).filterNot { photos.containsKey(it.peer) }.distinctBy { it.peer }.forEach {
++            history.relay.yeChatCallPerson(it.peer, it.userId).photo?.let { photo -> photos[it.peer] = photo }
++        }
++    }
++    val filtered = if (filter == CallFilter.Missed) rows.filter { it.outcome == CallOutcome.Missed } else rows
++    val zone = ZoneId.systemDefault()
++    val today = LocalDate.now(zone)
++    val timeFmt = DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT).withLocale(locale)
++    val dateFmt = DateTimeFormatter.ofLocalizedDate(FormatStyle.FULL).withLocale(locale)
++    val items = buildList<RecentCallsItem> {
++        filtered.groupBy { Instant.ofEpochSecond(it.timestamp).atZone(zone).toLocalDate() }.forEach { (date, group) ->
++            val label = when (date) {
++                today -> UiText.resource(R.string.recent_calls_today)
++                today.minusDays(1) -> UiText.resource(R.string.recent_calls_yesterday)
++                else -> UiText.Plain(dateFmt.format(date))
++            }
++            add(RecentCallsItem.Day("day-$date", label))
++            group.forEach {
++                val kind = when (it.outcome) {
++                    CallOutcome.Answered -> if (it.incoming) UiR.string.preview_call_incoming else UiR.string.preview_call_outgoing
++                    CallOutcome.Missed -> UiR.string.preview_call_missed
++                    CallOutcome.Declined -> UiR.string.preview_call_declined
++                    CallOutcome.Cancelled -> UiR.string.preview_call_cancelled
++                }
++                add(RecentCallsItem.Call(it.key, it.userId, 0L, it.userId, UiText.Plain(it.name), photos[it.peer],
++                    it.outcome, !it.incoming, false, UiText.resource(kind),
++                    timeFmt.format(Instant.ofEpochSecond(it.timestamp).atZone(zone)),
++                    it.duration.takeIf { seconds -> it.outcome == CallOutcome.Answered && seconds > 0 }?.let(::formatYeChatCallDuration)))
++            }
++        }
++    }
++    RecentCallsScreen(
++        state = RecentCallsUiState(filter, if (items.isEmpty()) RecentCallsContent.Empty else
++            RecentCallsContent.Calls(items.toImmutableList(), false, null, true)),
++        onEvent = { event ->
++            when (event) {
++                is RecentCallsEvent.SelectFilter -> filter = event.filter
++                is RecentCallsEvent.Delete -> history?.delete(event.call.key)
++                is RecentCallsEvent.CallBack -> if (event.call.userId > 0) calls?.call(event.call.userId) else Unit
++                RecentCallsEvent.LoadMore, RecentCallsEvent.Retry -> Unit
++            }
++        },
++        onBack = onBack,
++        onStartCall = { starting = true },
++    )
++    if (starting) {
++        StartCallSheet(
++            onChoose = {
++                starting = false
++                if (it is StartCallChoice.Person) calls?.call(it.userId)
++            },
++            onDismiss = { starting = false },
++        )
++    }
++}
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
+index de47fd3b4c45a6341dd2635265c680e8a03aa1e9..4c783c2b8e4039553b77f439db30a2020934cb29 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
+@@ -2,10 +2,15 @@ package dev.kyralabs.pingogram.navigation
+ 
+ import android.Manifest
+ import android.content.pm.PackageManager
++import android.os.SystemClock
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.WindowInsets
++import androidx.compose.foundation.layout.statusBars
++import androidx.compose.foundation.layout.windowInsetsPadding
+ import androidx.activity.compose.rememberLauncherForActivityResult
+ import androidx.activity.result.contract.ActivityResultContracts
+-import androidx.compose.foundation.layout.Column
+ import androidx.compose.material3.AlertDialog
++import androidx.compose.material3.FilledTonalButton
+ import androidx.compose.material3.Text
+ import androidx.compose.material3.TextButton
+ import androidx.compose.runtime.Composable
+@@ -18,17 +23,37 @@ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.rememberCoroutineScope
+ import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
+ import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.window.Dialog
++import androidx.compose.ui.window.DialogProperties
+ import androidx.core.content.ContextCompat
+ import androidx.lifecycle.Lifecycle
+ import androidx.lifecycle.LifecycleEventObserver
+ import androidx.lifecycle.compose.LocalLifecycleOwner
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import dev.kyralabs.pingogram.R
++import dev.kyralabs.pingogram.core.domain.model.CallOutcome
++import dev.kyralabs.pingogram.core.tdlib.AuthState
++import dev.kyralabs.pingogram.core.tdlib.TdResult
+ import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
+ import dev.kyralabs.pingogram.core.tdlib.main.YeChatNativeAudio
+ import dev.kyralabs.pingogram.core.tdlib.main.YeChatVoiceKey
+ import dev.kyralabs.pingogram.core.tdlib.main.YeChatVoiceCall
+ import dev.kyralabs.pingogram.core.ui.component.CallStarter
+ import dev.kyralabs.pingogram.core.ui.component.LocalCallStarter
++import dev.kyralabs.pingogram.core.ui.component.LocalChatLauncher
++import dev.kyralabs.pingogram.feature.calls.AudioRoute
++import dev.kyralabs.pingogram.feature.calls.AudioRouteType
++import dev.kyralabs.pingogram.feature.calls.ui.CallEvent
++import dev.kyralabs.pingogram.feature.calls.ui.CallPerson
++import dev.kyralabs.pingogram.feature.calls.ui.CallScreen
++import dev.kyralabs.pingogram.feature.calls.ui.CallStage
++import dev.kyralabs.pingogram.feature.calls.ui.CallUiState
++import kotlinx.collections.immutable.persistentListOf
++import org.drinkless.tdlib.TdApi
+ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.flow.flowOf
+@@ -58,9 +83,47 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+     var serverSupportsCalls by remember { mutableStateOf(true) }
+     var permissionAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+     var receivedCursor by remember { mutableStateOf(0L) }
++    val auth by relay.authState.collectAsStateWithLifecycle()
++    val openChat = LocalChatLauncher.current
++    var history by remember { mutableStateOf<YeChatCallHistory?>(null) }
++    var callPerson by remember { mutableStateOf<CallPerson?>(null) }
++    var callStartedAt by remember { mutableStateOf(0L) }
++    var callConnectedAt by remember { mutableStateOf(0L) }
++
++    LaunchedEffect(auth) {
++        history = null
++        if (auth == AuthState.Ready) {
++            val id = (relay.send(TdApi.GetMe()) as? TdResult.Success)?.value?.id
++            if (id != null && id > 0) history = YeChatCallHistory(context.applicationContext, id, relay)
++        }
++    }
++
++    fun begin(call: YeChatVoiceCall, id: Long = call.peerId) {
++        callStartedAt = System.currentTimeMillis() / 1000
++        callConnectedAt = 0L
++        callPerson = CallPerson(id, "@${call.peer}", null)
++        current = call
++    }
++
++    fun record(call: YeChatVoiceCall, local: Boolean) {
++        val target = history ?: return
++        val person = callPerson
++        val date = callStartedAt
++        val duration = if (callConnectedAt > 0) (SystemClock.elapsedRealtime() - callConnectedAt) / 1000 else 0
++        val outcome = when {
++            callConnectedAt > 0 -> CallOutcome.Answered
++            call.incoming && local -> CallOutcome.Declined
++            call.incoming -> CallOutcome.Missed
++            else -> CallOutcome.Cancelled
++        }
++        val known = person ?: CallPerson(call.peerId, "@${call.peer}", null)
++        target.add(call.id, call.peer, known, date, call.incoming, outcome, duration)
++    }
+ 
+     fun end() {
+-        val id = current?.id ?: return
++        val call = current ?: return
++        val id = call.id
++        record(call, local = true)
+         deniedCall = id
+         mediaAllowed = null
+         current = null
+@@ -109,10 +172,13 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+                 val call = relay.pollVoiceCall(before, if (before == null) 0 else receivedCursor)
+                 if (current?.id == before && !working) {
+                     if (call?.state == "ended" || call == null || call.id == deniedCall) {
++                        current?.let { record(it, local = false) }
+                         current = null
+                         mediaAllowed = null
++                    } else if (call.id != before) {
++                        receivedCursor = 0
++                        begin(call)
+                     } else {
+-                        if (call.id != before) receivedCursor = 0
+                         current = call
+                     }
+                 }
+@@ -144,7 +210,7 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+                         val call = relay.startVoiceCall(userId)
+                         if (foreground) {
+                             receivedCursor = 0
+-                            current = call
++                            begin(call, userId)
+                             mediaAllowed = call.id
+                         } else {
+                             relay.voiceCallAction(call.id, "end")
+@@ -163,81 +229,142 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+         override fun videoCall(userId: Long) = Unit
+         override fun canVideoCall(userId: Long) = flowOf(false)
+     }
+-    CompositionLocalProvider(LocalCallStarter provides starter, content = content)
+-    current?.let { call ->
+-        key(call.id) {
+-            var connected by remember { mutableStateOf(false) }
+-            var muted by remember { mutableStateOf(false) }
+-            AlertDialog(
+-                onDismissRequest = {},
+-                title = { Text(if (call.incoming && call.state == "ringing") "Входящий звонок" else "Звонок yeчат") },
+-                text = {
+-                    Column {
+-                        val status = when (call.state) {
+-                            "queued" -> "Место в очереди: ${call.position}"
+-                            "ringing" -> if (call.incoming) "Тебе звонят" else "Ждём ответа…"
+-                            "active" -> if (connected) "На связи" else "Подключаем звук…"
+-                            else -> "Завершён"
+-                        }
+-                        Text("@${call.peer} · $status")
+-                        if (call.state == "active" && mediaAllowed == call.id && foreground) {
+-                            YeChatRelayAudio(
+-                                relay,
+-                                call,
+-                                muted,
+-                                onConnected = { connected = true },
+-                                onReceipt = { receivedCursor = maxOf(receivedCursor, it) },
+-                                onFailure = { detail ->
+-                                    if (current?.id == call.id) {
+-                                        end()
+-                                        error = detail
+-                                    }
+-                                },
+-                            )
+-                        }
++    Box {
++        CompositionLocalProvider(
++            LocalCallStarter provides starter,
++            LocalYeChatCallHistory provides history,
++            content = content,
++        )
++        current?.let { call ->
++            key(call.id) {
++                var connected by remember { mutableStateOf(false) }
++                var muted by remember { mutableStateOf(false) }
++                var minimized by remember { mutableStateOf(false) }
++                var engine by remember { mutableStateOf<YeChatNativeAudio?>(null) }
++                var speaker by remember { mutableStateOf(false) }
++                var elapsed by remember { mutableStateOf(0L) }
++                val person = callPerson ?: CallPerson(0, "@" + call.peer, null)
++                LaunchedEffect(call.id, call.peer) {
++                    val resolved = relay.yeChatCallPerson(call.peer, person.userId)
++                    if (current?.id == call.id) callPerson = resolved
++                }
++                LaunchedEffect(call.id, connected) {
++                    if (!connected) return@LaunchedEffect
++                    while (isActive) {
++                        elapsed = (SystemClock.elapsedRealtime() - callConnectedAt) / 1000
++                        delay(500)
+                     }
+-                },
+-                confirmButton = {
+-                    if (call.incoming && call.state == "ringing") {
+-                        TextButton(
+-                            enabled = !working && permissionAction == null,
+-                            onClick = {
+-                                requireMicrophone {
+-                                    if (current?.id == call.id) {
+-                                        working = true
+-                                        scope.launch {
+-                                            try {
+-                                                val accepted = relay.voiceCallAction(call.id, "accept")
+-                                                if (foreground && current?.id == call.id) {
+-                                                    mediaAllowed = call.id
+-                                                    current = accepted
+-                                                } else {
+-                                                    relay.voiceCallAction(call.id, "end")
+-                                                }
+-                                            } catch (cancelled: CancellationException) {
+-                                                throw cancelled
+-                                            } catch (_: Exception) {
+-                                                error = "Вызов уже недоступен."
+-                                            } finally {
+-                                                working = false
+-                                            }
++                }
++                if (call.state == "active" && mediaAllowed == call.id && foreground) {
++                    YeChatRelayAudio(
++                        relay,
++                        call,
++                        muted,
++                        onAudioEngine = { engine = it },
++                        onConnected = {
++                            if (current?.id == call.id) {
++                                if (!connected) callConnectedAt = SystemClock.elapsedRealtime()
++                                connected = true
++                                speaker = engine?.speakerEnabled == true
++                            }
++                        },
++                        onReceipt = { receivedCursor = maxOf(receivedCursor, it) },
++                        onFailure = { detail ->
++                            if (current?.id == call.id) {
++                                end()
++                                error = detail
++                            }
++                        },
++                    )
++                }
++                val accept: () -> Unit = {
++                    if (!working && permissionAction == null) {
++                        requireMicrophone {
++                            if (current?.id == call.id) {
++                                working = true
++                                scope.launch {
++                                    try {
++                                        val accepted = relay.voiceCallAction(call.id, "accept")
++                                        if (foreground && current?.id == call.id) {
++                                            mediaAllowed = call.id
++                                            current = accepted
++                                        } else {
++                                            relay.voiceCallAction(call.id, "end")
+                                         }
++                                    } catch (cancelled: CancellationException) {
++                                        throw cancelled
++                                    } catch (_: Exception) {
++                                        error = "Вызов уже недоступен."
++                                    } finally {
++                                        working = false
+                                     }
+                                 }
+-                            },
+-                        ) { Text("Ответить") }
+-                    } else if (call.state == "active") {
+-                        TextButton(onClick = { muted = !muted }) {
+-                            Text(if (muted) "Включить микрофон" else "Выключить микрофон")
++                            }
+                         }
+                     }
+-                },
+-                dismissButton = {
+-                    TextButton(onClick = { end() }) {
+-                        Text(if (call.incoming && call.state == "ringing") "Отклонить" else "Завершить")
++                }
++                if (minimized) {
++                    FilledTonalButton(
++                        onClick = { minimized = false },
++                        modifier = Modifier.align(Alignment.TopCenter).windowInsetsPadding(WindowInsets.statusBars),
++                    ) { Text(stringResource(R.string.yechat_return_to_call)) }
++                } else {
++                    Dialog(
++                        onDismissRequest = { minimized = true },
++                        properties = DialogProperties(
++                            dismissOnClickOutside = false,
++                            usePlatformDefaultWidth = false,
++                            decorFitsSystemWindows = false,
++                        ),
++                    ) {
++                        val routes = if (connected && engine != null) yeChatAudioRoutes else persistentListOf()
++                        CallScreen(
++                            state = CallUiState.InCall(
++                                person = person,
++                                isOutgoing = !call.incoming,
++                                stage = when (call.state) {
++                                    "queued" -> CallStage.Requesting
++                                    "ringing" -> if (call.incoming) CallStage.Ringing else CallStage.RingingThere
++                                    else -> if (connected) CallStage.Connected else CallStage.Connecting
++                                },
++                                duration = elapsed.takeIf { connected }?.let(::formatYeChatCallDuration),
++                                isMuted = muted,
++                                supportsHold = false,
++                                route = routes.firstOrNull {
++                                    it.type == if (speaker) AudioRouteType.Speaker else AudioRouteType.Earpiece
++                                },
++                                routes = routes,
++                                statusOverride = if (call.state == "queued" && call.position > 0) {
++                                    stringResource(R.string.yechat_call_queue_position, call.position)
++                                } else {
++                                    null
++                                },
++                            ),
++                            onEvent = { event ->
++                                when (event) {
++                                    CallEvent.Answer -> accept()
++                                    CallEvent.HangUp -> end()
++                                    CallEvent.ToggleMute -> muted = !muted
++                                    is CallEvent.SelectRoute -> {
++                                        val enable = event.route.type == AudioRouteType.Speaker
++                                        if (engine?.setSpeakerEnabled(enable) == true) speaker = enable
++                                    }
++                                    else -> Unit
++                                }
++                            },
++                            onMinimize = { minimized = true },
++                            onRequestMicrophone = {},
++                            onOpenSettings = {},
++                            onMessage = { userId ->
++                                if (userId > 0 && openChat != null) {
++                                    end()
++                                    openChat(userId)
++                                }
++                            },
++                        )
+                     }
+-                },
+-            )
++                }
++            }
+         }
+     }
+     error?.let { detail ->
+@@ -254,6 +381,7 @@ private fun YeChatRelayAudio(
+     relay: MainRelayClient,
+     call: YeChatVoiceCall,
+     muted: Boolean,
++    onAudioEngine: (YeChatNativeAudio?) -> Unit,
+     onConnected: () -> Unit,
+     onReceipt: (Long) -> Unit,
+     onFailure: (String) -> Unit,
+@@ -303,13 +431,24 @@ private fun YeChatRelayAudio(
+     DisposableEffect(stream) {
+         val current = stream
+         current?.muted = muted
+-        current?.start(
+-            ready = onConnected,
+-            failed = { onFailure("Сервер не передал защищённый звук. Проверь соединение и микрофон на обоих телефонах.") },
+-        )
+-        onDispose { current?.close() }
++        onAudioEngine(current)
++        if (current != null) {
++            current.start(
++                ready = onConnected,
++                failed = { onFailure(current.failureReason ?: "Не удалось подключить звук звонка.") },
++            )
++        }
++        onDispose {
++            onAudioEngine(null)
++            current?.close()
++        }
+     }
+     LaunchedEffect(stream, muted) {
+         stream?.muted = muted
+     }
+ }
++
++private val yeChatAudioRoutes = persistentListOf(
++    AudioRoute("yechat-earpiece", AudioRouteType.Earpiece),
++    AudioRoute("yechat-speaker", AudioRouteType.Speaker),
++)
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
+index b37b846ef3273c910a7732b0c93054be897d6a01..fc9c0f0a0a52b79131882b9b69a7046c78087309 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
+@@ -85,6 +85,7 @@ import dev.kyralabs.pingogram.feature.profile.navigation.navigateToPollStatistic
+ import dev.kyralabs.pingogram.link.LinkDispatcher
+ import dev.kyralabs.pingogram.navigation.activeMainRelay
+ import dev.kyralabs.pingogram.navigation.YeChatCallHost
++import dev.kyralabs.pingogram.feature.calls.navigation.navigateToRecentCalls
+ import dev.kyralabs.pingogram.navigation.ChatToOpen
+ import dev.kyralabs.pingogram.navigation.PingogramNavHost
+ import dev.kyralabs.pingogram.navigation.TopLevelDestination
+@@ -242,7 +243,7 @@ fun PingogramApp(
+                             LocalTabReselection provides tabReselection,
+                             LocalFeedbackLauncher provides openFeedback,
+                             LocalPrivateChatBackend provides true,
+-                            LocalRecentCallsLauncher provides null,
++                            LocalRecentCallsLauncher provides { navController.navigateToRecentCalls() },
+                             LocalBookmarksLauncher provides openBookmarks,
+                             LocalDownloadsLauncher provides openDownloads,
+                             LocalPollStatisticsLauncher provides openPollStatistics,
+diff --git a/app/src/main/res/values-ru/yechat_call_ui.xml b/app/src/main/res/values-ru/yechat_call_ui.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..9b4f26abad1983c0c50aacb87d1d18aa90ec0c8f
+--- /dev/null
++++ b/app/src/main/res/values-ru/yechat_call_ui.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="yechat_return_to_call">Вернуться к звонку</string>
++    <string name="yechat_call_queue_position">Место в очереди: %1$d</string>
++</resources>
+diff --git a/app/src/main/res/values/yechat_call_ui.xml b/app/src/main/res/values/yechat_call_ui.xml
+new file mode 100644
+index 0000000000000000000000000000000000000000..73bc7de5f457e7b5e09cd263e9aa40b7e19c03f4
+--- /dev/null
++++ b/app/src/main/res/values/yechat_call_ui.xml
+@@ -0,0 +1,5 @@
++<?xml version="1.0" encoding="utf-8"?>
++<resources>
++    <string name="yechat_return_to_call">Return to call</string>
++    <string name="yechat_call_queue_position">Queue position: %1$d</string>
++</resources>
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatAudioHardwareState.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatAudioHardwareState.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..7b47b08d198dbe756ad0644c93e35e9f8bf1d24c
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatAudioHardwareState.kt
+@@ -0,0 +1,35 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++/** User mute, Android privacy mute and pauses cannot trigger a recording source change. */
++internal class YeChatSilentCapture(private val exactZeroFrameLimit: Int = 100) {
++    private var exactZeroFrames = 0
++    private var switched = false
++
++    fun shouldSwitch(samples: ShortArray, maySwitch: Boolean): Boolean {
++        if (!maySwitch || samples.any { it.toInt() != 0 }) {
++            exactZeroFrames = 0
++            return false
++        }
++        if (switched) return false
++        exactZeroFrames++
++        if (exactZeroFrames < exactZeroFrameLimit) return false
++        switched = true
++        return true
++    }
++}
++
++/** The codec arriving over the network is not proof of Android rendering. */
++internal class YeChatPlaybackProgress {
++    private var baseline: Int? = null
++    private var wroteFrames = false
++
++    fun observeHead(position: Int): Boolean {
++        val before = baseline
++        if (before == null) baseline = position
++        return before != null && wroteFrames && before != position
++    }
++
++    fun submittedAFrame() {
++        wroteFrames = true
++    }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatCallAudioRoute.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatCallAudioRoute.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..9ed632f542a3e651e7fb72c52d6fa4148f8e997c
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatCallAudioRoute.kt
+@@ -0,0 +1,134 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import android.media.AudioAttributes
++import android.media.AudioDeviceInfo
++import android.media.AudioFocusRequest
++import android.media.AudioManager
++import android.os.Build
++
++internal fun yeChatCallAttributes(): AudioAttributes =
++    AudioAttributes.Builder()
++        .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
++        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
++        .build()
++
++internal data class YeChatAudioRouteOption(val id: Int, val type: Int)
++
++private fun YeChatAudioRouteOption.external(): Boolean = type in setOf(
++    AudioDeviceInfo.TYPE_WIRED_HEADSET,
++    AudioDeviceInfo.TYPE_WIRED_HEADPHONES,
++    AudioDeviceInfo.TYPE_USB_HEADSET,
++    AudioDeviceInfo.TYPE_USB_DEVICE,
++    AudioDeviceInfo.TYPE_BLUETOOTH_SCO,
++    AudioDeviceInfo.TYPE_BLE_HEADSET,
++    AudioDeviceInfo.TYPE_HEARING_AID,
++)
++
++internal fun selectYeChatAudioRoute(
++    available: List<YeChatAudioRouteOption>,
++    systemCurrentId: Int?,
++    loudspeaker: Boolean,
++): YeChatAudioRouteOption? {
++    if (loudspeaker) return available.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
++    val current = available.firstOrNull { it.id == systemCurrentId && it.external() }
++    return current
++        ?: available.firstOrNull { it.external() }
++        ?: available.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_EARPIECE }
++        ?: available.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
++}
++
++/** A process-wide audio-mode lease. Ending an old call cannot undo a newer call's route. */
++internal class YeChatCallAudioRoute(private val manager: AudioManager) {
++    private var priorMode: Int? = null
++    private var priorSpeaker: Boolean? = null
++    private var focus: AudioFocusRequest? = null
++    private var explicitlyLoud = false
++    private var selectedByUs = false
++
++    val speakerEnabled: Boolean
++        get() = synchronized(monitor) {
++            if (owner !== this) return@synchronized false
++            runCatching {
++                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++                    manager.communicationDevice?.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
++                } else {
++                    @Suppress("DEPRECATION")
++                    manager.isSpeakerphoneOn
++                }
++            }.getOrDefault(explicitlyLoud)
++        }
++
++    fun start() = synchronized(monitor) {
++        if (owner === this) return@synchronized
++        owner?.release()
++        owner = this
++        priorMode = runCatching { manager.mode }.getOrNull()
++        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
++            @Suppress("DEPRECATION")
++            priorSpeaker = runCatching { manager.isSpeakerphoneOn }.getOrNull()
++        }
++        focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT)
++            .setAudioAttributes(yeChatCallAttributes())
++            .build()
++            .also { request -> runCatching { manager.requestAudioFocus(request) } }
++        runCatching { manager.mode = AudioManager.MODE_IN_COMMUNICATION }
++        applySpeakerPreference()
++    }
++
++    fun setSpeakerEnabled(enabled: Boolean): Boolean = synchronized(monitor) {
++        if (owner !== this) return@synchronized false
++        val prior = explicitlyLoud
++        explicitlyLoud = enabled
++        if (applySpeakerPreference()) true
++        else {
++            explicitlyLoud = prior
++            false
++        }
++    }
++
++    private fun applySpeakerPreference(): Boolean = runCatching {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++            val available = manager.availableCommunicationDevices
++            val current = manager.communicationDevice
++            val selected = selectYeChatAudioRoute(
++                available.map { YeChatAudioRouteOption(it.id, it.type) },
++                current?.id,
++                explicitlyLoud,
++            ) ?: return@runCatching false
++            val device = available.first { it.id == selected.id }
++            // Selecting an already active device pins it as a communication route, too.
++            manager.setCommunicationDevice(device).also { accepted -> if (accepted) selectedByUs = true }
++        } else {
++            @Suppress("DEPRECATION")
++            manager.isSpeakerphoneOn = explicitlyLoud
++            true
++        }
++    }.getOrDefault(false)
++
++    fun close() = synchronized(monitor) {
++        if (owner === this) release()
++    }
++
++    private fun release() {
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++            if (selectedByUs) runCatching { manager.clearCommunicationDevice() }
++        } else {
++            priorSpeaker?.let { previous ->
++                @Suppress("DEPRECATION")
++                runCatching { manager.isSpeakerphoneOn = previous }
++            }
++        }
++        priorMode?.let { mode -> runCatching { manager.mode = mode } }
++        focus?.let { request -> runCatching { manager.abandonAudioFocusRequest(request) } }
++        focus = null
++        priorMode = null
++        priorSpeaker = null
++        selectedByUs = false
++        owner = null
++    }
++
++    private companion object {
++        val monitor = Any()
++        var owner: YeChatCallAudioRoute? = null
++    }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
+index 7e0a9246e80d970e5586a0eaecf601a59652f5b9..a7567b210fe4a78b3d8c0b906b4a8b6031fb4aa5 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
+@@ -4,12 +4,14 @@ import android.Manifest
+ import android.annotation.SuppressLint
+ import android.content.Context
+ import android.content.pm.PackageManager
+-import android.media.AudioAttributes
+ import android.media.AudioFormat
+ import android.media.AudioManager
+ import android.media.AudioRecord
+ import android.media.AudioTrack
+ import android.media.MediaRecorder
++import android.media.audiofx.AcousticEchoCanceler
++import android.media.audiofx.NoiseSuppressor
++import android.os.Build
+ import android.os.Handler
+ import android.os.Looper
+ import android.os.Process
+@@ -42,16 +44,22 @@ class YeChatNativeAudio internal constructor(
+     sendKey: ByteArray,
+     receiveKey: ByteArray,
+ ) {
+-    private val modeLock = Any()
+     private val started = AtomicBoolean()
+     private val stopped = AtomicBoolean()
+     private val firstAudio = AtomicBoolean()
++    private val firstRender = AtomicBoolean()
++    private val failedOnce = AtomicBoolean()
+     private val main = Handler(Looper.getMainLooper())
+     private val outgoing = YeChatAudioFrames(sendKey, callId)
+     private val incoming = YeChatAudioFrames(receiveKey, callId)
+     private val speakerQueue = ArrayBlockingQueue<ByteArray>(5)
+     private val manager = requireNotNull(context.getSystemService(AudioManager::class.java))
+-    private var oldAudioMode: Int? = null
++    private val route = YeChatCallAudioRoute(manager)
++    val speakerEnabled: Boolean get() = route.speakerEnabled
++    @Volatile var failureReason: String? = null
++        private set
++
++    fun setSpeakerEnabled(enabled: Boolean): Boolean = route.setSpeakerEnabled(enabled)
+     @Volatile private var socket: WebSocket? = null
+     @Volatile private var recorder: AudioRecord? = null
+     @Volatile private var speaker: AudioTrack? = null
+@@ -61,21 +69,16 @@ class YeChatNativeAudio internal constructor(
+ 
+     fun start(ready: () -> Unit, failed: () -> Unit) {
+         check(started.compareAndSet(false, true) && !stopped.get())
+-        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
++        fun fail(reason: String) {
++            if (stopped.get() || !failedOnce.compareAndSet(false, true)) return
++            failureReason = reason
+             main.post { if (!stopped.get()) failed() }
+-            return
+         }
+-        synchronized(modeLock) {
+-            try {
+-                oldAudioMode = manager.mode
+-                manager.mode = AudioManager.MODE_IN_COMMUNICATION
+-            } catch (_: SecurityException) {
+-                oldAudioMode = null
+-            }
+-        }
+-        fun fail() {
+-            main.post { if (!stopped.get()) failed() }
++        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
++            fail("Разреши yeчат доступ к микрофону.")
++            return
+         }
++        route.start()
+         val request = Request.Builder().url(endpoint)
+             .header("Authorization", "Bearer $bearer").build()
+         socket = voiceSockets.newWebSocket(request, object : WebSocketListener() {
+@@ -85,10 +88,22 @@ class YeChatNativeAudio internal constructor(
+                     return
+                 }
+                 captureWorker = Thread({
+-                    try { capture(webSocket) } catch (_: Exception) { fail() }
++                    try {
++                        capture(webSocket)
++                    } catch (_: CaptureSilenced) {
++                        fail("Android отключил микрофон для звонка. Проверь доступ к микрофону и другие звонки.")
++                    } catch (_: Exception) {
++                        fail("Не удалось запустить микрофон. Проверь доступ к нему и устройство звука.")
++                    }
+                 }, "yechat-voice-capture").also { it.start() }
+                 playbackWorker = Thread({
+-                    try { playAudio() } catch (_: Exception) { fail() }
++                    try {
++                        playAudio {
++                            if (firstRender.compareAndSet(false, true)) main.post { if (!stopped.get()) ready() }
++                        }
++                    } catch (_: Exception) {
++                        fail("Не удалось воспроизвести звук. Проверь выбранное устройство звука.")
++                    }
+                 }, "yechat-voice-playback").also { it.start() }
+             }
+ 
+@@ -99,74 +114,130 @@ class YeChatNativeAudio internal constructor(
+                     speakerQueue.poll()
+                     speakerQueue.offer(decoded)
+                 }
+-                if (firstAudio.compareAndSet(false, true)) {
+-                    main.post { if (!stopped.get()) ready() }
+-                }
++                firstAudio.set(true)
+             }
+ 
+             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+-                fail()
++                fail("Сервер не передал защищённый звук. Проверь соединение на обоих телефонах.")
+             }
+ 
+             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+-                fail()
++                fail("Сервер не передал защищённый звук. Проверь соединение на обоих телефонах.")
+             }
+         })
+         main.postDelayed({
+-            if (!firstAudio.get() && !stopped.get()) failed()
++            if (!firstRender.get() && !stopped.get()) {
++                if (firstAudio.get()) fail("Звук доходит, но Android не начинает воспроизведение. Проверь устройство и громкость звонка.")
++                else fail("Не получен защищённый звук с другого телефона.")
++            }
+         }, 15_000L)
+     }
+ 
++    private class CaptureSilenced : IllegalStateException()
++
+     @SuppressLint("MissingPermission")
+     private fun capture(webSocket: WebSocket) {
+         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+         val minBytes = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+         check(minBytes > 0)
+-        val input = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, sampleRate,
+-            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBytes, pcmFrameBytes * 4))
+-        recorder = input
+-        try {
+-            if (stopped.get()) return
+-            check(input.state == AudioRecord.STATE_INITIALIZED)
+-            input.startRecording()
+-            val samples = ShortArray(samplesPerFrame)
+-            val frame = ByteBuffer.allocate(pcmFrameBytes).order(ByteOrder.LITTLE_ENDIAN)
+-            var size = 0
+-            while (!stopped.get()) {
+-                val count = input.read(samples, size, samples.size - size, AudioRecord.READ_BLOCKING)
+-                if (count < 0) {
+-                    if (stopped.get()) return
+-                    error("Audio recording unavailable")
+-                }
+-                size += count
+-                if (size < samples.size) continue
+-                size = 0
+-                if (webSocket.queueSize() >= encryptedFrameBytes * 8L) continue
+-                frame.clear()
+-                if (muted) {
+-                    repeat(samples.size) { frame.putShort(0) }
++        val silence = YeChatSilentCapture()
++        var source = MediaRecorder.AudioSource.VOICE_COMMUNICATION
++        while (!stopped.get()) {
++            val input = AudioRecord(source, sampleRate, AudioFormat.CHANNEL_IN_MONO,
++                AudioFormat.ENCODING_PCM_16BIT, maxOf(minBytes, pcmFrameBytes * 4))
++            recorder = input
++            var echo: AcousticEchoCanceler? = null
++            var noise: NoiseSuppressor? = null
++            var fallback = false
++            try {
++                if (stopped.get()) return
++                if (input.state != AudioRecord.STATE_INITIALIZED) {
++                    if (manager.isMicrophoneMute) throw CaptureSilenced()
++                    check(source == MediaRecorder.AudioSource.VOICE_COMMUNICATION)
++                    fallback = true
+                 } else {
+-                    frame.asShortBuffer().put(samples)
+-                }
+-                if (!webSocket.send(outgoing.seal(frame.array()).toByteString())) {
+-                    if (stopped.get()) return
+-                    error("Audio socket closed")
++                    if (source == MediaRecorder.AudioSource.MIC) {
++                        if (AcousticEchoCanceler.isAvailable()) {
++                            echo = runCatching { AcousticEchoCanceler.create(input.audioSessionId) }.getOrNull()
++                            runCatching { echo?.setEnabled(true) }
++                        }
++                        if (NoiseSuppressor.isAvailable()) {
++                            noise = runCatching { NoiseSuppressor.create(input.audioSessionId) }.getOrNull()
++                            runCatching { noise?.setEnabled(true) }
++                        }
++                    }
++                    input.startRecording()
++                    check(input.recordingState == AudioRecord.RECORDSTATE_RECORDING)
++                    val samples = ShortArray(samplesPerFrame)
++                    val frame = ByteBuffer.allocate(pcmFrameBytes).order(ByteOrder.LITTLE_ENDIAN)
++                    var size = 0
++                    var privacyFrames = 0
++                    var framesUntilPrivacyCheck = 0
++                    var systemBlocked = false
++                    while (!stopped.get()) {
++                        val count = input.read(samples, size, samples.size - size, AudioRecord.READ_BLOCKING)
++                        if (count < 0) {
++                            if (stopped.get()) return
++                            if (source == MediaRecorder.AudioSource.VOICE_COMMUNICATION &&
++                                count == AudioRecord.ERROR_DEAD_OBJECT && !manager.isMicrophoneMute && !systemBlocked
++                            ) {
++                                fallback = true
++                                break
++                            }
++                            error("Audio recording unavailable")
++                        }
++                        size += count
++                        if (size < samples.size) continue
++                        size = 0
++                        // Respect Android privacy/OS mute: do not switch sources to try to evade it.
++                        val wasMuted = muted
++                        if (framesUntilPrivacyCheck == 0) {
++                            val clientSilenced = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q &&
++                                input.activeRecordingConfiguration?.isClientSilenced == true
++                            // Android delivers muted input itself. Avoid a binder call per PCM frame.
++                            systemBlocked = manager.isMicrophoneMute || clientSilenced
++                            framesUntilPrivacyCheck = 10
++                        }
++                        framesUntilPrivacyCheck--
++                        privacyFrames = if (systemBlocked && !wasMuted) privacyFrames + 1 else 0
++                        if (privacyFrames >= 75) throw CaptureSilenced()
++                        if (silence.shouldSwitch(samples, source == MediaRecorder.AudioSource.VOICE_COMMUNICATION &&
++                                !wasMuted && !systemBlocked)
++                        ) {
++                            fallback = true
++                            break
++                        }
++                        if (webSocket.queueSize() >= encryptedFrameBytes * 8L) continue
++                        frame.clear()
++                        if (wasMuted || systemBlocked) {
++                            repeat(samples.size) { frame.putShort(0) }
++                        } else {
++                            frame.asShortBuffer().put(samples)
++                        }
++                        if (!webSocket.send(outgoing.seal(frame.array()).toByteString())) {
++                            if (stopped.get()) return
++                            error("Audio socket closed")
++                        }
++                    }
+                 }
++            } finally {
++                recorder = null
++                runCatching { input.stop() }
++                runCatching { echo?.release() }
++                runCatching { noise?.release() }
++                input.release()
+             }
+-        } finally {
+-            recorder = null
+-            runCatching { input.stop() }
+-            input.release()
++            if (!fallback) return
++            source = MediaRecorder.AudioSource.MIC
+         }
+     }
+ 
+-    private fun playAudio() {
++    private fun playAudio(rendered: () -> Unit) {
+         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+         val minBytes = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+         check(minBytes > 0)
+         val player = AudioTrack.Builder()
+-            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+-                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
++            .setAudioAttributes(yeChatCallAttributes())
+             .setAudioFormat(AudioFormat.Builder().setSampleRate(sampleRate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+             .setBufferSizeInBytes(maxOf(minBytes, pcmFrameBytes * 3))
+@@ -176,6 +247,9 @@ class YeChatNativeAudio internal constructor(
+         try {
+             if (stopped.get()) return
+             check(player.state == AudioTrack.STATE_INITIALIZED)
++            check(player.setVolume(1f) == AudioTrack.SUCCESS)
++            val progress = YeChatPlaybackProgress()
++            progress.observeHead(player.playbackHeadPosition)
+             player.play()
+             val samples = ShortArray(samplesPerFrame)
+             while (!stopped.get()) {
+@@ -190,6 +264,10 @@ class YeChatNativeAudio internal constructor(
+                     }
+                     offset += count
+                 }
++                if (offset == samples.size) {
++                    progress.submittedAFrame()
++                    if (progress.observeHead(player.playbackHeadPosition)) rendered()
++                }
+             }
+         } finally {
+             speaker = null
+@@ -206,9 +284,6 @@ class YeChatNativeAudio internal constructor(
+         captureWorker?.interrupt()
+         playbackWorker?.interrupt()
+         speakerQueue.clear()
+-        synchronized(modeLock) {
+-            oldAudioMode?.let { mode -> runCatching { manager.mode = mode } }
+-            oldAudioMode = null
+-        }
++        route.close()
+     }
+ }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatVoiceCall.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatVoiceCall.kt
+index 2708495df33b61d6bdb556b38fe6b4a94e978b45..98d28c1b54b42c1b71604c6e71b7c5a309468a4e 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatVoiceCall.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatVoiceCall.kt
+@@ -14,6 +14,7 @@ data class YeChatVoiceCall(
+     val position: Int,
+     val iceServers: String,
+     val signals: List<YeChatVoiceSignal>,
++    val peerId: Long = 0L,
+ ) {
+     companion object {
+         internal fun read(json: JSONObject): YeChatVoiceCall {
+@@ -32,6 +33,7 @@ data class YeChatVoiceCall(
+                 json.optInt("position"),
+                 json.optJSONArray("ice_servers")?.toString() ?: "[]",
+                 signals,
++                json.optLong("peer_id"),
+             )
+         }
+     }
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAudioHardwareTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAudioHardwareTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..781305dcaa3017707918465edbc7e8b73c03ab34
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAudioHardwareTest.kt
+@@ -0,0 +1,56 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import android.media.AudioDeviceInfo
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class YeChatAudioHardwareTest {
++    @Test
++    fun speakerIsExplicitAndPrivateRoutingPrefersHeadphones() {
++        val earpiece = YeChatAudioRouteOption(1, AudioDeviceInfo.TYPE_BUILTIN_EARPIECE)
++        val speaker = YeChatAudioRouteOption(2, AudioDeviceInfo.TYPE_BUILTIN_SPEAKER)
++        val wired = YeChatAudioRouteOption(3, AudioDeviceInfo.TYPE_WIRED_HEADSET)
++        val bluetooth = YeChatAudioRouteOption(4, AudioDeviceInfo.TYPE_BLE_HEADSET)
++        assertEquals(earpiece, selectYeChatAudioRoute(listOf(speaker, earpiece), 2, false))
++        assertEquals(wired, selectYeChatAudioRoute(listOf(speaker, earpiece, wired), 1, false))
++        assertEquals(bluetooth, selectYeChatAudioRoute(listOf(wired, bluetooth, earpiece, speaker), 4, false))
++        assertEquals(speaker, selectYeChatAudioRoute(listOf(earpiece, wired, speaker), 3, true))
++        assertEquals(wired, selectYeChatAudioRoute(listOf(earpiece, wired, speaker), 2, false))
++        assertNull(selectYeChatAudioRoute(listOf(earpiece), 1, true))
++    }
++
++    @Test
++    fun onlyUnmutedExactZerosTriggerOneRecordingFallback() {
++        val capture = YeChatSilentCapture(3)
++        val zero = ShortArray(320)
++        val quietSpeech = ShortArray(320).also { it[302] = 1 }
++        repeat(20) { assertFalse(capture.shouldSwitch(zero, maySwitch = false)) }
++        assertFalse(capture.shouldSwitch(zero, maySwitch = true))
++        assertFalse(capture.shouldSwitch(quietSpeech, maySwitch = true))
++        repeat(2) { assertFalse(capture.shouldSwitch(zero, maySwitch = true)) }
++        assertTrue(capture.shouldSwitch(zero, maySwitch = true))
++        repeat(20) { assertFalse(capture.shouldSwitch(zero, maySwitch = true)) }
++    }
++
++    @Test
++    fun requiresACompleteSubmittedFrameAndPlaybackHeadProgress() {
++        val progress = YeChatPlaybackProgress()
++        assertFalse(progress.observeHead(0))
++        assertFalse(progress.observeHead(20))
++        progress.submittedAFrame()
++        // Production records the baseline before its initial write.
++        assertFalse(YeChatPlaybackProgress().let { state ->
++            state.observeHead(8)
++            state.submittedAFrame()
++            state.observeHead(8)
++        })
++        assertTrue(progress.observeHead(320))
++        val wrapping = YeChatPlaybackProgress()
++        wrapping.observeHead(Int.MAX_VALUE)
++        wrapping.submittedAFrame()
++        assertTrue(wrapping.observeHead(Int.MIN_VALUE))
++    }
++}
+diff --git a/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/history/RecentCallsScreen.kt b/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/history/RecentCallsScreen.kt
+index d63490157e97bc182cc1164dc2ce71432c6449d9..f37e4479e68c5e9b6aefdaf329b91ff7482a6644 100644
+--- a/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/history/RecentCallsScreen.kt
++++ b/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/history/RecentCallsScreen.kt
+@@ -82,7 +82,7 @@ import dev.kyralabs.pingogram.core.ui.R as UiR
+  * ([onStartCall]) floats at the bottom end.
+  */
+ @Composable
+-internal fun RecentCallsScreen(
++fun RecentCallsScreen(
+     state: RecentCallsUiState,
+     onEvent: (RecentCallsEvent) -> Unit,
+     onBack: () -> Unit,
+diff --git a/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/history/StartCallSheet.kt b/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/history/StartCallSheet.kt
+index 2135a000bae6a928530939f628412b673920d73d..34a89f5333e9bf232baba67d5d1adbd1da7d6696 100644
+--- a/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/history/StartCallSheet.kt
++++ b/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/history/StartCallSheet.kt
+@@ -62,6 +62,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import dev.kyralabs.pingogram.core.ui.component.Avatar
+ import dev.kyralabs.pingogram.core.ui.component.DelayedLoadingIndicator
+ import dev.kyralabs.pingogram.core.ui.component.PingogramBottomSheet
++import dev.kyralabs.pingogram.core.ui.component.LocalPrivateChatBackend
+ import dev.kyralabs.pingogram.core.ui.component.animateItem
+ import dev.kyralabs.pingogram.core.ui.component.rememberItemMotion
+ import dev.kyralabs.pingogram.core.ui.text.bidiIsolated
+@@ -82,7 +83,7 @@ import dev.kyralabs.pingogram.core.ui.R as UiR
+  */
+ @OptIn(ExperimentalMaterial3Api::class)
+ @Composable
+-internal fun StartCallSheet(
++fun StartCallSheet(
+     onChoose: (StartCallChoice) -> Unit,
+     onDismiss: () -> Unit,
+     viewModel: StartCallViewModel = hiltViewModel(),
+@@ -136,7 +137,7 @@ internal fun StartCallContent(
+                     .padding(bottom = spacing.small)
+                     .semantics { heading() },
+         )
+-        GroupCallRow(onClick = { onChoose(StartCallChoice.GroupCall) })
++        if (!LocalPrivateChatBackend.current) GroupCallRow(onClick = { onChoose(StartCallChoice.GroupCall) })
+         SearchField(query, onQuery)
+         Body(state, onChoose, Modifier.weight(1f, fill = false))
+     }
+@@ -250,7 +251,7 @@ private fun PersonRow(
+                     description = stringResource(R.string.start_call_voice_person, name.bidiIsolated()),
+                     onClick = { onChoose(StartCallChoice.Person(person.userId, isVideo = false)) },
+                 )
+-                if (canVideoCall) {
++                if (canVideoCall && !LocalPrivateChatBackend.current) {
+                     CallButton(
+                         icon = UiR.drawable.ic_videocam,
+                         label = stringResource(R.string.start_call_video),
+diff --git a/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/history/StartCallViewModel.kt b/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/history/StartCallViewModel.kt
+index c9fabbfc85db635f8cd65dc1a5effba28f6a9930..6d71f4670b06c64ebd8060c934cdceeb5c794c10 100644
+--- a/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/history/StartCallViewModel.kt
++++ b/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/history/StartCallViewModel.kt
+@@ -45,7 +45,7 @@ sealed interface StartCallUiState {
+ }
+ 
+ /** What "Start a call" leads to. */
+-internal sealed interface StartCallChoice {
++sealed interface StartCallChoice {
+     /** Calls [userId], with the camera on where [isVideo]. */
+     data class Person(
+         val userId: Long,
+diff --git a/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/ui/CallScreen.kt b/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/ui/CallScreen.kt
+index 96785d7d9bf03c2fb054f3f674c35e23b967e65b..c8711d31ad0d940cb6b6efc8d2349dfc3ad84dbb 100644
+--- a/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/ui/CallScreen.kt
++++ b/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/ui/CallScreen.kt
+@@ -244,7 +244,10 @@ private fun InCall(
+                 label = "callControls",
+             ) { controls ->
+                 when (controls) {
+-                    Controls.Incoming -> IncomingControls(docked, onEvent) { onMessage(state.person.userId) }
++                    Controls.Incoming -> IncomingControls(
++                        docked, onEvent,
++                        canMessage = state.person.userId > 0,
++                    ) { onMessage(state.person.userId) }
+                     Controls.InCall -> CallControlsPanel(state, docked, onEvent)
+                     Controls.None -> Spacer(Modifier.fillMaxWidth())
+                 }
+@@ -789,7 +792,7 @@ private fun CallStatus(
+             when {
+                 stage == CallStage.Connected && state.isOnHold -> stringResource(R.string.call_status_on_hold)
+                 stage == CallStage.Connected -> state.duration.orEmpty()
+-                else -> stageText(stage, state.isOutgoing, state.isVideoCall)
++                else -> state.statusOverride ?: stageText(stage, state.isOutgoing, state.isVideoCall)
+             }
+         Text(
+             text,
+@@ -808,7 +811,7 @@ private fun spokenStatus(state: CallUiState.InCall): String {
+         when {
+             stage == CallStage.Connected && state.isOnHold -> stringResource(R.string.call_status_on_hold)
+             stage == CallStage.Connected -> stringResource(R.string.call_status_connected_spoken)
+-            else -> stageText(stage, state.isOutgoing, state.isVideoCall)
++            else -> state.statusOverride ?: stageText(stage, state.isOutgoing, state.isVideoCall)
+         }
+     val signal =
+         when (stage) {
+@@ -902,6 +905,7 @@ private fun endText(
+ private fun IncomingControls(
+     docked: Boolean,
+     onEvent: (CallEvent) -> Unit,
++    canMessage: Boolean,
+     onMessage: () -> Unit,
+ ) {
+     val haptics = LocalHapticFeedback.current
+@@ -921,6 +925,7 @@ private fun IncomingControls(
+     ) {
+         AssistChip(
+             onClick = onMessage,
++            enabled = canMessage,
+             label = { Text(stringResource(R.string.call_message)) },
+             leadingIcon = {
+                 Icon(
+@@ -1265,7 +1270,9 @@ private fun CallControlsPanel(
+                         ) { onEvent(CallEvent.ToggleCamera) }
+                     }
+                 }
+-                CallMoreButton(state.isOnHold, canHold, state.canAddPeople, onEvent)
++                if (state.supportsHold || state.canAddPeople) {
++                    CallMoreButton(state.isOnHold, canHold && state.supportsHold, state.canAddPeople, onEvent)
++                }
+             }
+             Spacer(Modifier.height(MaterialTheme.spacing.extraLarge))
+             HangUpButton { onEvent(CallEvent.HangUp) }
+diff --git a/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/ui/CallUiState.kt b/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/ui/CallUiState.kt
+index a0c179b93f1a6ab66e09f4fe364b34a69adef1e8..41f700e232ea068c3789682a1edb2e7a154e6be4 100644
+--- a/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/ui/CallUiState.kt
++++ b/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/ui/CallUiState.kt
+@@ -50,6 +50,8 @@ sealed interface CallUiState {
+         val canAddPeople: Boolean = false,
+         /** "Add people" is open: its contact picker shows over the call. */
+         val isAddingPeople: Boolean = false,
++        val supportsHold: Boolean = true,
++        val statusOverride: String? = null,
+     ) : CallUiState {
+         /** The incoming call rings: answer or decline. */
+         val isIncomingRinging: Boolean get() = !isOutgoing && stage == CallStage.Ringing

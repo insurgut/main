@@ -1,8 +1,9 @@
-name: yeчат 0.4.3 APK
+name: yeчат 0.4.4 APK
 
 on:
   push:
     branches: [main-fork-build]
+    paths: ['fork/ru-zzz-yechat-044.patch', '.github/workflows/main-fork.yml']
 
 permissions:
   contents: read
@@ -40,53 +41,13 @@ jobs:
             git apply "$patch"
           done
           printf 'TELEGRAM_API_ID=0\nTELEGRAM_API_HASH=00000000000000000000000000000000\n' > secrets.properties
+      - name: Confirm the 0.4.4 patch was applied
+        run: test -f overlay/*/fork/ru-zzz-yechat-044.patch
       - name: Assemble APK
         working-directory: upstream
-        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug -Pversion=0.4.3 --stacktrace --no-daemon
+        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug -Pversion=0.4.4 --stacktrace --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-0.4.3-arm64
+          name: yechat-0.4.4-arm64
           path: upstream/app/build/outputs/apk/foss/debug/*arm64-v8a*.apk
-          if-no-files-found: error
-
-  server:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - name: Apply server changes
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          endpoint="https://api.github.com/repos/${{ github.repository }}/zipball"
-          curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-            "$endpoint/${{ github.sha }}" -o overlay.zip
-          curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-            "$endpoint/e25ec685692b3599d0829c1e9fde4ef99585f8def9fd6d8e4fc5d2b463a4778d" -o main.zip
-          unzip -q overlay.zip -d overlay
-          unzip -q main.zip -d main-source
-          mv main-source/* server
-          git -C server apply "$PWD"/overlay/*/server/release-0.4.3.patch
-      - uses: actions/setup-go@v5
-        with:
-          go-version: '1.25.x'
-          cache-dependency-path: server/go.sum
-      - name: Test and package server
-        working-directory: server
-        env:
-          CGO_ENABLED: '0'
-        run: |
-          go test ./...
-          go vet ./...
-          mkdir -p dist
-          go build -buildvcs=false -trimpath -o dist/yechat-server .
-          xz -T2 -6 -kc dist/yechat-server > dist/x.xz
-          digest=$(sha256sum dist/yechat-server | cut -d ' ' -f1)
-          sed -E "s/(digest = \x22)[0-9a-f]{64}(\x22)/\1${digest}\2/" run.py > dist/run.py
-          cp requirements.txt README.md dist/
-          cp routes.json dist/
-          (cd dist && zip -q yechat-server-0.4.3-linux-amd64.zip run.py x.xz requirements.txt routes.json README.md)
-      - uses: actions/upload-artifact@v4
-        with:
-          name: yechat-0.4.3-server-linux-amd64
-          path: server/dist/yechat-server-0.4.3-linux-amd64.zip
           if-no-files-found: error
