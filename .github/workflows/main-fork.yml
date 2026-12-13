@@ -1,4 +1,4 @@
-name: MAIN fork APK
+name: yeчат APK
 
 on:
   push:
@@ -41,38 +41,6 @@ jobs:
         run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug --stacktrace --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: MAIN-Messenger-debug
-          path: upstream/app/build/outputs/apk/foss/debug/*.apk
-          if-no-files-found: error
-
-  exporter:
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
-    steps:
-      - name: Download MAIN and exporter changes
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          endpoint="https://api.github.com/repos/${{ github.repository }}/zipball"
-          curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-            "$endpoint/${{ github.sha }}" -o overlay.zip
-          curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
-            "$endpoint/3e8ce69d6f222a003945b660149907788f54d8e27ff80a988203b8d302cda72f" -o main.zip
-          unzip -q overlay.zip -d overlay
-          unzip -q main.zip -d main-source
-          mv main-source/* main
-          git -C main apply "$PWD"/overlay/*/fork/main-exporter.patch
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '9.8.1'
-      - run: gradle :app:assembleDebug --stacktrace
-        working-directory: main/android
-      - uses: actions/upload-artifact@v4
-        with:
-          name: MAIN-exporter-debug
-          path: main/android/app/build/outputs/apk/debug/*.apk
+          name: yechat-arm64
+          path: upstream/app/build/outputs/apk/foss/debug/*arm64-v8a*.apk
           if-no-files-found: error

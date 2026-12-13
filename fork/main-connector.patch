@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index bdfec84..95ade73 100644
+index bdfec84..a8a9f15 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -19,7 +19,7 @@ android {
@@ -7,12 +7,64 @@ index bdfec84..95ade73 100644
  
      defaultConfig {
 -        applicationId = "dev.kyralabs.pingogram"
-+        applicationId = "dev.lisurgut.mainfork"
++        applicationId = "dev.lisurgut.yechat"
          // Whether the launch extras of BenchmarkOverrides are read: only in the builds :benchmark runs, below.
          buildConfigField("boolean", "BENCHMARK_OVERRIDES", "false")
      }
+diff --git a/app/src/debug/res/drawable/ic_launcher_foreground.xml b/app/src/debug/res/drawable/ic_launcher_foreground.xml
+deleted file mode 100644
+index 0269aee..0000000
+--- a/app/src/debug/res/drawable/ic_launcher_foreground.xml
++++ /dev/null
+@@ -1,46 +0,0 @@
+-<?xml version="1.0" encoding="utf-8"?>
+-<!-- Debug builds' adaptive icon foreground, from art/ic_launcher_foreground_debug.svg: the mark in orange, so a debug
+-     build is told apart from the release on the launcher and the splash screen. -->
+-<vector xmlns:android="http://schemas.android.com/apk/res/android"
+-    xmlns:aapt="http://schemas.android.com/aapt"
+-    android:width="108dp"
+-    android:height="108dp"
+-    android:viewportWidth="108"
+-    android:viewportHeight="108">
+-    <path android:pathData="M69.9174 32.3322L29.8709 48.441C27.2147 49.51 27.4379 53.3565 30.2158 54.0992L43.8847 57.7626C46.9889 58.6069 49.4004 61.0195 50.2347 64.1119L53.8985 77.7894C54.6413 80.557 58.4882 80.7903 59.5673 78.1243L75.6677 38.082C77.1232 34.4601 73.5396 30.8769 69.9174 32.3322Z">
+-        <aapt:attr name="android:fillColor">
+-            <gradient
+-                android:endX="35.0177"
+-                android:endY="72.9902"
+-                android:startX="79.6077"
+-                android:startY="28.3955"
+-                android:type="linear">
+-                <item
+-                    android:color="#FFC2410C"
+-                    android:offset="0" />
+-                <item
+-                    android:color="#FFEA580C"
+-                    android:offset="0.45" />
+-                <item
+-                    android:color="#FFFB8A3C"
+-                    android:offset="0.85" />
+-            </gradient>
+-        </aapt:attr>
+-    </path>
+-    <path android:pathData="M69.9174 32.3322L29.8709 48.441C27.2147 49.51 27.4379 53.3565 30.2158 54.0992L43.8847 57.7626C46.9889 58.6069 49.4004 61.0195 50.2347 64.1119L53.8985 77.7894C54.6413 80.557 58.4882 80.7903 59.5673 78.1243L75.6677 38.082C77.1232 34.4601 73.5396 30.8769 69.9174 32.3322Z">
+-        <aapt:attr name="android:fillColor">
+-            <gradient
+-                android:centerX="46.1617"
+-                android:centerY="61.8381"
+-                android:gradientRadius="20.9048"
+-                android:type="radial">
+-                <item
+-                    android:color="#99FFD2AE"
+-                    android:offset="0" />
+-                <item
+-                    android:color="#00FFD2AE"
+-                    android:offset="1" />
+-            </gradient>
+-        </aapt:attr>
+-    </path>
+-</vector>
 diff --git a/app/src/debug/res/values/strings.xml b/app/src/debug/res/values/strings.xml
-index 4880cb7..42e748f 100644
+index 4880cb7..2fd8c7c 100644
 --- a/app/src/debug/res/values/strings.xml
 +++ b/app/src/debug/res/values/strings.xml
 @@ -1,5 +1,5 @@
@@ -20,18 +72,35 @@ index 4880cb7..42e748f 100644
  <resources>
      <!-- The launcher label of debug builds, so they are told apart from the release installed beside them. -->
 -    <string name="app_name" translatable="false">Pingogram Debug</string>
-+    <string name="app_name" translatable="false">MAIN Messenger (dev)</string>
++    <string name="app_name" translatable="false">yeчат</string>
  </resources>
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 97cc4d3..1baaf40 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -2,6 +2,10 @@
+ <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+     xmlns:tools="http://schemas.android.com/tools">
+ 
++    <queries>
++        <package android:name="com.google.android.apps.authenticator2" />
++    </queries>
++
+     <!-- TDLib's connection to Telegram's data centers. Every permission needs the owner's approval
+          (CLAUDE.md) and is pinned by AppManifestTest. -->
+     <uses-permission android:name="android.permission.INTERNET" />
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt
 new file mode 100644
-index 0000000..11dc92d
+index 0000000..28f7878
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,239 @@
 +package dev.kyralabs.pingogram.navigation
 +
-+import androidx.activity.compose.rememberLauncherForActivityResult
-+import androidx.activity.result.contract.ActivityResultContracts
++import android.content.ActivityNotFoundException
++import android.content.Context
++import android.content.Intent
++import android.net.Uri
 +import androidx.compose.foundation.layout.Arrangement
 +import androidx.compose.foundation.layout.Column
 +import androidx.compose.foundation.layout.fillMaxSize
@@ -42,8 +111,8 @@ index 0000000..11dc92d
 +import androidx.compose.foundation.layout.widthIn
 +import androidx.compose.foundation.rememberScrollState
 +import androidx.compose.foundation.text.KeyboardOptions
++import androidx.compose.foundation.text.selection.SelectionContainer
 +import androidx.compose.foundation.verticalScroll
-+import androidx.compose.material3.AlertDialog
 +import androidx.compose.material3.Button
 +import androidx.compose.material3.MaterialTheme
 +import androidx.compose.material3.OutlinedTextField
@@ -57,6 +126,7 @@ index 0000000..11dc92d
 +import androidx.compose.runtime.setValue
 +import androidx.compose.ui.Alignment
 +import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
 +import androidx.compose.ui.text.input.KeyboardType
 +import androidx.compose.ui.text.input.PasswordVisualTransformation
 +import androidx.compose.ui.text.input.VisualTransformation
@@ -66,6 +136,7 @@ index 0000000..11dc92d
 +import androidx.lifecycle.compose.collectAsStateWithLifecycle
 +import dagger.hilt.android.lifecycle.HiltViewModel
 +import dev.kyralabs.pingogram.core.data.di.Accounts
++import dev.kyralabs.pingogram.core.tdlib.main.Enrollment
 +import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
 +import javax.inject.Inject
 +import kotlinx.coroutines.CancellationException
@@ -86,17 +157,18 @@ index 0000000..11dc92d
 +
 +@Composable
 +private fun MainSignInForm(relay: MainRelayClient) {
++    val context = LocalContext.current
 +    val scope = rememberCoroutineScope()
 +    var username by remember(relay) { mutableStateOf("") }
++    var registering by remember(relay) { mutableStateOf(false) }
 +    var showCode by remember(relay) { mutableStateOf(false) }
++    var enrollment by remember(relay) { mutableStateOf<Enrollment?>(null) }
++    var showSetupKey by remember(relay) { mutableStateOf(false) }
 +    var ticket by remember(relay) { mutableStateOf<String?>(null) }
 +    var code by remember(relay) { mutableStateOf("") }
 +    var password by remember(relay) { mutableStateOf("") }
 +    var error by remember(relay) { mutableStateOf<String?>(null) }
 +    var busy by remember(relay) { mutableStateOf(false) }
-+    var backup by remember(relay) { mutableStateOf<android.net.Uri?>(null) }
-+    var passphrase by remember(relay) { mutableStateOf("") }
-+    val chooseBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { backup = it }
 +
 +    fun submit(work: suspend () -> Unit) {
 +        if (busy) return
@@ -121,8 +193,22 @@ index 0000000..11dc92d
 +        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
 +        horizontalAlignment = Alignment.CenterHorizontally,
 +    ) {
-+        Text("Вход в MAIN", style = MaterialTheme.typography.headlineMedium)
++        Text(if (registering) "Регистрация в yeчат" else "Вход в yeчат", style = MaterialTheme.typography.headlineMedium)
 +        Column(Modifier.widthIn(max = 400.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
++            enrollment?.let { setup ->
++                TextButton(enabled = !busy, onClick = {
++                    if (!openAuthenticator(context, setup)) showSetupKey = true
++                }) { Text("Открыть Google Authenticator") }
++                TextButton(enabled = !busy, onClick = { showSetupKey = !showSetupKey }) {
++                    Text(if (showSetupKey) "Скрыть ключ" else "Ввести ключ вручную")
++                }
++                if (showSetupKey) {
++                    Text("В Google Authenticator выбери «Ввести ключ настройки» и тип «По времени».")
++                    SelectionContainer {
++                        Text(setup.key, style = MaterialTheme.typography.bodyLarge)
++                    }
++                }
++            }
 +            val label = when {
 +                ticket != null -> "Облачный пароль"
 +                showCode -> "Код из Google Authenticator"
@@ -160,13 +246,30 @@ index 0000000..11dc92d
 +            Button(
 +                onClick = {
 +                    val challenge = ticket
-+                    if (challenge != null) {
-+                        submit { relay.finishLogin(challenge, password); password = "" }
-+                    } else if (showCode) {
-+                        submit { ticket = relay.login(username, code); code = "" }
-+                    } else {
-+                        showCode = true
-+                        error = null
++                    val setup = enrollment
++                    when {
++                        challenge != null -> submit {
++                            relay.finishLogin(challenge, password)
++                            password = ""
++                        }
++                        setup != null -> submit {
++                            relay.finishRegistration(setup, code)
++                            code = ""
++                        }
++                        showCode -> submit {
++                            ticket = relay.login(username, code)
++                            code = ""
++                        }
++                        registering -> submit {
++                            val prepared = relay.beginRegistration(username)
++                            enrollment = prepared
++                            showCode = true
++                            showSetupKey = !openAuthenticator(context, prepared)
++                        }
++                        else -> {
++                            showCode = true
++                            error = null
++                        }
 +                    }
 +                },
 +                modifier = Modifier.fillMaxWidth(),
@@ -176,49 +279,60 @@ index 0000000..11dc92d
 +                    else -> username.trim().matches(Regex("@?[A-Za-z0-9_]{3,32}"))
 +                },
 +            ) {
-+                Text(if (busy) "Подожди…" else "Далее")
++                Text(when {
++                    busy -> "Подожди…"
++                    enrollment != null -> "Создать аккаунт"
++                    registering -> "Настроить Google Authenticator"
++                    else -> "Далее"
++                })
 +            }
 +            if (showCode) {
 +                TextButton(enabled = !busy, onClick = {
 +                    ticket = null
 +                    showCode = false
++                    enrollment = null
++                    showSetupKey = false
 +                    code = ""
 +                    password = ""
 +                    error = null
 +                }) { Text("К юзернейму") }
 +            } else {
-+                TextButton(enabled = !busy, onClick = { chooseBackup.launch(arrayOf("*/*")) }) {
-+                    Text("Перенести ключи и переписки из MAIN")
++                TextButton(enabled = !busy, onClick = {
++                    registering = !registering
++                    error = null
++                }) {
++                    Text(if (registering) "Уже есть аккаунт" else "Зарегистрироваться")
 +                }
 +            }
 +        }
 +    }
 +
-+    backup?.let { uri ->
-+        AlertDialog(
-+            onDismissRequest = { backup = null; passphrase = "" },
-+            title = { Text("Перенос переписок") },
-+            text = {
-+                OutlinedTextField(
-+                    value = passphrase,
-+                    onValueChange = { passphrase = it.take(1024) },
-+                    label = { Text("Пароль резервной копии") },
-+                    singleLine = true,
-+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-+                    visualTransformation = PasswordVisualTransformation(),
-+                )
-+            },
-+            confirmButton = {
-+                TextButton(enabled = !busy && passphrase.length >= 12, onClick = {
-+                    val secret = passphrase.toCharArray()
-+                    passphrase = ""
-+                    backup = null
-+                    submit { username = relay.importBackup(uri, secret) }
-+                }) { Text("Импортировать") }
-+            },
-+            dismissButton = { TextButton(onClick = { backup = null; passphrase = "" }) { Text("Отмена") } },
-+        )
++}
++
++private const val authenticatorPackage = "com.google.android.apps.authenticator2"
++
++/** Returns true if the authenticator accepted the account setup URI. */
++private fun openAuthenticator(context: Context, enrollment: Enrollment): Boolean {
++    fun launch(intent: Intent): Boolean = try {
++        context.startActivity(intent)
++        true
++    } catch (_: ActivityNotFoundException) {
++        false
 +    }
++
++    val setup = Uri.parse(enrollment.uri)
++    if (setup.scheme == "otpauth" && setup.host == "totp" &&
++        launch(Intent(Intent.ACTION_VIEW, setup).setPackage(authenticatorPackage))
++    ) return true
++
++    val authenticator = context.packageManager.getLaunchIntentForPackage(authenticatorPackage)
++    if (authenticator != null && launch(authenticator)) return false
++
++    val listing = "details?id=$authenticatorPackage"
++    if (!launch(Intent(Intent.ACTION_VIEW, Uri.parse("market://$listing")).setPackage("com.android.vending"))) {
++        launch(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/$listing")))
++    }
++    return false
 +}
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/PingogramNavHost.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/PingogramNavHost.kt
 index 192d7da..a230f37 100644
@@ -241,18 +355,109 @@ index 192d7da..a230f37 100644
          mainGraph(navController, search, besideList, onOpenLinkTarget, headerActions, shares, chatComing)
      }
      SessionNavigationEffect(navController, uiState)
+diff --git a/app/src/main/res/drawable/ic_launcher_foreground.xml b/app/src/main/res/drawable/ic_launcher_foreground.xml
+index 13fa269..9fda52d 100644
+--- a/app/src/main/res/drawable/ic_launcher_foreground.xml
++++ b/app/src/main/res/drawable/ic_launcher_foreground.xml
+@@ -1,46 +1,14 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<!-- Adaptive icon foreground, from art/ic_launcher_foreground.svg (108 dp, the mark inside the 66 dp safe zone): its
+-     gradient, then the glow on top, at the SVG's coordinates. Also the splash screen's icon, on its white circle. -->
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+-    xmlns:aapt="http://schemas.android.com/aapt"
+     android:width="108dp"
+     android:height="108dp"
+     android:viewportWidth="108"
+     android:viewportHeight="108">
+-    <path android:pathData="M69.9174 32.3322L29.8709 48.441C27.2147 49.51 27.4379 53.3565 30.2158 54.0992L43.8847 57.7626C46.9889 58.6069 49.4004 61.0195 50.2347 64.1119L53.8985 77.7894C54.6413 80.557 58.4882 80.7903 59.5673 78.1243L75.6677 38.082C77.1232 34.4601 73.5396 30.8769 69.9174 32.3322Z">
+-        <aapt:attr name="android:fillColor">
+-            <gradient
+-                android:endX="35.0177"
+-                android:endY="72.9902"
+-                android:startX="79.6077"
+-                android:startY="28.3955"
+-                android:type="linear">
+-                <item
+-                    android:color="#FF1D3FBF"
+-                    android:offset="0" />
+-                <item
+-                    android:color="#FF2563EB"
+-                    android:offset="0.45" />
+-                <item
+-                    android:color="#FF3F8EF2"
+-                    android:offset="0.85" />
+-            </gradient>
+-        </aapt:attr>
+-    </path>
+-    <path android:pathData="M69.9174 32.3322L29.8709 48.441C27.2147 49.51 27.4379 53.3565 30.2158 54.0992L43.8847 57.7626C46.9889 58.6069 49.4004 61.0195 50.2347 64.1119L53.8985 77.7894C54.6413 80.557 58.4882 80.7903 59.5673 78.1243L75.6677 38.082C77.1232 34.4601 73.5396 30.8769 69.9174 32.3322Z">
+-        <aapt:attr name="android:fillColor">
+-            <gradient
+-                android:centerX="46.1617"
+-                android:centerY="61.8381"
+-                android:gradientRadius="20.9048"
+-                android:type="radial">
+-                <item
+-                    android:color="#99A9D2FF"
+-                    android:offset="0" />
+-                <item
+-                    android:color="#00A9D2FF"
+-                    android:offset="1" />
+-            </gradient>
+-        </aapt:attr>
+-    </path>
++    <path
++        android:fillColor="#00000000"
++        android:pathData="M29,41 L41,62 M50,41 L36,69 Q33,75 27,75 M60,54 H80 C80,46 76,41 70,41 C63,41 59,47 59,55 C59,63 63,68 71,68 Q76,68 80,64"
++        android:strokeColor="#FF1D3FBF"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        android:strokeWidth="6.5" />
+ </vector>
+diff --git a/app/src/main/res/drawable/ic_launcher_monochrome.xml b/app/src/main/res/drawable/ic_launcher_monochrome.xml
+index 109f70b..a7f5753 100644
+--- a/app/src/main/res/drawable/ic_launcher_monochrome.xml
++++ b/app/src/main/res/drawable/ic_launcher_monochrome.xml
+@@ -1,11 +1,14 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<!-- Themed icon layer (Android 13+), from art/ic_launcher_monochrome.svg: only its shape counts, the launcher tints it. -->
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
+     android:width="108dp"
+     android:height="108dp"
+     android:viewportWidth="108"
+     android:viewportHeight="108">
+     <path
+-        android:fillColor="#FF000000"
+-        android:pathData="M69.9174 32.3322L29.8709 48.441C27.2147 49.51 27.4379 53.3565 30.2158 54.0992L43.8847 57.7626C46.9889 58.6069 49.4004 61.0195 50.2347 64.1119L53.8985 77.7894C54.6413 80.557 58.4882 80.7903 59.5673 78.1243L75.6677 38.082C77.1232 34.4601 73.5396 30.8769 69.9174 32.3322Z" />
++        android:fillColor="#00000000"
++        android:pathData="M29,41 L41,62 M50,41 L36,69 Q33,75 27,75 M60,54 H80 C80,46 76,41 70,41 C63,41 59,47 59,55 C59,63 63,68 71,68 Q76,68 80,64"
++        android:strokeColor="#FF000000"
++        android:strokeLineCap="round"
++        android:strokeLineJoin="round"
++        android:strokeWidth="6.5" />
+ </vector>
 diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
-index 4a655f8..0adcbae 100644
+index 4a655f8..2df127b 100644
 --- a/app/src/main/res/values/strings.xml
 +++ b/app/src/main/res/values/strings.xml
 @@ -1,6 +1,6 @@
  <?xml version="1.0" encoding="utf-8"?>
  <resources>
 -    <string name="app_name" translatable="false">Pingogram</string>
-+    <string name="app_name" translatable="false">MAIN Messenger</string>
++    <string name="app_name" translatable="false">yeчат</string>
  
      <!-- Navigation bar and rail labels -->
      <string name="nav_chats">Chats</string>
+diff --git a/art/yechat.svg b/art/yechat.svg
+new file mode 100644
+index 0000000..47df033
+--- /dev/null
++++ b/art/yechat.svg
+@@ -0,0 +1,5 @@
++<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" role="img" aria-labelledby="title">
++  <title id="title">уе</title>
++  <path d="M29,41 L41,62 M50,41 L36,69 Q33,75 27,75 M60,54 H80 C80,46 76,41 70,41 C63,41 59,47 59,55 C59,63 63,68 71,68 Q76,68 80,64" fill="none" stroke="currentColor"
++        stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
++</svg>
 diff --git a/core/tdlib/build.gradle.kts b/core/tdlib/build.gradle.kts
 index 048f2f2..a8178a5 100644
 --- a/core/tdlib/build.gradle.kts
@@ -265,84 +470,6 @@ index 048f2f2..a8178a5 100644
  
      testImplementation(projects.core.testing)
      testImplementation(libs.kotlinx.coroutines.test)
-diff --git a/core/tdlib/src/main/java/dev/kyralabs/pingogram/core/tdlib/main/VaultTransfer.java b/core/tdlib/src/main/java/dev/kyralabs/pingogram/core/tdlib/main/VaultTransfer.java
-new file mode 100644
-index 0000000..8bd0ae5
---- /dev/null
-+++ b/core/tdlib/src/main/java/dev/kyralabs/pingogram/core/tdlib/main/VaultTransfer.java
-@@ -0,0 +1,72 @@
-+package dev.kyralabs.pingogram.core.tdlib.main;
-+
-+import java.nio.ByteBuffer;
-+import java.security.GeneralSecurityException;
-+import java.security.SecureRandom;
-+import java.util.Arrays;
-+import javax.crypto.Cipher;
-+import javax.crypto.SecretKeyFactory;
-+import javax.crypto.spec.GCMParameterSpec;
-+import javax.crypto.spec.PBEKeySpec;
-+import javax.crypto.spec.SecretKeySpec;
-+
-+/** Portable MAIN backup envelope. The header authenticates the format, salt and nonce. */
-+final class VaultTransfer {
-+    private static final byte[] MAGIC = {77, 65, 73, 78, 66, 75, 80, 1};
-+    private static final int SALT_SIZE = 16;
-+    private static final int NONCE_SIZE = 12;
-+    private static final int HEADER_SIZE = MAGIC.length + SALT_SIZE + NONCE_SIZE;
-+    private static final int TAG_SIZE = 16;
-+    static final int MAX_BYTES = 64 * 1024 * 1024;
-+    private static final int ITERATIONS = 600_000;
-+
-+    private VaultTransfer() {}
-+
-+    static byte[] encrypt(byte[] payload, char[] passphrase) throws GeneralSecurityException {
-+        requirePassphrase(passphrase);
-+        if (payload.length == 0 || payload.length > MAX_BYTES - HEADER_SIZE - TAG_SIZE) {
-+            throw new GeneralSecurityException("Invalid MAIN backup size");
-+        }
-+        SecureRandom random = new SecureRandom();
-+        byte[] salt = new byte[SALT_SIZE];
-+        byte[] nonce = new byte[NONCE_SIZE];
-+        random.nextBytes(salt);
-+        random.nextBytes(nonce);
-+        byte[] header = ByteBuffer.allocate(HEADER_SIZE).put(MAGIC).put(salt).put(nonce).array();
-+        byte[] ciphertext = cipher(Cipher.ENCRYPT_MODE, passphrase, header).doFinal(payload);
-+        return ByteBuffer.allocate(header.length + ciphertext.length).put(header).put(ciphertext).array();
-+    }
-+
-+    static byte[] decrypt(byte[] backup, char[] passphrase) throws GeneralSecurityException {
-+        requirePassphrase(passphrase);
-+        if (backup.length <= HEADER_SIZE + TAG_SIZE || backup.length > MAX_BYTES ||
-+            !Arrays.equals(MAGIC, Arrays.copyOf(backup, MAGIC.length))) {
-+            throw new GeneralSecurityException("Invalid MAIN backup format");
-+        }
-+        Cipher cipher = cipher(Cipher.DECRYPT_MODE, passphrase, Arrays.copyOf(backup, HEADER_SIZE));
-+        return cipher.doFinal(backup, HEADER_SIZE, backup.length - HEADER_SIZE);
-+    }
-+
-+    private static Cipher cipher(int mode, char[] passphrase, byte[] header) throws GeneralSecurityException {
-+        byte[] salt = Arrays.copyOfRange(header, MAGIC.length, MAGIC.length + SALT_SIZE);
-+        byte[] nonce = Arrays.copyOfRange(header, MAGIC.length + SALT_SIZE, HEADER_SIZE);
-+        PBEKeySpec spec = new PBEKeySpec(passphrase, salt, ITERATIONS, 256);
-+        byte[] key = null;
-+        try {
-+            key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
-+            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
-+            cipher.init(mode, new SecretKeySpec(key, "AES"), new GCMParameterSpec(8 * TAG_SIZE, nonce));
-+            cipher.updateAAD(header);
-+            return cipher;
-+        } finally {
-+            spec.clearPassword();
-+            if (key != null) Arrays.fill(key, (byte) 0);
-+        }
-+    }
-+
-+    private static void requirePassphrase(char[] passphrase) throws GeneralSecurityException {
-+        if (passphrase.length < 12 || passphrase.length > 1024) {
-+            throw new GeneralSecurityException("MAIN backup passphrase must be 12–1024 characters");
-+        }
-+    }
-+}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/TdlibClientFactory.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/TdlibClientFactory.kt
 index 2635828..a788ff0 100644
 --- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/TdlibClientFactory.kt
@@ -413,10 +540,10 @@ index 8943013..239a0cf 100644
      fun parametersProvider(provider: AndroidTdlibParametersProvider): TdlibParametersProvider
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
 new file mode 100644
-index 0000000..3d07f43
+index 0000000..3d2899d
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
-@@ -0,0 +1,864 @@
+@@ -0,0 +1,845 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -511,7 +638,11 @@ index 0000000..3d07f43
 +    val chatDetails: ChatDetails? = null, val chatStateAvailable: Boolean = false,
 +    val folders: MainFolders = MainFolders(), val foldersAvailable: Boolean = false,
 +)
-+internal data class Enrollment(val name: String, val ticket: String, val key: String, val uri: String)
++class Enrollment internal constructor(
++    internal val ticket: String,
++    val key: String,
++    val uri: String,
++)
 +internal data class LoginStep(val challenge: String?, val account: AccountView?)
 +internal class Failure(val status: Int, val code: String, override val message: String): Exception(message)
 +
@@ -555,7 +686,7 @@ index 0000000..3d07f43
 +            "username_unavailable" -> "Этот юзернейм занят."
 +            "user_unavailable" -> "Пользователь не найден."
 +            "keys_unavailable" -> "Собеседнику нужно войти в новую версию main."
-+            "identity_locked" -> "Ключ этого аккаунта уже создан на другом устройстве."
++            "identity_locked" -> "Ключи аккаунта привязаны к другой установке приложения."
 +            "message_revision_conflict" -> "Сообщение уже изменилось. Обнови чат."
 +            "message_unavailable" -> "Сообщение уже недоступно."
 +            "folder_revision_conflict" -> "Папки изменились на другом устройстве. Открой редактор заново."
@@ -721,39 +852,6 @@ index 0000000..3d07f43
 +
 +    @Synchronized fun restore(): AccountView? = if (name.isBlank()) null else snapshot()
 +
-+    @Synchronized
-+    fun importBackup(uri: Uri, passphrase: CharArray): String {
-+        require(name.isBlank()) { "Выйди из аккаунта перед импортом." }
-+        val encrypted = context.contentResolver.openInputStream(uri)
-+            ?.use { it.limited(VaultTransfer.MAX_BYTES) } ?: error("Файл недоступен.")
-+        val bytes = try {
-+            VaultTransfer.decrypt(encrypted, passphrase)
-+        } catch (_: java.security.GeneralSecurityException) {
-+            error("Не удалось открыть копию. Проверь пароль и файл.")
-+        }
-+        try {
-+            val transfer = JSONObject(bytes.decodeToString())
-+            val username = transfer.getString("username")
-+            require(transfer.getInt("version") == 1 && handlePattern.matches(username))
-+            val data = transfer.getJSONObject("profile")
-+            val identity = data.getJSONObject("keys")
-+            require(listOf("enc", "sig", "encryption_key", "signature_key").all { identity.optString(it).isNotBlank() })
-+            require(!profiles.has(username)) { "Локальный профиль уже существует." }
-+            data.remove("token")
-+            data.remove("published")
-+            profiles.put(username, data)
-+            try {
-+                save()
-+            } catch (error: Exception) {
-+                profiles.remove(username)
-+                throw error
-+            }
-+            return username
-+        } finally {
-+            bytes.fill(0)
-+        }
-+    }
-+
 +    @Synchronized fun step(username: String, code: String): LoginStep {
 +        require(handlePattern.matches(username) && code.matches(Regex("[0-9]{6}"))) { "Введи юзернейм и шестизначный код." }
 +        val answer = Wire.api("POST", "/v1/auth/login/start", body = json("username" to username, "code" to code))
@@ -766,32 +864,42 @@ index 0000000..3d07f43
 +    @Synchronized fun enroll(username: String): Enrollment {
 +        require(handlePattern.matches(username)) { "Допустимы 3–32 латинских буквы, цифры и подчёркивания." }
 +        val reply = Wire.api("POST", "/v1/auth/enroll", body = json("username" to username))
-+        return Enrollment(username, reply.getString("ticket"), reply.getString("secret"), reply.getString("otpauth_uri"))
++        return Enrollment(reply.getString("ticket"), reply.getString("secret"), reply.getString("otpauth_uri"))
 +    }
 +
-+    @Synchronized fun activate(enrollment: Enrollment, code: String) =
-+        session(Wire.api("POST", "/v1/auth/activate", body = json("ticket" to enrollment.ticket, "code" to code)))
++    @Synchronized fun activate(enrollment: Enrollment, code: String): AccountView {
++        require(code.matches(Regex("[0-9]{6}"))) { "Введи шестизначный код." }
++        val answer = Wire.api("POST", "/v1/auth/activate", body = json("ticket" to enrollment.ticket, "code" to code))
++        return session(answer, registration = true)
++    }
 +
-+    private fun session(answer: JSONObject): AccountView {
++    private fun session(answer: JSONObject, registration: Boolean = false): AccountView {
 +        val username = answer.getString("username")
 +        val previous = state.optString("active")
-+        val profile = profiles.node(username)
-+        val before = JSONObject(profile.toString())
-+        if (!profile.has("keys")) profile.put("keys", Encryption.fresh())
++        val previousProfile = profiles.optJSONObject(username)
++        val profile = if (registration) JSONObject() else previousProfile ?: JSONObject()
++        val previousToken = profile.optString("token")
 +        val sessionToken = answer.getString("token")
-+        profile.put("token", sessionToken)
-+        state.put("active", username)
 +        try {
++            if (!profile.has("keys")) {
++                profile.put("keys", Encryption.fresh())
++                // Keep the new key durable before the server can pin its public half.
++                profiles.put(username, profile)
++                save()
++            }
++            profile.put("token", sessionToken)
++            state.put("active", username)
 +            ensureKeys()
 +            return updateSelf()
 +        } catch (error: Exception) {
-+            if (before.length() == 0) profiles.remove(username) else profiles.put(username,before)
-+            if (previous.isEmpty()) state.remove("active") else state.put("active",previous)
++            if (previousToken.isEmpty()) profile.remove("token") else profile.put("token", previousToken)
++            if (previous.isEmpty() || (registration && previous == username)) {
++                state.remove("active")
++            } else {
++                state.put("active", previous)
++            }
 +            runCatching { save() }
 +            runCatching { Wire.api("POST","/v1/auth/logout",sessionToken) }
-+            if (error is Failure && error.code == "identity_locked") {
-+                throw Failure(error.status,error.code,"Импортируй копию ключей и переписки из прежнего MAIN.")
-+            }
 +            throw error
 +        }
 +    }
@@ -1388,10 +1496,10 @@ index 0000000..4c25c6e
 +}.orEmpty()
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
 new file mode 100644
-index 0000000..8c68e61
+index 0000000..93507a8
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
-@@ -0,0 +1,486 @@
+@@ -0,0 +1,488 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -1482,10 +1590,12 @@ index 0000000..8c68e61
 +        completeLogin(relay.password(ticket, password))
 +    }
 +
-+    suspend fun importBackup(uri: Uri, passphrase: CharArray): String = try {
-+        onRelay { relay.importBackup(uri, passphrase) }
-+    } finally {
-+        passphrase.fill('\u0000')
++    suspend fun beginRegistration(username: String): Enrollment = onRelay {
++        relay.enroll(normalize(username))
++    }
++
++    suspend fun finishRegistration(enrollment: Enrollment, code: String) = onRelay {
++        completeLogin(relay.activate(enrollment, code))
 +    }
 +
 +    private suspend fun completeLogin(view: AccountView) {
