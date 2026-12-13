@@ -25,9 +25,13 @@ import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -41,6 +45,13 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import dev.kyralabs.pingogram.core.ui.theme.messageBubble
+import dev.kyralabs.pingogram.core.ui.theme.sizes
+import dev.kyralabs.pingogram.core.ui.theme.spacing
+import dev.kyralabs.pingogram.feature.chat.ui.ReplyQuoteLayoutId
+import dev.kyralabs.pingogram.feature.chat.ui.TextLayoutHolder
+import dev.kyralabs.pingogram.feature.chat.ui.rememberTextBubbleMeasurePolicy
+import dev.kyralabs.pingogram.feature.chat.ui.rememberMediaBubbleMeasurePolicy
 
 private val emojiGroups=linkedMapOf(
  "Смайлы" to listOf("😀","😃","😄","😁","😆","😅","😂","🤣","😊","😇","🙂","🙃","😉","😍","🥰","😘","😋","😜","🤪","🤨","🧐","🤓","😎","🤩","🥳","😏","😒","🥺","😭","😤","😠","🤬","🤯","😳","🥵","🥶","😱","🤗","🤔","🫣","🤭","🤫","🫠","😴"),
@@ -57,7 +68,7 @@ private val emojiGroups=linkedMapOf(
 @Composable
 internal fun ConversationScreen(
     history: List<Message>, draft: String, changed: (String) -> Unit, busy: Boolean,
-    peer: String, title: String, avatar: Bitmap?, status: String,
+    peer: String, title: String, avatar: Bitmap?, status: String, peerId: Long,
     back: () -> Unit, profile: () -> Unit, pick: (String) -> Unit, attachment: Uri?,
     attachmentChanged: (Uri?) -> Unit, thumbnail: suspend (Message) -> Bitmap?, preview: (Message) -> Unit,
     send: () -> Unit, edit: (Message) -> Unit, remove: (Message) -> Unit,
@@ -120,7 +131,7 @@ internal fun ConversationScreen(
         keyboard?.show()
     }
 
-    Column(Modifier.fillMaxSize().background(colors.surfaceContainerLowest).imePadding()) {
+    Column(Modifier.fillMaxSize().background(colors.surface).imePadding()) {
         val selectedMessages = history.filter { it.id in selected }
         if (selected.isNotEmpty()) {
             SelectionHeader(selectedMessages.size, { selected = emptySet() },
@@ -132,7 +143,7 @@ internal fun ConversationScreen(
                 leadingIcon = { IconButton({ searching = false; query = "" }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") } },
                 shape = CircleShape, singleLine = true)
         } else {
-            ChatHeader(title, avatar, status, back, profile) { panel = if (panel == "actions") "" else "actions" }
+            PingogramChatTopBar(title, peerId, avatar, status, back, profile) { panel = if (panel == "actions") "" else "actions" }
         }
 
         if (!searching) details?.pin?.let(bySequence::get)?.let { pinned ->
@@ -147,7 +158,7 @@ internal fun ConversationScreen(
                 }
             }
         }
-        Surface(Modifier.weight(1f).fillMaxWidth(), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), colors.surfaceContainerLowest) {
+        Surface(Modifier.weight(1f).fillMaxWidth(), RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp), colors.surface) {
             when {
                 history.isEmpty() -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("Напиши первое сообщение", color = colors.onSurfaceVariant)
@@ -197,7 +208,7 @@ internal fun ConversationScreen(
                 }
             }
             attachment?.let { AttachmentDraft(it) { attachmentChanged(null) } }
-            Composer(
+            PingogramComposer(
                 draft, changed, busy, attachment != null, panel == "emoji", inputFocus,
                 plus = { keyboard?.hide(); focus.clearFocus(); panel = if (panel == "attach") "" else "attach" },
                 emoji = {
@@ -224,7 +235,7 @@ internal fun ConversationScreen(
             }
         }
         Spacer(Modifier.fillMaxWidth()
-            .background(if (panel == "emoji" && selected.isEmpty()) colors.surfaceContainer else colors.surfaceContainerLowest)
+            .background(if (panel == "emoji" && selected.isEmpty()) colors.surfaceContainer else colors.surface)
             .windowInsetsBottomHeight(WindowInsets.navigationBars))
     }
 
@@ -259,31 +270,10 @@ private fun DateChip(day: LocalDate) {
         else -> day.format(DateTimeFormatter.ofPattern("d MMMM", Locale.getDefault()))
     }
     Box(Modifier.fillMaxWidth().padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-        Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-            Text(label, Modifier.padding(horizontal = 14.dp, vertical = 5.dp), style = MaterialTheme.typography.labelMedium)
-        }
+        DatePill(label)
     }
 }
 
-@Composable
-private fun ChatHeader(title: String, avatar: Bitmap?, status: String, back: () -> Unit, profile: () -> Unit, more: () -> Unit) {
-    val c = MaterialTheme.colorScheme
-    Row(Modifier.fillMaxWidth().background(c.surfaceContainer).padding(horizontal = 12.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        FilledTonalIconButton(back) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Назад") }
-        Surface(onClick = profile, modifier = Modifier.weight(1f), shape = RoundedCornerShape(20.dp), color = Color.Transparent) {
-            Row(Modifier.heightIn(min = 52.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                RynetAvatar(title, avatar, 44)
-                Column {
-                    Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(status, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant, maxLines = 1)
-                }
-            }
-        }
-        FilledTonalIconButton(more) { Icon(Icons.Default.MoreVert, "Действия") }
-    }
-}
 
 @Composable
 private fun SelectionHeader(count: Int, close: () -> Unit, delete: () -> Unit, canDelete: Boolean) {
@@ -294,6 +284,7 @@ private fun SelectionHeader(count: Int, close: () -> Unit, delete: () -> Unit, c
     }
 }
 
+/** The original PaddedBubble / MediaBubble slot order from MessageBubble.kt, bound to MAIN messages. */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun MessageLine(
@@ -302,50 +293,90 @@ private fun MessageLine(
     preview: (Message) -> Unit, jump: (Long) -> Unit, click: () -> Unit, long: () -> Unit, react: (String) -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
-    val top = if (groupedAbove) 6.dp else 22.dp
-    val bottom = if (groupedBelow) 6.dp else 22.dp
-    val shape = if (m.mine) RoundedCornerShape(22.dp, top, bottom, 22.dp)
-        else RoundedCornerShape(top, 22.dp, 22.dp, bottom)
+    val shape = MaterialTheme.shapes.messageBubble(m.mine, groupedAbove, groupedBelow)
+    val dark = isSystemInDarkTheme()
+    val fill = when {
+        selected -> c.secondaryContainer
+        m.mine -> c.primaryContainer
+        dark -> c.surfaceContainerLow
+        else -> c.surfaceContainerHigh
+    }
+    val foreground = if (selected) c.onSecondaryContainer else if (m.mine) c.onPrimaryContainer else c.onSurface
+    val subtle = if (m.mine || selected) foreground else c.onSurfaceVariant
+    val sizes = MaterialTheme.sizes
+    val textLayout = remember { TextLayoutHolder() }
+    val media = m.media
+    val showText = m.text.isNotBlank() && m.text != "Медиа"
+    val header: @Composable () -> Unit = {
+        if (m.replyTo > 0) Surface(onClick = { jump(m.replyTo) }, shape = MaterialTheme.shapes.small,
+            color = c.surfaceContainerHighest, modifier = Modifier.layoutId(ReplyQuoteLayoutId)) {
+            Text(original?.summary() ?: "Сообщение недоступно", Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+        }
+    }
+    val text: @Composable () -> Unit = {
+        if (showText) Text(m.text, style = MaterialTheme.typography.bodyLarge, color = foreground,
+            onTextLayout = { textLayout.result = it })
+    }
+    val meta: @Composable () -> Unit = {
+        if (!groupedBelow || m.pending || selected || pinned) Row(
+            horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.extraSmall),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (selected) Icon(painterResource(R.drawable.ic_ping_check), "Выбрано", Modifier.size(sizes.inlineIconSmall), tint = subtle)
+            if (pinned) Icon(painterResource(R.drawable.ic_ping_push_pin), "Закреплено", Modifier.size(sizes.inlineIconSmall), tint = subtle)
+            if (m.edited) Text("изм.", style = MaterialTheme.typography.labelSmall, color = subtle)
+            Text(time(m.time), style = MaterialTheme.typography.labelSmall, color = subtle, maxLines = 1)
+            if (m.mine) CompositionLocalProvider(LocalContentColor provides subtle) { PingogramDeliveryIcon(m, readByPeer) }
+        }
+    }
     Column(
-        Modifier.fillMaxWidth().background(if (selected) c.secondaryContainer.copy(alpha = .45f) else Color.Transparent, RoundedCornerShape(14.dp)),
+        Modifier.fillMaxWidth().background(if (selected) c.secondaryContainer.copy(alpha = .45f) else Color.Transparent),
         horizontalAlignment = if (m.mine) Alignment.End else Alignment.Start,
     ) {
-        Surface(
-            Modifier.widthIn(max = 306.dp).clip(shape).combinedClickable(onClick = click, onLongClick = long),
-            shape, if (m.mine) c.primaryContainer else c.surfaceContainer,
-            contentColor = if (m.mine) c.onPrimaryContainer else c.onSurface,
-        ) {
-            Column(Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
-                if (m.replyTo > 0) Surface(onClick = { jump(m.replyTo) }, shape = RoundedCornerShape(10.dp),
-                    color = c.surfaceContainerHighest, modifier = Modifier.padding(bottom = 4.dp)) {
-                    Text(original?.summary() ?: "Сообщение недоступно", Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                        maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
-                }
-                m.media?.let { media ->
-                    if (media.optString("mime").startsWith("image/")) {
-                        val bitmap by produceState<Bitmap?>(null, m.id) { value = runCatching { thumbnail(m) }.getOrNull() }
-                        val image = bitmap
-                        Surface(onClick = { if (!m.pending) preview(m) }, shape = RoundedCornerShape(14.dp),
-                            color = c.surfaceContainerHigh, modifier = Modifier.width(240.dp).heightIn(min = 100.dp, max = 286.dp)) {
-                            if (image == null) Box(Modifier.height(120.dp), contentAlignment = Alignment.Center) {
-                                Icon(Icons.Default.Image, "Открыть изображение")
-                            } else Image(image.asImageBitmap(), "Изображение", Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
-                        }
-                    } else FileCard(media.optString("name", "Файл"), media.optString("mime")) { if (!m.pending) preview(m) }
-                }
-                if (m.text.isNotBlank() && m.text != "Медиа") Text(m.text, style = MaterialTheme.typography.bodyLarge)
-                Row(Modifier.align(Alignment.End).padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    if (selected) Icon(Icons.Default.Check, "Выбрано", Modifier.size(14.dp))
-                    if (pinned) Icon(Icons.Default.PushPin, "Закреплено", Modifier.size(12.dp))
-                    if (m.edited) Text("изм.", style = MaterialTheme.typography.labelSmall)
-                    Text(time(m.time), style = MaterialTheme.typography.labelSmall)
-                    if (m.mine) {
-                        val read = m.seq > 0 && m.seq <= readByPeer
-                        val icon = if (m.pending) Icons.Default.Schedule else if (read) Icons.Default.DoneAll else Icons.Default.Done
-                        Icon(icon, if (m.pending) "Отправляется" else if (read) "Прочитано" else "Отправлено", Modifier.size(14.dp))
-                    }
-                }
+        val bubble = Modifier.layout { measurable, constraints ->
+            val maxWidth = minOf((constraints.maxWidth * sizes.bubbleMaxWidthFraction).toInt(), sizes.bubbleMaxWidth.roundToPx())
+                .coerceAtLeast(constraints.minWidth)
+            val placeable = measurable.measure(constraints.copy(maxWidth = maxWidth))
+            layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
+        }.clip(shape).background(fill).combinedClickable(onClick = click, onLongClick = long)
+        CompositionLocalProvider(LocalContentColor provides foreground) {
+            if (media != null && media.optString("mime").startsWith("image/")) {
+                Layout(
+                    contents = listOf(
+                        header,
+                        {
+                            val image by produceState<Bitmap?>(null, m.id) { value = runCatching { thumbnail(m) }.getOrNull() }
+                            Surface(onClick = { if (!m.pending) preview(m) }, color = c.surfaceContainerHigh,
+                                modifier = Modifier.width(240.dp).heightIn(min = 100.dp, max = 286.dp)) {
+                                val bitmap = image
+                                if (bitmap == null) Box(Modifier.height(120.dp), contentAlignment = Alignment.Center) {
+                                    Icon(Icons.Default.Image, "Открыть изображение")
+                                } else Image(bitmap.asImageBitmap(), "Изображение", Modifier.fillMaxWidth(), contentScale = ContentScale.FillWidth)
+                            }
+                        },
+                        { if (!showText) Surface(shape = CircleShape, color = fill) { Box(Modifier.padding(4.dp)) { meta() } } },
+                        text,
+                        {},
+                        { if (showText) meta() },
+                    ),
+                    modifier = bubble,
+                    measurePolicy = rememberMediaBubbleMeasurePolicy(textLayout),
+                )
+            } else {
+                Layout(
+                    contents = listOf(
+                        {
+                            header()
+                            if (media != null) FileCard(media.optString("name", "Файл"), media.optString("mime")) { if (!m.pending) preview(m) }
+                        },
+                        text,
+                        {},
+                        meta,
+                    ),
+                    modifier = bubble,
+                    measurePolicy = rememberTextBubbleMeasurePolicy(textLayout),
+                )
             }
         }
         if (reactions.isNotEmpty()) Row(Modifier.padding(top = 2.dp, bottom = 3.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -409,34 +440,6 @@ private fun MessageMenu(
 @Composable private fun CompactMenuRow(text:String,icon:ImageVector,click:()->Unit,danger:Boolean=false){val fg=if(danger)MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface;val bg=if(danger)MaterialTheme.colorScheme.errorContainer else Color.Transparent;Surface(onClick=click,color=bg,contentColor=fg,shape=RoundedCornerShape(14.dp),modifier=Modifier.padding(horizontal=6.dp).fillMaxWidth()){Row(Modifier.height(52.dp).padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){Icon(icon,null,Modifier.size(23.dp));Spacer(Modifier.width(14.dp));Text(text,style=MaterialTheme.typography.bodyLarge)}}}
 
 @Composable private fun AttachmentDraft(uri:Uri,remove:()->Unit){val context=LocalContext.current;val bmp by produceState<Bitmap?>(null,uri){value=withContext(Dispatchers.IO){runCatching{context.contentResolver.openInputStream(uri)?.use{BitmapFactory.decodeStream(it)}}.getOrNull()}};Surface(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp),RoundedCornerShape(22.dp),MaterialTheme.colorScheme.surfaceContainerHigh){Row(Modifier.padding(8.dp),verticalAlignment=Alignment.CenterVertically){if(bmp!=null)Image(bmp!!.asImageBitmap(),null,Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)),contentScale=ContentScale.Crop)else Icon(Icons.AutoMirrored.Filled.InsertDriveFile,null,Modifier.size(48.dp));Spacer(Modifier.width(10.dp));Text(uri.lastPathSegment?:"Вложение",Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis);IconButton(remove){Icon(Icons.Default.Close,"Убрать")}}}}
-@Composable
-private fun Composer(
-    draft: String, changed: (String) -> Unit, busy: Boolean, hasAttachment: Boolean, emojiOpen: Boolean,
-    focusRequester: FocusRequester, plus: () -> Unit, emoji: () -> Unit,
-    focused: () -> Unit, send: () -> Unit, voice: () -> Unit,
-) {
-    val c = MaterialTheme.colorScheme
-    val hasContent = draft.isNotBlank() || hasAttachment
-    Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.Bottom) {
-        TextField(
-            draft, changed, Modifier.weight(1f).focusRequester(focusRequester).onFocusChanged { if (it.isFocused) focused() },
-            shape = RoundedCornerShape(26.dp), maxLines = 5, placeholder = { Text("Сообщение") },
-            leadingIcon = { IconButton(emoji) {
-                Icon(if (emojiOpen) Icons.Default.Keyboard else Icons.Default.EmojiEmotions,
-                    if (emojiOpen) "Обычная клавиатура" else "Эмодзи")
-            } },
-            trailingIcon = { IconButton(plus) { Icon(Icons.Default.AddCircleOutline, "Вложение") } },
-            colors = TextFieldDefaults.colors(
-                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
-                focusedContainerColor = c.surfaceContainerHigh, unfocusedContainerColor = c.surfaceContainer,
-            ),
-        )
-        FilledIconButton(if (hasContent) send else voice, Modifier.size(56.dp), enabled = !busy) {
-            Icon(if (hasContent) Icons.AutoMirrored.Filled.Send else Icons.Default.GraphicEq,
-                if (hasContent) "Отправить" else "Голосовое")
-        }
-    }
-}
 
 @Composable private fun EmojiPanel(category:String,select:(String)->Unit,add:(String)->Unit,remove:()->Unit){Surface(Modifier.fillMaxWidth().height(410.dp),RoundedCornerShape(topStart=28.dp,topEnd=28.dp),MaterialTheme.colorScheme.surfaceContainer){Column{LazyRow(Modifier.padding(10.dp),horizontalArrangement=Arrangement.spacedBy(4.dp)){items(emojiGroups.keys.toList()){name->FilterChip(category==name,{select(name)},{Text(name)})}};Text(category.uppercase(),Modifier.padding(horizontal=20.dp,vertical=6.dp),style=MaterialTheme.typography.labelLarge,color=MaterialTheme.colorScheme.primary);LazyVerticalGrid(GridCells.Fixed(8),Modifier.weight(1f),contentPadding=PaddingValues(10.dp)){items(emojiGroups[category].orEmpty()){e->Box(Modifier.size(42.dp).clip(CircleShape).clickable{add(e)},contentAlignment=Alignment.Center){Text(e,fontSize=25.sp)}}};Row(Modifier.fillMaxWidth().padding(10.dp),horizontalArrangement=Arrangement.End){FilledTonalIconButton(remove){Icon(Icons.Default.Backspace,"Удалить")}}}}}
 @Composable private fun AttachPanel(pick:(String)->Unit){Surface(Modifier.fillMaxWidth(),RoundedCornerShape(topStart=28.dp,topEnd=28.dp),MaterialTheme.colorScheme.surfaceContainer){Row(Modifier.padding(16.dp).fillMaxWidth(),horizontalArrangement=Arrangement.SpaceEvenly){listOf(Triple("Галерея",Icons.Default.Image,"image/*"),Triple("Камера",Icons.Default.PhotoCamera,"camera"),Triple("Файлы",Icons.Default.Folder,"*/*"),Triple("Аудио",Icons.Default.AudioFile,"audio/*")).forEach{(n,i,t)->Column(Modifier.clickable{pick(t)}.padding(8.dp),horizontalAlignment=Alignment.CenterHorizontally){FilledTonalIconButton({pick(t)}){Icon(i,n)};Text(n,style=MaterialTheme.typography.labelMedium)}}}}}

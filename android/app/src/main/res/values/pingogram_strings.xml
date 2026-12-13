@@ -1,0 +1,5 @@
+<resources>
+    <string name="ping_pinned">Закреплённые</string>
+    <string name="ping_back">Назад</string>
+    <string name="ping_more">Действия</string>
+</resources>

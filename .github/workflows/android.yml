@@ -1,7 +1,7 @@
 name: Android APK
 on:
   push:
-    branches: [main]
+    branches: [main, pingogram-ui-port]
     paths:
       - "android/**"
       - ".github/workflows/android.yml"
@@ -26,11 +26,11 @@ jobs:
           java-version: "17"
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.10.2"
+          gradle-version: "9.8.1"
       - name: Build APK
         working-directory: android
         run: gradle :app:assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: MAIN-0.3.9
+          name: MAIN-0.3.10
           path: android/app/build/outputs/apk/debug/app-debug.apk

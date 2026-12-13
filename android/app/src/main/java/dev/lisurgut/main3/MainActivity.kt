@@ -37,6 +37,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.res.painterResource
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
@@ -76,6 +78,12 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
+import dev.kyralabs.pingogram.core.ui.component.TabHeader
+import dev.kyralabs.pingogram.core.ui.component.TabHeaderTitle
+import dev.kyralabs.pingogram.core.ui.component.tabHeaderActionSize
+import dev.kyralabs.pingogram.core.ui.theme.pingogramTypography
+import dev.kyralabs.pingogram.core.ui.theme.spacing
+import dev.kyralabs.pingogram.feature.chats.ui.PinnedHeader
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -93,7 +101,7 @@ class MainActivity : ComponentActivity() {
                 val factory = viewModelFactory { initializer { AuthDraft() } }
                 ViewModelProvider(this, factory)[AuthDraft::class.java]
             }
-            MaterialTheme(colorScheme=theme) { MainApp(client, auth) }
+            MaterialExpressiveTheme(colorScheme=theme, typography=pingogramTypography()) { MainApp(client, auth) }
         }
     }
 }
@@ -145,7 +153,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
     }
 }
 
-@Composable private fun visibleAvatar(name: String, stamp: Int = 0): Bitmap? {
+@Composable internal fun visibleAvatar(name: String, stamp: Int = 0): Bitmap? {
     val handle = normalize(name)
     var bitmap by remember(handle, stamp) { mutableStateOf<Bitmap?>(null) }
     LaunchedEffect(handle, stamp) {
@@ -320,7 +328,10 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
     }
     mediaPreview?.let { MediaViewer(client, it) { mediaPreview = null } }
 
+    val chatsScroll = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(rememberTopAppBarState())
     Scaffold(
+        modifier = if(view!=null && page=="chats" && !archivedView) Modifier.nestedScroll(chatsScroll.nestedScrollConnection)
+            else Modifier,
         contentWindowInsets = if (view != null && page == "chat") {
             ScaffoldDefaults.contentWindowInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
         } else ScaffoldDefaults.contentWindowInsets,
@@ -337,7 +348,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                             selectedChats=if(selectedChats.size==visible.size) emptySet() else visible
                         },
                     )
-                } else RynetBar(if(archivedView && page=="chats") "archive" else page, ::returnBack,
+                } else RynetBar(if(archivedView && page=="chats") "archive" else page, chatsScroll, ::returnBack,
                     profile={view?.me?.let{openProfile(it.username,"chats")}}) {
                     page="search"; userMatch=null; archivedView=false
                 }
@@ -426,6 +437,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                     key(peer) { ConversationScreen(view?.history?.get(peer).orEmpty(), composeText, {composeText=it}, busy,
                         peer, view?.people?.get(peer)?.title ?: "@$peer", visibleAvatar(peer),
                         when(view?.people?.get(peer)?.status){"online"->"В сети";"dnd"->"Не беспокоить";"custom"->view?.people?.get(peer)?.statusEmoji.orEmpty();else->"Не в сети"},
+                        peerId=view?.people?.get(peer)?.id?.toLong() ?: peer.hashCode().toLong(),
                         back=::returnBack, profile={openProfile(peer,"chat")}, pick=::pickMedia,attachment=pendingMedia,attachmentChanged={pendingMedia=it},
                         thumbnail={message->withContext(Dispatchers.IO){client.mediaThumbnail(message)}}, preview={ mediaPreview=it },
                         send={
@@ -518,8 +530,9 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                     val chats=allChats.filter{it.archived==archivedView}
                     if(chats.isEmpty() && (!archivedView && allChats.none{it.archived})) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
                         EmptyState("Пока нет чатов","Найди собеседника по юзернейму или ID.")
-                    } else Surface(Modifier.fillMaxSize(), RoundedCornerShape(topStart=28.dp,topEnd=28.dp),
-                        color=MaterialTheme.colorScheme.surfaceContainerLowest) { Chats(
+                    } else Surface(Modifier.fillMaxSize(),
+                        MaterialTheme.shapes.extraLarge.copy(bottomStart=androidx.compose.foundation.shape.ZeroCornerSize,bottomEnd=androidx.compose.foundation.shape.ZeroCornerSize),
+                        color=MaterialTheme.colorScheme.surface) { Chats(
                         chats=chats,
                         archivedCount=if(archivedView)0 else allChats.count{it.archived},
                         selected=selectedChats,
@@ -640,24 +653,31 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         "logout" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("Выйти из аккаунта?")},
             dismissButton={TextButton(onClick={actionDialog=""}){Text("Отмена")}},
             confirmButton={TextButton(enabled=!busy,onClick={run{view=withContext(Dispatchers.IO){client.logout()};actionDialog="";resetLogin()}}){Text("Выйти")}})
-        "about" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("main 0.3.9")},
+        "about" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("main 0.3.10")},
             text={Text("Интерфейс на Material 3 в стиле ryNet.")},
             confirmButton={TextButton(onClick={actionDialog=""}){Text("Закрыть")}})
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun RynetBar(page: String, back: () -> Unit, profile: () -> Unit, search: () -> Unit) {
+@Composable private fun RynetBar(page: String, chatsScroll: TopAppBarScrollBehavior, back: () -> Unit, profile: () -> Unit, search: () -> Unit) {
     val title=when(page) { "profile" -> "Профиль"; "settings" -> "Настройки"; "search" -> "Поиск"; "archive" -> "Архив"; else -> "Чаты" }
     if(page=="chats") {
-        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).statusBarsPadding()) {
-            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),
-                horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.End)) {
-                FilledTonalIconButton(search){Icon(Icons.Default.Search,"Поиск")}
-                IconButton(profile){Icon(Icons.Default.Person,"Мой профиль")}
-            }
-            Text(title,Modifier.padding(start=16.dp,top=18.dp,bottom=12.dp),style=MaterialTheme.typography.displaySmall)
-        }
+        TabHeader(
+            scrollBehavior=chatsScroll,
+            title={style->TabHeaderTitle(title,style)},
+            modifier=Modifier.background(MaterialTheme.colorScheme.surfaceContainer).padding(bottom=MaterialTheme.spacing.small),
+            subtitle={},
+            subtitleMinHeight=ButtonDefaults.ExtraSmallContainerHeight,
+            actions={
+                FilledTonalIconButton(search,Modifier.size(tabHeaderActionSize()),shapes=IconButtonDefaults.shapes()){
+                    Icon(painterResource(R.drawable.ic_ping_search),"Поиск")
+                }
+                IconButton(profile,Modifier.size(tabHeaderActionSize()),shapes=IconButtonDefaults.shapes()){
+                    Icon(painterResource(R.drawable.ic_ping_person_filled),"Мой профиль")
+                }
+            },
+        )
         return
     }
     TopAppBar(title={Text(title,maxLines=1,overflow=TextOverflow.Ellipsis)}, navigationIcon={
@@ -780,7 +800,7 @@ private fun Chats(
     delete:(Conversation)->Unit={},
 ){
     val pinnedCount=chats.count{it.pinned}
-    LazyColumn(contentPadding=PaddingValues(horizontal=8.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+    LazyColumn(contentPadding=PaddingValues(vertical=8.dp),horizontalAlignment=Alignment.CenterHorizontally){
         if(archivedCount>0){
             item(key="archive"){
                 Surface(onClick=showArchive,shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh,modifier=Modifier.fillMaxWidth().padding(bottom=7.dp)){
@@ -794,10 +814,7 @@ private fun Chats(
                 }
             }
         }
-        if(pinnedCount>0) item(key="pinned-heading"){
-            Text("Закреплённые",Modifier.padding(horizontal=12.dp,vertical=5.dp),
-                style=MaterialTheme.typography.titleSmall,color=MaterialTheme.colorScheme.primary)
-        }
+        if(pinnedCount>0) item(key="pinned-heading"){PinnedHeader(Modifier.fillMaxWidth())}
         itemsIndexed(chats,key={_,chat->chat.username}){index,chat->
             val shape=when{
                 !chat.pinned || pinnedCount==1->RoundedCornerShape(18.dp)
@@ -806,7 +823,10 @@ private fun Chats(
                 else->RoundedCornerShape(8.dp)
             }
             val chosen=chat.username in selected
-            val chatContent:@Composable ()->Unit={ChatListItem(chat,shape,chosen,onClick={if(selected.isEmpty())open(chat.username)else select(chat)},onLongClick={select(chat)})}
+            val chatContent:@Composable ()->Unit={
+                PingogramChatListItem(chat,chosen,if(chat.pinned)RowSegment(index,pinnedCount)else null,
+                    onClick={if(selected.isEmpty())open(chat.username)else select(chat)},onLongClick={select(chat)})
+            }
             if(selected.isNotEmpty()) chatContent()
             else {
                 val swipe=key(chat.pinned){rememberSwipeToDismissBoxState(
@@ -846,63 +866,6 @@ private fun Chats(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
-@Composable
-private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boolean,onClick:()->Unit,onLongClick:()->Unit){
-    val avatar=visibleAvatar(chat.username)
-    val container by animateColorAsState(
-        if(selected)MaterialTheme.colorScheme.secondaryContainer else if(chat.pinned)MaterialTheme.colorScheme.surfaceContainer
-        else MaterialTheme.colorScheme.surfaceContainerLowest,
-        label="chat-selection",
-    )
-    Surface(
-        modifier=Modifier.fillMaxWidth().combinedClickable(onClick=onClick,onLongClick=onLongClick),
-        shape=shape,
-        color=container,
-    ){
-        ListItem(
-            headlineContent={Text(chat.contact?.title?:"@${chat.username}",maxLines=1,overflow=TextOverflow.Ellipsis,
-                fontWeight=if(chat.unread>0)FontWeight.Bold else FontWeight.Medium)},
-            supportingContent={
-                val preview=(if(chat.latest.mine)"Вы: " else "")+if(chat.latest.media!=null)chat.latest.media.optString("name","Файл")else chat.latest.text
-                Text(preview,maxLines=1,overflow=TextOverflow.Ellipsis)
-            },
-            leadingContent={
-                Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
-                    AnimatedVisibility(selected,enter=fadeIn(tween(180))+scaleIn(tween(220),initialScale=.5f)+expandHorizontally(tween(220)),exit=fadeOut(tween(130))+scaleOut(tween(160),targetScale=.5f)+shrinkHorizontally(tween(180))){
-                        Surface(shape=CircleShape,color=MaterialTheme.colorScheme.primary,contentColor=MaterialTheme.colorScheme.onPrimary,modifier=Modifier.size(24.dp)){
-                            Box(contentAlignment=Alignment.Center){Icon(Icons.Default.Check,null,Modifier.size(16.dp))}
-                        }
-                    }
-                    Box(Modifier.size(52.dp)){
-                        RynetAvatar(chat.username,avatar,52)
-                        chat.contact?.let{ProfileStatusBadge(it,Modifier.align(Alignment.BottomEnd).size(20.dp))}
-                    }
-                }
-            },
-            trailingContent={
-                Column(horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(5.dp)){
-                    Text(time(chat.latest.time),style=MaterialTheme.typography.labelMedium,
-                        color=if(chat.unread>0)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
-                    when {
-                        chat.unread>0 -> Surface(shape=CircleShape,color=MaterialTheme.colorScheme.primary,contentColor=MaterialTheme.colorScheme.onPrimary) {
-                            Text(if(chat.unread>99)"99+" else chat.unread.toString(),Modifier.padding(horizontal=7.dp,vertical=2.dp),
-                                style=MaterialTheme.typography.labelMedium)
-                        }
-                        chat.pinned -> Icon(Icons.Default.PushPin,"Закреплён",Modifier.size(16.dp))
-                        chat.latest.mine -> {
-                            val read=chat.latest.seq>0 && chat.latest.seq<=chat.readByPeer
-                            Icon(if(chat.latest.pending)Icons.Default.Schedule else if(read)Icons.Default.DoneAll else Icons.Default.Done,
-                                if(chat.latest.pending)"Отправляется" else if(read)"Прочитано" else "Отправлено",Modifier.size(16.dp))
-                        }
-                    }
-                }
-            },
-            colors=ListItemDefaults.colors(containerColor=Color.Transparent),
-            modifier=Modifier.heightIn(min=72.dp),
-        )
-    }
-}
 
 @Composable private fun UnifiedSearch(view:AccountView?,term:String,changed:(String)->Unit,remote:Person?,open:(String)->Unit){
  val c=MaterialTheme.colorScheme

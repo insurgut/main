@@ -24,6 +24,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.input.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import dev.kyralabs.pingogram.core.ui.theme.sizes
+import dev.kyralabs.pingogram.core.ui.theme.spacing
 
 @Composable
 internal fun RynetSection(
@@ -142,66 +144,60 @@ internal fun RynetAvatar(name: String, bitmap: Bitmap?, size: Int = 40) {
 @Composable internal fun MainMark(){Image(painterResource(R.drawable.icon),null,Modifier.size(68.dp))}
 @Composable internal fun RynetAction(text:String,enabled:Boolean,click:()->Unit){Button(onClick=click,modifier=Modifier.fillMaxWidth().heightIn(min=48.dp),enabled=enabled){Text(text)}}
 
-private data class NavItem(val page:String,val label:String,val selected:ImageVector,val idle:ImageVector)
+private data class NavItem(val page: String, val label: String, val icon: ImageVector)
 
 @Composable
-internal fun MainNavigation(page:String,select:(String)->Unit,newChat:()->Unit){
-    val items=listOf(
-        NavItem("chats","Чаты",Icons.Filled.ChatBubble,Icons.Outlined.ChatBubbleOutline),
-        NavItem("search","Поиск",Icons.Filled.Search,Icons.Outlined.Search),
-        NavItem("settings","Настройки",Icons.Filled.Settings,Icons.Outlined.Settings),
+internal fun MainNavigation(page: String, select: (String) -> Unit, newChat: () -> Unit) {
+    val items = listOf(
+        NavItem("chats", "Чаты", Icons.Filled.ChatBubble),
+        NavItem("search", "Поиск", Icons.Filled.Search),
+        NavItem("settings", "Настройки", Icons.Filled.Settings),
     )
-    Row(
-        modifier=Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(start=16.dp,end=16.dp,top=8.dp,bottom=12.dp),
-        horizontalArrangement=Arrangement.spacedBy(10.dp),
-        verticalAlignment=Alignment.CenterVertically,
-    ){
-        Surface(
-            modifier=Modifier.weight(1f).height(64.dp),
-            shape=CircleShape,
-            color=MaterialTheme.colorScheme.surfaceContainerHigh,
-            tonalElevation=3.dp,
-            shadowElevation=3.dp,
-        ){
-            Row(Modifier.fillMaxSize().padding(horizontal=8.dp),Arrangement.SpaceEvenly,Alignment.CenterVertically){
-                items.forEach{i->
-                    val active=page==i.page
-                    Surface(
-                        onClick={select(i.page)},
-                        shape=CircleShape,
-                        color=if(active)MaterialTheme.colorScheme.secondaryContainer else Color.Transparent,
-                        contentColor=if(active)MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier=Modifier.height(48.dp),
-                    ){
-                        Row(
-                            Modifier.padding(horizontal=if(active)14.dp else 11.dp),
-                            verticalAlignment=Alignment.CenterVertically,
-                            horizontalArrangement=Arrangement.spacedBy(7.dp),
-                        ){
-                            Icon(if(active)i.selected else i.idle,i.label,Modifier.size(24.dp))
-                            AnimatedVisibility(
-                                visible=active,
-                                enter=fadeIn(spring())+expandHorizontally(spring()),
-                                exit=fadeOut(spring())+shrinkHorizontally(spring()),
-                            ){Text(i.label,style=MaterialTheme.typography.labelLarge,maxLines=1)}
+    val spacing = MaterialTheme.spacing
+    val colors = MaterialTheme.colorScheme
+    val barHeight = MaterialTheme.sizes.floatingNavigationBar
+    BoxWithConstraints(Modifier.fillMaxWidth().navigationBarsPadding()
+        .padding(bottom = FloatingToolbarDefaults.ScreenOffset)
+        .padding(horizontal = FloatingToolbarDefaults.ScreenOffset)) {
+        val showLabels = maxWidth >= 350.dp
+        PillAndButton(spacing.small, barHeight) {
+            Surface(
+                shape = FloatingToolbarDefaults.ContainerShape,
+                color = colors.surfaceContainerHigh,
+                contentColor = colors.onSurfaceVariant,
+                shadowElevation = FloatingToolbarDefaults.ContainerExpandedElevationWithFab,
+            ) {
+                Row(Modifier.height(barHeight).padding(horizontal = spacing.small)) {
+                    items.forEach { item ->
+                        val active = page == item.page
+                        Surface(onClick = { select(item.page) }, shape = CircleShape,
+                            color = if (active) colors.secondaryContainer else Color.Transparent,
+                            contentColor = if (active) colors.onSecondaryContainer else colors.onSurfaceVariant,
+                            modifier = Modifier.fillMaxHeight().padding(vertical = spacing.small)) {
+                            Row(
+                                Modifier.padding(horizontal = if (active) spacing.large else spacing.medium),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(spacing.small),
+                            ) {
+                                AnimatedVisibility(active || !showLabels, enter = expandHorizontally() + fadeIn(), exit = shrinkHorizontally() + fadeOut()) {
+                                    Icon(item.icon, if (showLabels) null else item.label, Modifier.size(20.dp))
+                                }
+                                if (active || showLabels) Text(item.label, maxLines = 1,
+                                    style = if (active) MaterialTheme.typography.labelLargeEmphasized else MaterialTheme.typography.labelLarge)
+                            }
                         }
                     }
                 }
             }
-        }
-        Surface(
-            onClick=newChat,
-            modifier=Modifier.size(64.dp),
-            shape=RoundedCornerShape(20.dp),
-            color=MaterialTheme.colorScheme.primaryContainer,
-            contentColor=MaterialTheme.colorScheme.onPrimaryContainer,
-            tonalElevation=3.dp,
-            shadowElevation=3.dp,
-        ){
-            Box(contentAlignment=Alignment.Center){Icon(Icons.Filled.Add,"Новый чат",Modifier.size(28.dp))}
+            if (page == "chats") {
+                Surface(onClick = newChat, modifier = Modifier.size(barHeight), shape = CircleShape,
+                    color = colors.surfaceContainerHigh, contentColor = colors.onSurfaceVariant,
+                    shadowElevation = FloatingToolbarDefaults.ContainerExpandedElevationWithFab) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(painterResource(R.drawable.ic_ping_edit), "Новый чат")
+                    }
+                }
+            }
         }
     }
 }
