@@ -348,5 +348,25 @@
     "method": "DELETE",
     "operation": "/v1/me/blocks/{id}",
     "path": "/v1/3cff/{id}"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/spaces",
+    "path": "/v1/8dfb"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/spaces",
+    "path": "/v1/8dfb"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/spaces/{space}",
+    "path": "/v1/ccbf/{space}"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/spaces/{space}",
+    "path": "/v1/ccbf/{space}"
   }
 ]

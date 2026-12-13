@@ -260,7 +260,7 @@ func openService(root, domain, origin string) (*service, error) {
 		}
 	}()
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(schema + storySchema + identityRecoverySchema); err != nil {
+	if _, err = db.Exec(schema + storySchema + identityRecoverySchema + spaceSchema); err != nil {
 		return nil, err
 	}
 	if _, err = db.Exec(`INSERT INTO profiles(id,owner)
@@ -334,13 +334,14 @@ func internal(w http.ResponseWriter, err error) {
 
 func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 	s.bindStoryRoutes(route)
+	s.bindDiscussionRoutes(route)
 	s.bindCallRoutes(route)
 	route("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.db.PingContext(r.Context()); err != nil {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.5.0"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.5.1"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -632,8 +633,9 @@ func (s *service) enroll(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	q := url.Values{"secret": {encoded}, "issuer": {s.domain}, "algorithm": {"SHA1"}, "digits": {"6"}, "period": {"30"}}
-	uri := url.URL{Scheme: "otpauth", Host: "totp", Path: "/" + s.domain + ":" + in.Username, RawQuery: q.Encode()}
+	const issuer = "yeчат"
+	q := url.Values{"secret": {encoded}, "issuer": {issuer}, "algorithm": {"SHA1"}, "digits": {"6"}, "period": {"30"}}
+	uri := url.URL{Scheme: "otpauth", Host: "totp", Path: "/" + issuer + ":" + in.Username, RawQuery: q.Encode()}
 	write(w, 201, map[string]any{"ticket": ticket, "secret": encoded, "otpauth_uri": uri.String(), "expires_at": expires})
 }
 
@@ -1875,7 +1877,9 @@ func (s *service) messages(w http.ResponseWriter, r *http.Request) {
 		limit = value
 	}
 	const fields = `m.seq,m.sender,m.recipient,m.client_id,m.body,m.attachment,m.created,coalesce(v.revision,1),coalesce(v.changed_at,0),
-		coalesce((SELECT target FROM message_replies WHERE seq=m.seq),0)`
+		coalesce((SELECT target FROM message_replies WHERE seq=m.seq),0),
+		coalesce((SELECT id FROM profiles WHERE owner=m.sender),0),
+		coalesce((SELECT id FROM profiles WHERE owner=m.recipient),0)`
 	const visible = ` FROM messages m LEFT JOIN message_versions v ON v.seq=m.seq
 		WHERE m.seq>? AND coalesce(v.deleted,0)=0 AND NOT EXISTS (
 			SELECT 1 FROM message_hides h WHERE h.seq=m.seq AND h.owner=(SELECT id FROM profiles WHERE owner=?)
@@ -1888,6 +1892,7 @@ func (s *service) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	defer rows.Close()
 	items := make([]message, 0, limit)
+	peerIDs := make(map[string]int64)
 	more := false
 	for rows.Next() {
 		if len(items) == limit {
@@ -1895,9 +1900,16 @@ func (s *service) messages(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		var item message
-		if err := rows.Scan(&item.Seq, &item.Sender, &item.Recipient, &item.ClientID, &item.Ciphertext, &item.Attachment, &item.Created, &item.Revision, &item.EditedAt, &item.ReplyTo); err != nil {
+		var senderID, recipientID int64
+		if err := rows.Scan(&item.Seq, &item.Sender, &item.Recipient, &item.ClientID, &item.Ciphertext, &item.Attachment, &item.Created, &item.Revision, &item.EditedAt, &item.ReplyTo, &senderID, &recipientID); err != nil {
 			internal(w, err)
 			return
+		}
+		if item.Sender != owner && senderID > 0 {
+			peerIDs[item.Sender] = senderID
+		}
+		if item.Recipient != owner && recipientID > 0 {
+			peerIDs[item.Recipient] = recipientID
 		}
 		after = item.Seq
 		items = append(items, item)
@@ -1910,7 +1922,7 @@ func (s *service) messages(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	write(w, 200, map[string]any{"items": items, "next_after": after, "has_more": more})
+	write(w, 200, map[string]any{"items": items, "next_after": after, "has_more": more, "peer_ids": peerIDs})
 }
 
 const maxFile = 100 << 20

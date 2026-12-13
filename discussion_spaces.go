@@ -1,0 +1,488 @@
+package main
+
+import (
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/http"
+	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
+)
+
+const spaceSchema = `
+CREATE TABLE IF NOT EXISTS discussion_spaces (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ owner INTEGER NOT NULL REFERENCES profiles(id),
+ title TEXT NOT NULL,
+ invite_hash BLOB NOT NULL UNIQUE,
+ invite_sealed BLOB NOT NULL,
+ created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS discussion_spaces_owner ON discussion_spaces(owner);
+CREATE TABLE IF NOT EXISTS discussion_members (
+ space INTEGER NOT NULL REFERENCES discussion_spaces(id),
+ member INTEGER NOT NULL REFERENCES profiles(id),
+ PRIMARY KEY(space,member)
+);
+CREATE INDEX IF NOT EXISTS discussion_members_by_member ON discussion_members(member,space);
+CREATE TABLE IF NOT EXISTS discussion_topics (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ space INTEGER NOT NULL REFERENCES discussion_spaces(id),
+ title TEXT NOT NULL,
+ writer INTEGER NOT NULL REFERENCES profiles(id),
+ created INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS discussion_topics_by_space ON discussion_topics(space,id);
+CREATE TABLE IF NOT EXISTS discussion_posts (
+ id INTEGER PRIMARY KEY AUTOINCREMENT,
+ space INTEGER NOT NULL REFERENCES discussion_spaces(id),
+ topic INTEGER NOT NULL,
+ writer INTEGER NOT NULL REFERENCES profiles(id),
+ nonce TEXT NOT NULL,
+ body BLOB NOT NULL,
+ created INTEGER NOT NULL,
+ UNIQUE(space,writer,nonce)
+);
+CREATE INDEX IF NOT EXISTS discussion_posts_conversation ON discussion_posts(space,topic,id);
+`
+
+type discussionSpace struct {
+	ID     int64  `json:"id"`
+	Title  string `json:"title"`
+	Owner  bool   `json:"is_owner"`
+	Invite string `json:"invite,omitempty"`
+}
+type discussionTopic struct {
+	ID    int64  `json:"id"`
+	Title string `json:"title"`
+}
+type discussionPost struct {
+	ID       int64  `json:"id"`
+	Username string `json:"username"`
+	Body     string `json:"body"`
+	Created  int64  `json:"created"`
+}
+
+func (s *service) bindDiscussionRoutes(route func(string, http.HandlerFunc)) {
+	route("GET /v1/spaces", s.authorize(s.listDiscussionSpaces))
+	route("POST /v1/spaces", s.authorize(s.changeDiscussionSpaces))
+	route("GET /v1/spaces/{space}", s.authorize(s.readDiscussionSpace))
+	route("POST /v1/spaces/{space}", s.authorize(s.changeDiscussionSpace))
+}
+func discussionText(value string, maxRunes, maxBytes int, paragraph bool) (string, bool) {
+	value = strings.TrimSpace(value)
+	if !utf8.ValidString(value) || len(value) > maxBytes || utf8.RuneCountInString(value) < 1 || utf8.RuneCountInString(value) > maxRunes {
+		return "", false
+	}
+	for _, r := range value {
+		if unicode.IsControl(r) && !(paragraph && (r == '\n' || r == '\t')) {
+			return "", false
+		}
+		if (r >= 0x202A && r <= 0x202E) || (r >= 0x2066 && r <= 0x2069) {
+			return "", false
+		}
+	}
+	return value, true
+}
+func (s *service) listDiscussionSpaces(w http.ResponseWriter, r *http.Request) {
+	rows, err := s.db.QueryContext(r.Context(), `SELECT d.id,d.title,d.owner=p.id FROM discussion_spaces d
+ JOIN discussion_members m ON m.space=d.id JOIN profiles p ON p.id=m.member
+ WHERE p.owner=? ORDER BY d.id DESC LIMIT 200`, active(r).owner)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	defer rows.Close()
+	spaces := []discussionSpace{}
+	for rows.Next() {
+		var d discussionSpace
+		if err := rows.Scan(&d.ID, &d.Title, &d.Owner); err != nil {
+			internal(w, err)
+			return
+		}
+		spaces = append(spaces, d)
+	}
+	if err = rows.Err(); err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, map[string]any{"spaces": spaces})
+}
+func (s *service) changeDiscussionSpaces(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Action string `json:"action"`
+		Title  string `json:"title"`
+		Invite string `json:"invite"`
+	}
+	if !readJSON(w, r, 2048, &in) {
+		return
+	}
+	owner := active(r).owner
+	if !s.limit(w, r, "space-create-join:"+owner, 30, 3600) {
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	defer tx.Rollback()
+	var actor int
+	if err = tx.QueryRowContext(ctx, `SELECT id FROM profiles WHERE owner=?`, owner).Scan(&actor); err != nil {
+		internal(w, err)
+		return
+	}
+	var out discussionSpace
+	status := http.StatusCreated
+	switch in.Action {
+	case "create":
+		title, ok := discussionText(in.Title, 64, 256, false)
+		if !ok {
+			reject(w, 400, "invalid_space_title")
+			return
+		}
+		var count int
+		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM discussion_spaces WHERE owner=?`, actor).Scan(&count); err != nil {
+			internal(w, err)
+			return
+		}
+		if count >= 20 {
+			reject(w, 409, "space_limit")
+			return
+		}
+		code := base64.RawURLEncoding.EncodeToString(random(18))
+		digest := sha256.Sum256([]byte(code))
+		result, err := tx.ExecContext(ctx, `INSERT INTO discussion_spaces(owner,title,invite_hash,invite_sealed,created) VALUES(?,?,?,x'',?)`, actor, title, digest[:], s.stamp())
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		id, err := result.LastInsertId()
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		sealed := s.sealSecret(fmt.Sprintf("discussion-invite:%d", id), []byte(code))
+		if _, err = tx.ExecContext(ctx, `UPDATE discussion_spaces SET invite_sealed=? WHERE id=?`, sealed, id); err != nil {
+			internal(w, err)
+			return
+		}
+		out = discussionSpace{ID: id, Title: title, Owner: true, Invite: code}
+	case "join":
+		code := strings.TrimSpace(in.Invite)
+		raw, e := base64.RawURLEncoding.Strict().DecodeString(code)
+		if e != nil || len(raw) != 18 || len(code) != 24 {
+			reject(w, 404, "space_invite_invalid")
+			return
+		}
+		digest := sha256.Sum256([]byte(code))
+		err = tx.QueryRowContext(ctx, `SELECT id,title,owner=? FROM discussion_spaces WHERE invite_hash=?`, actor, digest[:]).Scan(&out.ID, &out.Title, &out.Owner)
+		if errors.Is(err, sql.ErrNoRows) {
+			reject(w, 404, "space_invite_invalid")
+			return
+		}
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		status = http.StatusOK
+	default:
+		reject(w, 400, "invalid_space_action")
+		return
+	}
+	var memberships int
+	if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM discussion_members WHERE member=? AND space<>?`, actor, out.ID).Scan(&memberships); err != nil {
+		internal(w, err)
+		return
+	}
+	if memberships >= 200 {
+		reject(w, 409, "space_membership_limit")
+		return
+	}
+	if _, err = tx.ExecContext(ctx, `INSERT INTO discussion_members(space,member) VALUES(?,?) ON CONFLICT DO NOTHING`, out.ID, actor); err != nil {
+		internal(w, err)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, status, out)
+}
+
+type discussionQuery interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}
+
+func discussionMember(ctx context.Context, q discussionQuery, space int64, username string) (discussionSpace, int, []byte, error) {
+	var d discussionSpace
+	var actor int
+	var invite []byte
+	err := q.QueryRowContext(ctx, `SELECT d.id,d.title,d.owner=p.id,p.id,d.invite_sealed FROM discussion_spaces d
+ JOIN discussion_members m ON d.id=m.space JOIN profiles p ON p.id=m.member
+ WHERE d.id=? AND p.owner=?`, space, username).Scan(&d.ID, &d.Title, &d.Owner, &actor, &invite)
+	return d, actor, invite, err
+}
+func discussionID(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, err := strconv.ParseInt(r.PathValue("space"), 10, 64)
+	if err != nil || id < 1 {
+		reject(w, 404, "space_unavailable")
+		return 0, false
+	}
+	return id, true
+}
+func discussionError(w http.ResponseWriter, err error) {
+	if errors.Is(err, sql.ErrNoRows) {
+		reject(w, 404, "space_unavailable")
+		return
+	}
+	internal(w, err)
+}
+func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
+	id, ok := discussionID(w, r)
+	if !ok {
+		return
+	}
+	topic, before := int64(0), int64(0)
+	for name, dst := range map[string]*int64{"topic": &topic, "before": &before} {
+		if v := r.URL.Query().Get(name); v != "" {
+			n, err := strconv.ParseInt(v, 10, 64)
+			if err != nil || n < 0 {
+				reject(w, 400, "invalid_space_page")
+				return
+			}
+			*dst = n
+		}
+	}
+	ctx := r.Context()
+	// A single snapshot prevents access and pagination from racing.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	defer tx.Rollback()
+	d, _, invite, err := discussionMember(ctx, tx, id, active(r).owner)
+	if err != nil {
+		discussionError(w, err)
+		return
+	}
+	if d.Owner {
+		value, err := s.openSecret(fmt.Sprintf("discussion-invite:%d", id), invite)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		d.Invite = string(value)
+	}
+	if topic > 0 {
+		var one int
+		if err = tx.QueryRowContext(ctx, `SELECT 1 FROM discussion_topics WHERE space=? AND id=?`, id, topic).Scan(&one); err != nil {
+			discussionError(w, err)
+			return
+		}
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id,title FROM discussion_topics WHERE space=? ORDER BY id LIMIT 50`, id)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	topics := []discussionTopic{}
+	for rows.Next() {
+		var item discussionTopic
+		if err = rows.Scan(&item.ID, &item.Title); err != nil {
+			rows.Close()
+			internal(w, err)
+			return
+		}
+		topics = append(topics, item)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	rows, err = tx.QueryContext(ctx, `SELECT a.id,p.owner,a.body,a.created FROM discussion_posts a
+ JOIN profiles p ON p.id=a.writer WHERE a.space=? AND a.topic=? AND (?=0 OR a.id<?) ORDER BY a.id DESC LIMIT 51`, id, topic, before, before)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	posts := []discussionPost{}
+	for rows.Next() {
+		var item discussionPost
+		var sealed []byte
+		if err = rows.Scan(&item.ID, &item.Username, &sealed, &item.Created); err != nil {
+			rows.Close()
+			internal(w, err)
+			return
+		}
+		raw, err := s.openSecret(fmt.Sprintf("discussion-post:%d", item.ID), sealed)
+		if err != nil {
+			rows.Close()
+			internal(w, err)
+			return
+		}
+		item.Body = string(raw)
+		posts = append(posts, item)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	var next int64
+	if len(posts) > 50 {
+		posts = posts[:50]
+		next = posts[len(posts)-1].ID
+	}
+	if err = tx.Commit(); err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, map[string]any{"space": d, "topics": topics, "posts": posts, "next": next})
+}
+func (s *service) changeDiscussionSpace(w http.ResponseWriter, r *http.Request) {
+	id, ok := discussionID(w, r)
+	if !ok {
+		return
+	}
+	var in struct {
+		Action string `json:"action"`
+		Title  string `json:"title"`
+		Topic  int64  `json:"topic"`
+		Body   string `json:"body"`
+		Nonce  string `json:"nonce"`
+	}
+	if !readJSON(w, r, 32<<10, &in) {
+		return
+	}
+	name := active(r).owner
+	if !s.limit(w, r, "space-action:"+name, 100, 60) {
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	defer tx.Rollback()
+	d, actor, _, err := discussionMember(ctx, tx, id, name)
+	if err != nil {
+		discussionError(w, err)
+		return
+	}
+	now := s.stamp()
+	var result any
+	status := http.StatusCreated
+	switch in.Action {
+	case "topic":
+		title, ok := discussionText(in.Title, 80, 320, false)
+		if !ok {
+			reject(w, 400, "invalid_space_title")
+			return
+		}
+		var count int
+		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM discussion_topics WHERE space=?`, id).Scan(&count); err != nil {
+			internal(w, err)
+			return
+		}
+		if count >= 50 {
+			reject(w, 409, "space_topics_limit")
+			return
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO discussion_topics(space,title,writer,created) VALUES(?,?,?,?)`, id, title, actor, now)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		child, err := res.LastInsertId()
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		result = discussionTopic{ID: child, Title: title}
+	case "post":
+		body, ok := discussionText(in.Body, 4096, 8192, true)
+		if !ok || in.Topic < 0 || !messageIDPattern.MatchString(in.Nonce) {
+			reject(w, 400, "invalid_space_post")
+			return
+		}
+		if in.Topic == 0 && !d.Owner {
+			reject(w, 403, "space_broadcast_owner_only")
+			return
+		}
+		if in.Topic > 0 {
+			var one int
+			if err = tx.QueryRowContext(ctx, `SELECT 1 FROM discussion_topics WHERE space=? AND id=?`, id, in.Topic).Scan(&one); err != nil {
+				discussionError(w, err)
+				return
+			}
+		}
+		var count int
+		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM discussion_posts WHERE space=?`, id).Scan(&count); err != nil {
+			internal(w, err)
+			return
+		}
+		if count >= 50_000 {
+			reject(w, 409, "space_posts_limit")
+			return
+		}
+		res, err := tx.ExecContext(ctx, `INSERT INTO discussion_posts(space,topic,writer,nonce,body,created)
+  VALUES(?,?,?,?,x'',?) ON CONFLICT(space,writer,nonce) DO NOTHING`, id, in.Topic, actor, in.Nonce, now)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		var post discussionPost
+		var priorTopic int64
+		var priorBody []byte
+		if err = tx.QueryRowContext(ctx, `SELECT id,topic,body,created FROM discussion_posts WHERE space=? AND writer=? AND nonce=?`, id, actor, in.Nonce).Scan(&post.ID, &priorTopic, &priorBody, &post.Created); err != nil {
+			internal(w, err)
+			return
+		}
+		tag := fmt.Sprintf("discussion-post:%d", post.ID)
+		if n == 1 {
+			if _, err = tx.ExecContext(ctx, `UPDATE discussion_posts SET body=? WHERE id=?`, s.sealSecret(tag, []byte(body)), post.ID); err != nil {
+				internal(w, err)
+				return
+			}
+		} else {
+			status = http.StatusOK
+			prior, err := s.openSecret(tag, priorBody)
+			if err != nil {
+				internal(w, err)
+				return
+			}
+			if priorTopic != in.Topic || string(prior) != body {
+				reject(w, 409, "space_nonce_conflict")
+				return
+			}
+		}
+		post.Body = body
+		post.Username = name
+		result = post
+	default:
+		reject(w, 400, "invalid_space_action")
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, status, result)
+}
