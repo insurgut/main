@@ -5,11 +5,15 @@ import android.os.Bundle
 import android.util.Log
 
 class NativeAudioSmoke : Activity() {
-    private var audio: YeChatNativeAudio? = null
+    // The emulator may recreate its Activity as its display config settles; keep the same test call.
+    private companion object {
+        var audio: YeChatNativeAudio? = null
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.decorView.post {
+            if (isDestroyed || audio != null) return@post
             try {
                 val stream = YeChatNativeAudio(
                     applicationContext, "ws://127.0.0.1:18891/voice", "test",
@@ -28,7 +32,10 @@ class NativeAudioSmoke : Activity() {
     }
 
     override fun onDestroy() {
-        audio?.close()
+        if (isFinishing) {
+            audio?.close()
+            audio = null
+        }
         super.onDestroy()
     }
 }
