@@ -181,10 +181,10 @@ index 434da74..f3c188a 100644
  private const val ANDROID_NAMESPACE = "http://schemas.android.com/apk/res/android"
 +internal const val DEFAULT_APP_LANGUAGE = "ru"
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/LinkNavigation.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/LinkNavigation.kt
-index 8f684e6..5223cc4 100644
+index 8f684e6..e25efed 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/LinkNavigation.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/LinkNavigation.kt
-@@ -22,7 +22,7 @@ import dev.kyralabs.pingogram.core.navigation.ChatFoldersRoute
+@@ -22,14 +22,14 @@ import dev.kyralabs.pingogram.core.navigation.ChatFoldersRoute
  import dev.kyralabs.pingogram.core.navigation.ChatInviteRoute
  import dev.kyralabs.pingogram.core.navigation.ChatRoute
  import dev.kyralabs.pingogram.core.navigation.DataStorageRoute
@@ -193,6 +193,14 @@ index 8f684e6..5223cc4 100644
  import dev.kyralabs.pingogram.core.navigation.LanguageRoute
  import dev.kyralabs.pingogram.core.navigation.MiniAppRoute
  import dev.kyralabs.pingogram.core.navigation.MyQrCodeRoute
+ import dev.kyralabs.pingogram.core.navigation.NewChatRoute
+ import dev.kyralabs.pingogram.core.navigation.NotificationSettingsRoute
+ import dev.kyralabs.pingogram.core.navigation.OauthLoginRoute
+-import dev.kyralabs.pingogram.core.navigation.PrivacySecurityRoute
++import dev.kyralabs.pingogram.core.navigation.YeChatPrivacyRoute
+ import dev.kyralabs.pingogram.core.navigation.ProxyLinkRoute
+ import dev.kyralabs.pingogram.core.navigation.QrLoginRoute
+ import dev.kyralabs.pingogram.core.navigation.SettingsChatsRoute
 @@ -106,7 +106,7 @@ internal fun NavHostController.openLinkTarget(
          is LinkTarget.BotStart -> openLinkedChat(LinkTarget.Chat(target.chatId), fromOutside, besideList)
          is LinkTarget.ChatInfo -> navigateToChatInfo(target.chatId)
@@ -202,6 +210,124 @@ index 8f684e6..5223cc4 100644
          LinkTarget.Contacts -> navigateToTopLevelDestination(TopLevelDestination.Contacts)
          is LinkTarget.Settings -> openSettings(target.page)
          is LinkTarget.NewChat -> navigate(NewChatRoute) { launchSingleTop = true }
+@@ -180,7 +180,7 @@ internal fun NavHostController.openSettings(page: SettingsPage?) {
+             SettingsPage.ActiveSessions -> ActiveSessionsRoute
+             SettingsPage.Language -> LanguageRoute
+             SettingsPage.Notifications -> NotificationSettingsRoute
+-            SettingsPage.PrivacyAndSecurity -> PrivacySecurityRoute
++            SettingsPage.PrivacyAndSecurity -> YeChatPrivacyRoute
+             SettingsPage.Chats -> SettingsChatsRoute
+         }
+     navigate(route) { launchSingleTop = true }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainPrivacyScreen.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainPrivacyScreen.kt
+new file mode 100644
+index 0000000..94fde1a
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainPrivacyScreen.kt
+@@ -0,0 +1,103 @@
++package dev.kyralabs.pingogram.navigation
++
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.padding
++import androidx.compose.material3.CircularProgressIndicator
++import androidx.compose.material3.ExperimentalMaterial3Api
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.ListItem
++import androidx.compose.material3.Scaffold
++import androidx.compose.material3.SnackbarHost
++import androidx.compose.material3.SnackbarHostState
++import androidx.compose.material3.Switch
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.material3.TopAppBar
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableIntStateOf
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.unit.dp
++import dev.kyralabs.pingogram.core.ui.R as UiR
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.launch
++
++@OptIn(ExperimentalMaterial3Api::class)
++@Composable
++internal fun MainPrivacyScreen(
++    onBack: () -> Unit,
++    onPassword: () -> Unit,
++    onDevices: () -> Unit,
++    onPasscode: () -> Unit,
++    onLockedChats: () -> Unit,
++) {
++    val relay = activeMainRelay()
++    val snackbar = remember { SnackbarHostState() }
++    val scope = rememberCoroutineScope()
++    var showOnline by remember(relay) { mutableStateOf<Boolean?>(null) }
++    var saving by remember { mutableStateOf(false) }
++    var failed by remember { mutableStateOf(false) }
++    var attempt by remember { mutableIntStateOf(0) }
++    LaunchedEffect(relay, attempt) {
++        failed = false
++        try {
++            showOnline = checkNotNull(relay).onlineVisibility()
++        } catch (cancelled: CancellationException) {
++            throw cancelled
++        } catch (_: Exception) {
++            failed = true
++        }
++    }
++    Scaffold(
++        topBar = {
++            TopAppBar(
++                title = { Text("Конфиденциальность") },
++                navigationIcon = {
++                    IconButton(onClick = onBack) { Icon(painterResource(UiR.drawable.ic_arrow_back), "Назад") }
++                },
++            )
++        },
++        snackbarHost = { SnackbarHost(snackbar) },
++    ) { padding ->
++        Column(Modifier.padding(padding)) {
++            when {
++                failed -> TextButton(onClick = { attempt++ }) { Text("Повторить загрузку") }
++                showOnline == null -> CircularProgressIndicator(Modifier.padding(16.dp))
++                else -> ListItem(
++                    headlineContent = { Text("Показывать, когда я в сети") },
++                    trailingContent = {
++                        Switch(
++                            checked = showOnline == true,
++                            enabled = !saving,
++                            onCheckedChange = { checked ->
++                                saving = true
++                                scope.launch {
++                                    try {
++                                        showOnline = checkNotNull(relay).setOnlineVisibility(checked)
++                                    } catch (cancelled: CancellationException) {
++                                        throw cancelled
++                                    } catch (_: Exception) {
++                                        snackbar.showSnackbar("Не удалось сохранить настройку")
++                                    } finally {
++                                        saving = false
++                                    }
++                                }
++                            },
++                        )
++                    },
++                )
++            }
++            TextButton(onClick = onPassword) { Text("Облачный пароль") }
++            TextButton(onClick = onDevices) { Text("Устройства") }
++            TextButton(onClick = onPasscode) { Text("Код-пароль приложения") }
++            TextButton(onClick = onLockedChats) { Text("Заблокированные чаты") }
++        }
++    }
++}
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
 new file mode 100644
 index 0000000..b72bd42
@@ -1016,22 +1142,27 @@ index 499e63b..aad1b70 100644
  
  /** Pushes the profile of user [userId], unless it is shown already. */
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
-index 40b7d47..a551fb2 100644
+index 40b7d47..32559ba 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
-@@ -2,6 +2,11 @@ package dev.kyralabs.pingogram.navigation
+@@ -2,6 +2,16 @@ package dev.kyralabs.pingogram.navigation
  
  import androidx.navigation.NavGraphBuilder
  import androidx.navigation.NavHostController
 +import androidx.navigation.compose.composable
++import dev.kyralabs.pingogram.core.navigation.ActiveSessionsRoute
 +import dev.kyralabs.pingogram.core.navigation.EditProfileRoute
++import dev.kyralabs.pingogram.core.navigation.LockedChatsRoute
++import dev.kyralabs.pingogram.core.navigation.PasscodeLockRoute
++import dev.kyralabs.pingogram.core.navigation.PrivacySecurityRoute
 +import dev.kyralabs.pingogram.core.navigation.ProfileRoute
 +import dev.kyralabs.pingogram.core.navigation.TwoStepVerificationRoute
 +import dev.kyralabs.pingogram.core.navigation.YeChatCloudPasswordRoute
++import dev.kyralabs.pingogram.core.navigation.YeChatPrivacyRoute
  import dev.kyralabs.pingogram.feature.calls.navigation.recentCallsScreen
  import dev.kyralabs.pingogram.feature.scanner.ScanPurpose
  import dev.kyralabs.pingogram.feature.scanner.navigation.navigateToQrScanner
-@@ -15,7 +20,16 @@ import dev.kyralabs.pingogram.feature.settings.navigation.settingsScreen
+@@ -15,7 +25,17 @@ import dev.kyralabs.pingogram.feature.settings.navigation.settingsScreen
   * Settings home opens too.
   */
  internal fun NavGraphBuilder.settings(navController: NavHostController) {
@@ -1040,6 +1171,7 @@ index 40b7d47..a551fb2 100644
 +        val destination = when (route) {
 +            EditProfileRoute -> ProfileRoute(0)
 +            TwoStepVerificationRoute -> YeChatCloudPasswordRoute
++            PrivacySecurityRoute -> YeChatPrivacyRoute
 +            else -> route
 +        }
 +        navController.navigate(destination) {
@@ -1049,10 +1181,19 @@ index 40b7d47..a551fb2 100644
      val scanQrCode = { forDeviceLogin: Boolean ->
          navController.navigateToQrScanner(if (forDeviceLogin) ScanPurpose.DeviceLogin else ScanPurpose.Any)
      }
-@@ -27,6 +41,9 @@ internal fun NavGraphBuilder.settings(navController: NavHostController) {
+@@ -27,6 +47,18 @@ internal fun NavGraphBuilder.settings(navController: NavHostController) {
          onTwoStepVerificationDone = { navController.popBackStackAfterTwoStepVerification(it) },
          onScanQrCode = scanQrCode,
      )
++    composable<YeChatPrivacyRoute> {
++        MainPrivacyScreen(
++            onBack = { navController.popBackStack() },
++            onPassword = { open(YeChatCloudPasswordRoute) },
++            onDevices = { open(ActiveSessionsRoute) },
++            onPasscode = { open(PasscodeLockRoute) },
++            onLockedChats = { open(LockedChatsRoute) },
++        )
++    }
 +    composable<YeChatCloudPasswordRoute> {
 +        MainProfileCardRoute(userId = null, onBack = { navController.popBackStack() }, onChat = {}, openPassword = true)
 +    }
@@ -1060,7 +1201,7 @@ index 40b7d47..a551fb2 100644
      recentCallsScreen(onBack = { navController.popBackStack() })
  }
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
-index d922699..899dbf8 100644
+index d922699..2e15df8 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
 @@ -58,6 +58,7 @@ import dev.kyralabs.pingogram.core.ui.component.LocalMiniAppSettingsLauncher
@@ -1071,16 +1212,15 @@ index d922699..899dbf8 100644
  import dev.kyralabs.pingogram.core.ui.component.LocalRecentCallsLauncher
  import dev.kyralabs.pingogram.core.ui.component.LocalTabReselection
  import dev.kyralabs.pingogram.core.ui.component.LocalWebViewUpdateLauncher
-@@ -71,8 +72,6 @@ import dev.kyralabs.pingogram.core.ui.preview.PingogramPreviews
+@@ -71,7 +72,6 @@ import dev.kyralabs.pingogram.core.ui.preview.PingogramPreviews
  import dev.kyralabs.pingogram.core.ui.transition.LocalSharedTransitionScope
  import dev.kyralabs.pingogram.core.ui.transition.ProvideSharedTransitionScope
  import dev.kyralabs.pingogram.feature.auth.ui.AuthProgressScreen
 -import dev.kyralabs.pingogram.feature.calls.navigation.navigateToRecentCalls
--import dev.kyralabs.pingogram.feature.chat.navigation.navigateToBookmarks
+ import dev.kyralabs.pingogram.feature.chat.navigation.navigateToBookmarks
  import dev.kyralabs.pingogram.feature.chat.navigation.navigateToPinnedMessages
  import dev.kyralabs.pingogram.feature.chat.ui.pinned.LocalPinnedMessagesLauncher
- import dev.kyralabs.pingogram.feature.chat.ui.share.ShareInbox
-@@ -80,7 +79,6 @@ import dev.kyralabs.pingogram.feature.chats.navigation.ChatListHeaderActions
+@@ -80,7 +80,6 @@ import dev.kyralabs.pingogram.feature.chats.navigation.ChatListHeaderActions
  import dev.kyralabs.pingogram.feature.chats.navigation.GlobalSearchState
  import dev.kyralabs.pingogram.feature.chats.navigation.navigateToDownloads
  import dev.kyralabs.pingogram.feature.chats.navigation.rememberGlobalSearchState
@@ -1088,30 +1228,29 @@ index d922699..899dbf8 100644
  import dev.kyralabs.pingogram.feature.feedback.navigation.navigateToFeedback
  import dev.kyralabs.pingogram.feature.profile.navigation.navigateToPollStatistics
  import dev.kyralabs.pingogram.link.LinkDispatcher
-@@ -195,10 +193,8 @@ fun PingogramApp(
+@@ -195,10 +194,9 @@ fun PingogramApp(
      val chatComing = rememberChatComing(chatToOpen, shareToOpen)
      val newChatOpen by rememberNewChatOpen(navController)
      val openNewChat = remember(navController) { { navController.navigate(NewChatRoute) { launchSingleTop = true } } }
 -    val openNewContact = remember(navController) { { navController.navigateToNewContact() } }
-+    val openNewContact = openSearch
-     val openFeedback = remember(navController) { { navController.navigateToFeedback() } }
+-    val openFeedback = remember(navController) { { navController.navigateToFeedback() } }
 -    val openRecentCalls = remember(navController) { { navController.navigateToRecentCalls() } }
--    val openBookmarks = remember(navController) { { navController.navigateToBookmarks() } }
++    val openNewContact = openSearch
+     val openBookmarks = remember(navController) { { navController.navigateToBookmarks() } }
++    val openFeedback = remember(navController) { { navController.navigateToFeedback() } }
      val openDownloads = remember(navController) { { navController.navigateToDownloads() } }
      val openPollStatistics: (Long, Long) -> Unit =
          remember(navController) { { chatId, messageId -> navController.navigateToPollStatistics(chatId, messageId) } }
-@@ -241,8 +237,9 @@ fun PingogramApp(
+@@ -241,7 +239,8 @@ fun PingogramApp(
                              LocalNavigationBarVisibility provides navigationBarVisibility,
                              LocalTabReselection provides tabReselection,
                              LocalFeedbackLauncher provides openFeedback,
 -                            LocalRecentCallsLauncher provides openRecentCalls,
--                            LocalBookmarksLauncher provides openBookmarks,
 +                            LocalPrivateChatBackend provides true,
 +                            LocalRecentCallsLauncher provides null,
-+                            LocalBookmarksLauncher provides null,
+                             LocalBookmarksLauncher provides openBookmarks,
                              LocalDownloadsLauncher provides openDownloads,
                              LocalPollStatisticsLauncher provides openPollStatistics,
-                             LocalPinnedMessagesLauncher provides openPinnedMessages,
 diff --git a/app/src/main/res/drawable/ic_launcher_foreground.xml b/app/src/main/res/drawable/ic_launcher_foreground.xml
 index 13fa269..9fda52d 100644
 --- a/app/src/main/res/drawable/ic_launcher_foreground.xml
@@ -1228,15 +1367,18 @@ index eb3091b..e5932eb 100644
              pluginManager.withPlugin("com.android.application") {
                  extensions.configure<ApplicationExtension> {
 diff --git a/core/navigation/src/main/kotlin/dev/kyralabs/pingogram/core/navigation/MainRoutes.kt b/core/navigation/src/main/kotlin/dev/kyralabs/pingogram/core/navigation/MainRoutes.kt
-index fee339c..f59d8e0 100644
+index fee339c..97997da 100644
 --- a/core/navigation/src/main/kotlin/dev/kyralabs/pingogram/core/navigation/MainRoutes.kt
 +++ b/core/navigation/src/main/kotlin/dev/kyralabs/pingogram/core/navigation/MainRoutes.kt
-@@ -332,6 +332,9 @@ data class PrivacyExceptionsRoute(
+@@ -332,6 +332,12 @@ data class PrivacyExceptionsRoute(
  @Serializable
  data object TwoStepVerificationRoute
  
 +@Serializable
 +data object YeChatCloudPasswordRoute
++
++@Serializable
++data object YeChatPrivacyRoute
 +
  /**
   * One of 2-step verification's flows (setting, changing or removing the password, the recovery email, a forgotten
@@ -1323,10 +1465,10 @@ index 8943013..239a0cf 100644
      fun parametersProvider(provider: AndroidTdlibParametersProvider): TdlibParametersProvider
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
 new file mode 100644
-index 0000000..b51185a
+index 0000000..f0d0a4a
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
-@@ -0,0 +1,1085 @@
+@@ -0,0 +1,1110 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -2078,22 +2220,42 @@ index 0000000..b51185a
 +        while (pending.length() > 0) {
 +            val next = pending.getJSONObject(0)
 +            val batch = next.optJSONArray("items")
-+            if (batch == null) {
-+                confirmOutgoing(authorized("POST", "/v1/messages", next))
-+            } else {
-+                val sent = try {
-+                    authorized("POST", "/v1/messages/batch", next).getJSONArray("items").objects()
-+                } catch (error: Failure) {
-+                    if (error.status != 404 || error.code.isNotEmpty()) throw error
-+                    // Servers predating album batches can still deliver the encrypted items.
-+                    batch.objects().map { authorized("POST", "/v1/messages", it) }
++            try {
++                if (batch == null) confirmOutgoing(authorized("POST", "/v1/messages", next))
++                else flushAlbum(next, batch)
++            } catch (error: Failure) {
++                if (error.status in setOf(400, 403, 404, 409, 413, 422) && error.code.isNotEmpty()) {
++                    val rejected = batch?.objects() ?: listOf(next)
++                    for (item in rejected) {
++                        val history = peers.node(item.getString("recipient")).node("history")
++                        val id = item.getString("client_id")
++                        if (history.optJSONObject(id)?.optBoolean("pending") == true) history.remove(id)
++                    }
++                    pending.remove(0)
++                    save()
 +                }
-+                check(sent.map { it.getString("client_id") } == batch.objects().map { it.getString("client_id") })
-+                sent.forEach(::confirmOutgoing)
++                throw error
 +            }
 +            pending.remove(0)
 +            save()
 +        }
++    }
++
++    private fun flushAlbum(next: JSONObject, batch: JSONArray) {
++        val items = batch.objects()
++        val sent = try {
++            authorized("POST", "/v1/messages/batch", next).getJSONArray("items").objects()
++        } catch (error: Failure) {
++            if (error.status != 404 || error.code.isNotEmpty()) throw error
++            // The previous server can deliver each encrypted album item separately.
++            for (item in items) {
++                confirmOutgoing(authorized("POST", "/v1/messages", item))
++                save()
++            }
++            return
++        }
++        check(sent.map { it.getString("client_id") } == items.map { it.getString("client_id") })
++        sent.forEach(::confirmOutgoing)
 +    }
 +
 +    private fun confirmOutgoing(reply: JSONObject) {
@@ -2255,7 +2417,12 @@ index 0000000..b51185a
 +            account.put("chat_mutes", mutes)
 +            dirty = true
 +        }
-+        result.optJSONArray("chat_unread")?.let { entries ->
++        val remoteUnread = result.optJSONArray("chat_unread")
++        if (remoteUnread == null && account.has("server_unread")) {
++            account.remove("server_unread")
++            dirty = true
++        }
++        remoteUnread?.let { entries ->
 +            val unread = JSONObject()
 +            for (index in 0 until entries.length()) unread.put(entries.getString(index), true)
 +            if (!account.has("server_unread") || unread.toString() != account.node("chat_unread").toString()) {
@@ -2519,10 +2686,10 @@ index 0000000..4c25c6e
 +}.orEmpty()
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
 new file mode 100644
-index 0000000..bdcd472
+index 0000000..2e4bea4
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
-@@ -0,0 +1,816 @@
+@@ -0,0 +1,837 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -2575,6 +2742,7 @@ index 0000000..bdcd472
 +    @Inject constructor(@ApplicationContext context: Context) : this(context, 0, { true })
 +
 +    private val relay = MainClient(context.applicationContext, slot)
++    private val accountFile = File(context.filesDir, "account-v3-$slot")
 +    private val media = MainRelayMedia(context.applicationContext, slot, relay)
 +    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 +    private val lock = Mutex()
@@ -2643,6 +2811,14 @@ index 0000000..bdcd472
 +
 +    suspend fun finishRegistration(enrollment: Enrollment, code: String) = onRelay {
 +        completeLogin(relay.activate(enrollment, code))
++    }
++
++    suspend fun onlineVisibility(): Boolean = onRelay {
++        relay.updateSelf().also { publish(it) }.me.showOnline
++    }
++
++    suspend fun setOnlineVisibility(visible: Boolean): Boolean = onRelay {
++        relay.presence(visible).also { publish(it) }.me.showOnline
 +    }
 +
 +    suspend fun profileCard(userId: Long?): ProfileCardData = onRelay {
@@ -2835,6 +3011,15 @@ index 0000000..bdcd472
 +        }
 +        if (view == null) return TdApi.Error(401, "Войди в аккаунт")
 +        return when (function) {
++            is TdApi.GetStorageStatisticsFast -> media.storageStatistics(accountFile.length())
++            is TdApi.OptimizeStorage -> {
++                val deleted = media.optimize(function, view)
++                for (file in media.takeChangedFiles()) events.emit(TdApi.UpdateFile(file))
++                if (function.returnDeletedFileStatistics) deleted else {
++                    val current = media.storageStatistics(accountFile.length())
++                    TdApi.StorageStatistics(current.filesSize, current.fileCount, emptyArray())
++                }
++            }
 +            is TdApi.GetMe -> userFor(view.me.id.toLong(),view.me.username,view.me,media)
 +            is TdApi.GetActiveSessions -> TdApi.Sessions(
 +                relay.sessions().map { entry ->
@@ -2945,8 +3130,11 @@ index 0000000..bdcd472
 +            is TdApi.GetTopChats -> view.listChats(TdApi.ChatListMain(), function.limit)
 +            is TdApi.GetContacts -> view.listKnownPeople("")
 +            is TdApi.SearchContacts -> view.listKnownPeople(function.query, function.limit)
++            is TdApi.GetArchiveChatListSettings -> TdApi.ArchiveChatListSettings(false, false, false)
 +            is TdApi.GetRecommendedChatFolders -> TdApi.RecommendedChatFolders(emptyArray())
 +            is TdApi.GetChatScheduledMessages -> TdApi.Messages(0, emptyArray())
++            is TdApi.GetPublicPostSearchLimits -> TdApi.PublicPostSearchLimits(0, 0, 0, 0, false)
++            is TdApi.SearchPublicPosts -> TdApi.FoundPublicPosts(emptyArray(), "", TdApi.PublicPostSearchLimits(0, 0, 0, 0, false), false)
 +            is TdApi.GetChatSponsoredMessages -> TdApi.SponsoredMessages(emptyArray(), 0)
 +            is TdApi.GetChatActiveStories -> TdApi.ChatActiveStories(function.chatId, TdApi.StoryListMain(), 0, false, 0, emptyArray())
 +            is TdApi.GetInstalledStickerSets -> TdApi.StickerSets(0, emptyArray())
@@ -2995,7 +3183,7 @@ index 0000000..bdcd472
 +                ?.let { view.messageFor(function.chatId, it, media) } ?: TdApi.Error(404, "Сообщение недоступно")
 +            is TdApi.ReadChatList -> {
 +                if (view.chatStateAvailable) {
-+                    val peers = view.listChats(function.chatList, Int.MAX_VALUE).chatIds.mapNotNull(view::handleFor)
++                    val peers = view.listChats(function.chatList, Int.MAX_VALUE).chatIds.asList().mapNotNull(view::handleFor)
 +                    for (batch in peers.chunked(100)) publish(relay.markFoldersRead(batch))
 +                }
 +                TdApi.Ok()
@@ -3068,7 +3256,7 @@ index 0000000..bdcd472
 +                val start = (function.offset.toIntOrNull() ?: 0).coerceIn(0, reactions.size)
 +                val page = reactions.drop(start).take(function.limit.coerceAtLeast(0)).map { reaction ->
 +                    val sender = if (reaction.mine) view.me.id.toLong() else function.chatId
-+                    TdApi.AddedReaction(TdApi.ReactionTypeEmoji(reaction.emoji), TdApi.MessageSenderUser(sender), false, 0)
++                    TdApi.AddedReaction(TdApi.ReactionTypeEmoji(reaction.emoji), TdApi.MessageSenderUser(sender), reaction.mine, 0)
 +                }
 +                TdApi.AddedReactions(reactions.size, page.toTypedArray(),
 +                    (start + page.size).takeIf { page.isNotEmpty() && it < reactions.size }?.toString().orEmpty())
@@ -3341,10 +3529,10 @@ index 0000000..bdcd472
 +}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt
 new file mode 100644
-index 0000000..8287f46
+index 0000000..50594f2
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,181 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -3439,8 +3627,52 @@ index 0000000..8287f46
 +        return describe(id, attachment)
 +    }
 +
++    fun storageStatistics(databaseSize: Long): TdApi.StorageStatisticsFast {
++        val stored = cache.listFiles().orEmpty().filter(File::isFile)
++        return TdApi.StorageStatisticsFast(stored.sumOf { it.length() }, stored.size, databaseSize, 0, 0)
++    }
++
++    fun optimize(request: TdApi.OptimizeStorage, view: AccountView): TdApi.StorageStatistics {
++        val allowed = request.chatIds.toSet()
++        val excluded = request.excludeChatIds.toSet()
++        val owners = view.history.flatMap { (peer, messages) ->
++            messages.mapNotNull { it.media?.optString("id")?.let { id -> id to view.idFor(peer) } }
++        }.toMap()
++        val age = System.currentTimeMillis()
++        val immunity = (if (request.immunityDelay >= 0) request.immunityDelay else 3600) * 1000L
++        val candidates = cache.listFiles().orEmpty().filter { file ->
++            val owner = owners[file.name]
++            file.isFile && attachmentId.matches(file.name) && owner !in excluded &&
++                (allowed.isEmpty() || owner in allowed) && age - file.lastModified() >= immunity
++        }.sortedBy { it.lastModified() }
++        var remainingSize = candidates.sumOf { it.length() }
++        var remainingCount = candidates.size
++        var deletedSize = 0L
++        var deletedCount = 0
++        for (file in candidates) {
++            val tooOld = request.ttl >= 0 && age - file.lastModified() >= request.ttl * 1000L
++            val tooLarge = request.size >= 0 && remainingSize > request.size
++            val tooMany = request.count >= 0 && remainingCount > request.count
++            if (!tooOld && !tooLarge && !tooMany) continue
++            val size = file.length()
++            if (file.delete()) {
++                remainingSize -= size
++                remainingCount--
++                deletedSize += size
++                deletedCount++
++                ids[file.name]?.let { id -> this.file(id)?.let(changedFiles::add) }
++            }
++        }
++        return TdApi.StorageStatistics(deletedSize, deletedCount, emptyArray())
++    }
++
++    private val changedFiles = mutableListOf<TdApi.File>()
++
++    fun takeChangedFiles(): List<TdApi.File> = changedFiles.toList().also { changedFiles.clear() }
++
 +    fun reset() {
 +        files.clear()
++        changedFiles.clear()
 +        ids.clear()
 +        avatars.clear()
 +        avatarIds.clear()
