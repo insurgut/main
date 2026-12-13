@@ -44,9 +44,9 @@ func TestChatState(t *testing.T) {
 	bob, _ := f.signup("bob", "")
 	eve, _ := f.signup("eve", "")
 	var first, second message
-	f.request("POST", "/v1/messages", alice, map[string]any{"recipient": "bob", "client_id": "chat-state-0001", "ciphertext": random(32)}, 201, &first)
-	f.request("POST", "/v1/messages", bob, map[string]any{"recipient": "alice", "client_id": "chat-state-0002", "ciphertext": random(32), "reply_to": first.Seq}, 201, &second)
-	f.request("POST", "/v1/messages", eve, map[string]any{"recipient": "bob", "client_id": "chat-state-0003", "ciphertext": random(32), "reply_to": first.Seq}, 404, nil)
+	f.request("POST", "/v1/messages", alice, map[string]any{"recipient": "bob", "client_id": "chat-state-test-0001", "ciphertext": random(32)}, 201, &first)
+	f.request("POST", "/v1/messages", bob, map[string]any{"recipient": "alice", "client_id": "chat-state-test-0002", "ciphertext": random(32), "reply_to": first.Seq}, 201, &second)
+	f.request("POST", "/v1/messages", eve, map[string]any{"recipient": "bob", "client_id": "chat-state-test-0003", "ciphertext": random(32), "reply_to": first.Seq}, 404, nil)
 	if second.ReplyTo != first.Seq {
 		t.Fatal("reply reference lost on send")
 	}
