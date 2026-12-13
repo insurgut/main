@@ -1,0 +1,36 @@
+name: yeчат 0.4.7 audio reconnect acceptance
+on:
+  push:
+    branches: [verify/yechat-audio-047]
+permissions:
+  contents: read
+jobs:
+  audio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kyra-labs/pingogram-android
+          ref: 5fdc6dfc8d19a695564015ca6982ab583ab5fc3b
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Exercise encrypted Android audio through an interrupted socket
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/zipball/$GITHUB_SHA" > overlay.zip
+          mkdir overlay
+          unzip -q overlay.zip -d overlay
+          (
+            cd upstream
+            git apply ../overlay/*/fork/main-connector.patch
+            for patch in ../overlay/*/fork/ru-*.patch; do git apply "$patch"; done
+          )
+          bash overlay/*/qa047/audio/run.sh overlay/*/qa047/audio upstream
