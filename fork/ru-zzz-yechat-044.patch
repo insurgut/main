@@ -849,10 +849,10 @@ index 0000000000000000000000000000000000000000..9ed632f542a3e651e7fb72c52d6fa414
 +    }
 +}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
-index 7e0a9246e80d970e5586a0eaecf601a59652f5b9..a7567b210fe4a78b3d8c0b906b4a8b6031fb4aa5 100644
+index 7e0a9246e80d970e5586a0eaecf601a59652f5b9..3269b6298d44f6caeacbd169d613e473e7893f68 100644
 --- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
-@@ -4,12 +4,14 @@ import android.Manifest
+@@ -4,15 +4,19 @@ import android.Manifest
  import android.annotation.SuppressLint
  import android.content.Context
  import android.content.pm.PackageManager
@@ -868,7 +868,12 @@ index 7e0a9246e80d970e5586a0eaecf601a59652f5b9..a7567b210fe4a78b3d8c0b906b4a8b60
  import android.os.Handler
  import android.os.Looper
  import android.os.Process
-@@ -42,16 +44,22 @@ class YeChatNativeAudio internal constructor(
++import android.os.SystemClock
++import android.util.Log
+ import java.nio.ByteBuffer
+ import java.nio.ByteOrder
+ import java.util.concurrent.ArrayBlockingQueue
+@@ -42,16 +46,22 @@ class YeChatNativeAudio internal constructor(
      sendKey: ByteArray,
      receiveKey: ByteArray,
  ) {
@@ -893,7 +898,7 @@ index 7e0a9246e80d970e5586a0eaecf601a59652f5b9..a7567b210fe4a78b3d8c0b906b4a8b60
      @Volatile private var socket: WebSocket? = null
      @Volatile private var recorder: AudioRecord? = null
      @Volatile private var speaker: AudioTrack? = null
-@@ -61,21 +69,16 @@ class YeChatNativeAudio internal constructor(
+@@ -61,21 +71,16 @@ class YeChatNativeAudio internal constructor(
  
      fun start(ready: () -> Unit, failed: () -> Unit) {
          check(started.compareAndSet(false, true) && !stopped.get())
@@ -922,7 +927,7 @@ index 7e0a9246e80d970e5586a0eaecf601a59652f5b9..a7567b210fe4a78b3d8c0b906b4a8b60
          val request = Request.Builder().url(endpoint)
              .header("Authorization", "Bearer $bearer").build()
          socket = voiceSockets.newWebSocket(request, object : WebSocketListener() {
-@@ -85,10 +88,22 @@ class YeChatNativeAudio internal constructor(
+@@ -85,10 +90,22 @@ class YeChatNativeAudio internal constructor(
                      return
                  }
                  captureWorker = Thread({
@@ -947,7 +952,7 @@ index 7e0a9246e80d970e5586a0eaecf601a59652f5b9..a7567b210fe4a78b3d8c0b906b4a8b60
                  }, "yechat-voice-playback").also { it.start() }
              }
  
-@@ -99,74 +114,130 @@ class YeChatNativeAudio internal constructor(
+@@ -99,103 +116,221 @@ class YeChatNativeAudio internal constructor(
                      speakerQueue.poll()
                      speakerQueue.offer(decoded)
                  }
@@ -1108,39 +1113,137 @@ index 7e0a9246e80d970e5586a0eaecf601a59652f5b9..a7567b210fe4a78b3d8c0b906b4a8b60
      }
  
 -    private fun playAudio() {
-+    private fun playAudio(rendered: () -> Unit) {
-         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-         val minBytes = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
-         check(minBytes > 0)
-         val player = AudioTrack.Builder()
+-        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+-        val minBytes = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+-        check(minBytes > 0)
+-        val player = AudioTrack.Builder()
 -            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
 -                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-+            .setAudioAttributes(yeChatCallAttributes())
-             .setAudioFormat(AudioFormat.Builder().setSampleRate(sampleRate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                 .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
-             .setBufferSizeInBytes(maxOf(minBytes, pcmFrameBytes * 3))
-@@ -176,6 +247,9 @@ class YeChatNativeAudio internal constructor(
-         try {
-             if (stopped.get()) return
-             check(player.state == AudioTrack.STATE_INITIALIZED)
-+            check(player.setVolume(1f) == AudioTrack.SUCCESS)
-+            val progress = YeChatPlaybackProgress()
-+            progress.observeHead(player.playbackHeadPosition)
-             player.play()
-             val samples = ShortArray(samplesPerFrame)
+-            .setAudioFormat(AudioFormat.Builder().setSampleRate(sampleRate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+-                .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+-            .setBufferSizeInBytes(maxOf(minBytes, pcmFrameBytes * 3))
+-            .setTransferMode(AudioTrack.MODE_STREAM)
+-            .build()
+-        speaker = player
+-        try {
+-            if (stopped.get()) return
+-            check(player.state == AudioTrack.STATE_INITIALIZED)
+-            player.play()
+-            val samples = ShortArray(samplesPerFrame)
++    private class PlaybackIssue(val phase: String, val status: Int? = null) : IllegalStateException()
++
++    private fun playAudio(rendered: () -> Unit) {
++        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
++        val nativeRate = runCatching {
++            manager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()
++        }.getOrNull()
++        val rates = yeChatPlaybackRates(sampleRate, nativeRate)
++        var pending: ByteArray? = null
++        var lastIssue: Exception? = null
++        for (rate in rates) {
++            // One bounded retry on a destroyed AudioTrack, then try the next hardware rate.
++            var retrySameRate = true
              while (!stopped.get()) {
-@@ -190,6 +264,10 @@ class YeChatNativeAudio internal constructor(
+-                val bytes = speakerQueue.poll(1, TimeUnit.SECONDS) ?: continue
+-                ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples)
+-                var offset = 0
+-                while (offset < samples.size && !stopped.get()) {
+-                    val count = player.write(samples, offset, samples.size - offset, AudioTrack.WRITE_BLOCKING)
+-                    if (count <= 0) {
+-                        if (stopped.get()) return
+-                        error("Audio playback unavailable")
++                var player: AudioTrack? = null
++                val resampler = YeChatPcmPlaybackResampler(samplesPerFrame, rate)
++                val source = ShortArray(samplesPerFrame)
++                var phase = "min_buffer"
++                try {
++                    val minimum = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
++                    if (minimum <= 0) throw PlaybackIssue(phase, minimum)
++                    phase = "build"
++                    val output = AudioTrack.Builder()
++                        .setAudioAttributes(yeChatCallAttributes())
++                        .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
++                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
++                        .setBufferSizeInBytes(maxOf(minimum, (rate / 50) * 2 * 3))
++                        .setTransferMode(AudioTrack.MODE_STREAM)
++                        .build()
++                    player = output
++                    speaker = output
++                    if (stopped.get()) return
++                    phase = "track_state"
++                    if (output.state != AudioTrack.STATE_INITIALIZED) throw PlaybackIssue(phase, output.state)
++                    // Unity is already the default. AudioTrack implementations may reject optional adjustments.
++                    val volume = runCatching { output.setVolume(1f) }.getOrNull()
++                    if (volume != AudioTrack.SUCCESS) {
++                        Log.w("YeChatNativeAudio", "Playback unity volume unchanged: rate=$rate status=$volume")
++                    }
++                    phase = "play"
++                    val progress = YeChatPlaybackProgress()
++                    var head = output.playbackHeadPosition
++                    progress.observeHead(head)
++                    output.play()
++                    if (output.playState != AudioTrack.PLAYSTATE_PLAYING) throw PlaybackIssue(phase, output.playState)
++                    var lastProgressAt: Long? = null
++                    phase = "write"
++                    while (!stopped.get()) {
++                        val frame = pending ?: speakerQueue.poll(160, TimeUnit.MILLISECONDS) ?: continue
++                        pending = frame
++                        ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(source)
++                        val samples = resampler.convert(source)
++                        val write = YeChatPlaybackWriteProgress()
++                        while (write.offset < samples.size && !stopped.get()) {
++                            val count = output.write(samples, write.offset, samples.size - write.offset, AudioTrack.WRITE_NON_BLOCKING)
++                            if (count < 0) throw PlaybackIssue(phase, count)
++                            if (count == 0) {
++                                if (!write.update(count, SystemClock.elapsedRealtime())) throw PlaybackIssue("write_stalled", count)
++                                Thread.sleep(5L)
++                            } else {
++                                write.update(count, SystemClock.elapsedRealtime())
++                            }
++                        }
++                        if (write.offset == samples.size) {
++                            pending = null
++                            progress.submittedAFrame()
++                            val now = SystemClock.elapsedRealtime()
++                            val newHead = output.playbackHeadPosition
++                            if (lastProgressAt == null || newHead != head) {
++                                lastProgressAt = now
++                                head = newHead
++                            }
++                            if (progress.observeHead(newHead)) rendered()
++                            if (now - lastProgressAt >= 950L) throw PlaybackIssue("render_head_stalled")
++                        }
++                    }
++                    return
++                } catch (error: Exception) {
++                    if (stopped.get()) return
++                    lastIssue = error
++                    val issue = error as? PlaybackIssue
++                    // Never log call IDs, account data, socket endpoints, audio values, or exception messages.
++                    Log.w("YeChatNativeAudio", "Playback attempt failed: phase=${issue?.phase ?: phase} rate=$rate status=${issue?.status} kind=${error.javaClass.simpleName}")
++                    if (issue?.status == AudioTrack.ERROR_DEAD_OBJECT && retrySameRate) {
++                        retrySameRate = false
++                    } else {
++                        break
                      }
-                     offset += count
+-                    offset += count
++                } finally {
++                    speaker = null
++                    runCatching { player?.stop() }
++                    runCatching { player?.release() }
                  }
-+                if (offset == samples.size) {
-+                    progress.submittedAFrame()
-+                    if (progress.observeHead(player.playbackHeadPosition)) rendered()
-+                }
              }
-         } finally {
-             speaker = null
-@@ -206,9 +284,6 @@ class YeChatNativeAudio internal constructor(
+-        } finally {
+-            speaker = null
+-            runCatching { player.stop() }
+-            player.release()
++            if (stopped.get()) return
+         }
++        throw lastIssue ?: PlaybackIssue("no_output_rate")
+     }
+ 
+     fun close() {
+@@ -206,9 +341,6 @@ class YeChatNativeAudio internal constructor(
          captureWorker?.interrupt()
          playbackWorker?.interrupt()
          speakerQueue.clear()
@@ -1151,6 +1254,61 @@ index 7e0a9246e80d970e5586a0eaecf601a59652f5b9..a7567b210fe4a78b3d8c0b906b4a8b60
 +        route.close()
      }
  }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatPcmPlayback.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatPcmPlayback.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..3f3fbac076cb8276dac461a5fd9c7d5a432d1839
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatPcmPlayback.kt
+@@ -0,0 +1,49 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++internal fun yeChatPlaybackRates(wireRate: Int, nativeRate: Int?): List<Int> =
++    listOfNotNull(wireRate, nativeRate?.takeIf { it in 16_000..96_000 && it % 50 == 0 }, 48_000, 44_100).distinct()
++
++/** 20ms wire PCM is always 16 kHz. A native playback rate may differ without changing pitch. */
++internal class YeChatPcmPlaybackResampler(private val wireSamples: Int, outputRate: Int) {
++    private val output = ShortArray(outputRate / 50)
++    private var previousTail: Short? = null
++
++    init {
++        require(wireSamples > 1 && outputRate in 16_000..96_000 && outputRate % 50 == 0)
++    }
++
++    fun convert(input: ShortArray): ShortArray {
++        require(input.size == wireSamples)
++        if (output.size == wireSamples) return input
++        val first = previousTail ?: input.first()
++        // One input sample delay at non-native rates permits continuous interpolation across packets.
++        for (i in output.indices) {
++            val position = i * wireSamples - output.size
++            val source = Math.floorDiv(position, output.size)
++            val fraction = Math.floorMod(position, output.size)
++            val left = if (source < 0) first.toInt() else input[source].toInt()
++            val right = input[source + 1].toInt()
++            output[i] = ((left * (output.size - fraction) + right * fraction) / output.size).toShort()
++        }
++        previousTail = input.last()
++        return output
++    }
++}
++
++/** Short writes resume where they stopped; a permanently zero-writing device must not hang the call. */
++internal class YeChatPlaybackWriteProgress(private val retryMillis: Long = 375L) {
++    var offset = 0
++        private set
++    private var noProgressSince: Long? = null
++
++    fun update(written: Int, now: Long): Boolean {
++        require(written >= 0)
++        if (written > 0) {
++            offset += written
++            noProgressSince = null
++            return true
++        }
++        val start = noProgressSince ?: now.also { noProgressSince = it }
++        return now - start < retryMillis
++    }
++}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatVoiceCall.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatVoiceCall.kt
 index 2708495df33b61d6bdb556b38fe6b4a94e978b45..98d28c1b54b42c1b71604c6e71b7c5a309468a4e 100644
 --- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatVoiceCall.kt
@@ -1231,6 +1389,60 @@ index 0000000000000000000000000000000000000000..781305dcaa3017707918465edbc7e8b7
 +        wrapping.observeHead(Int.MAX_VALUE)
 +        wrapping.submittedAFrame()
 +        assertTrue(wrapping.observeHead(Int.MIN_VALUE))
++    }
++}
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatPcmPlaybackTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatPcmPlaybackTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..c59ae8e7c3817439ada8b3602ff9fbe074f77636
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatPcmPlaybackTest.kt
+@@ -0,0 +1,48 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertSame
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class YeChatPcmPlaybackTest {
++    @Test
++    fun nativeRateFallbackIsOrderedAndBounded() {
++        assertEquals(listOf(16_000, 48_000, 44_100), yeChatPlaybackRates(16_000, 48_000))
++        assertEquals(listOf(16_000, 32_000, 48_000, 44_100), yeChatPlaybackRates(16_000, 32_000))
++        assertEquals(listOf(16_000, 48_000, 44_100), yeChatPlaybackRates(16_000, 192_000))
++        assertEquals(listOf(16_000, 48_000, 44_100), yeChatPlaybackRates(16_000, 0))
++    }
++
++    @Test
++    fun preservesTwentyMillisecondsAndDoesNotClipAcrossFrameBoundaries() {
++        val native = YeChatPcmPlaybackResampler(320, 16_000)
++        val input = ShortArray(320) { Short.MIN_VALUE }
++        assertSame(input, native.convert(input))
++        val output = YeChatPcmPlaybackResampler(320, 48_000)
++        assertEquals(960, output.convert(input).size)
++        assertTrue(output.convert(input).all { it == Short.MIN_VALUE })
++        val next = output.convert(ShortArray(320) { Short.MAX_VALUE })
++        assertEquals(Short.MIN_VALUE, next.first())
++        assertTrue(next[1] > next[0] && next[2] > next[1])
++        assertEquals(Short.MAX_VALUE, next[3])
++        assertEquals(882, YeChatPcmPlaybackResampler(320, 44_100).convert(input).size)
++    }
++
++    @Test
++    fun resumesPartialWritesAndTimesOutOnlyWithoutProgress() {
++        val write = YeChatPlaybackWriteProgress(retryMillis = 30)
++        assertTrue(write.update(0, 10))
++        assertTrue(write.update(0, 39))
++        assertFalse(write.update(0, 40))
++        assertTrue(write.update(11, 48))
++        assertEquals(11, write.offset)
++        assertTrue(write.update(0, 49))
++        assertTrue(write.update(0, 78))
++        assertTrue(write.update(20, 79))
++        assertEquals(31, write.offset)
++        assertTrue(write.update(0, 80))
++        assertFalse(write.update(0, 110))
 +    }
 +}
 diff --git a/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/history/RecentCallsScreen.kt b/feature/calls/src/main/kotlin/dev/kyralabs/pingogram/feature/calls/history/RecentCallsScreen.kt
