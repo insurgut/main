@@ -43,6 +43,7 @@ jobs:
           set -euo pipefail
           git apply --check ../release/server/release-0.4.7.patch
           git apply ../release/server/release-0.4.7.patch
+          git restore .github/workflows/server.yml
           go test -count=1 ./...
           go vet ./...
           work=$(mktemp -d)
@@ -73,7 +74,7 @@ jobs:
           for route in 7bc7 2cd7 3b6c b20c dd29/00000000000000000000000000000000; do
             test "$(curl -s --max-time 2 -H 'Host: relay.example' -o /dev/null -w '%{http_code}' "http://127.0.0.1:18042/v1/$route")" = 401
           done
-          git add -- README.md main.go run.py x.xz calls.go call_audio.go call_audio_test.go .github/workflows/server.yml
+          git add -- README.md main.go run.py x.xz calls.go call_audio.go call_audio_test.go
           git diff --cached --check
       - name: Publish the server-only commit for CtrlFree Git autodeploy
         working-directory: production
@@ -97,7 +98,7 @@ jobs:
                   return json.load(r)
           assert call("GET", "/git/ref/heads/main")["object"]["sha"] == expected, "main changed, no deploy"
           base = call("GET", "/git/commits/"+expected)["tree"]["sha"]
-          names = ["README.md","main.go","run.py","x.xz","calls.go","call_audio.go","call_audio_test.go",".github/workflows/server.yml"]
+          names = ["README.md","main.go","run.py","x.xz","calls.go","call_audio.go","call_audio_test.go"]
           items = []
           for name in names:
               data = base64.b64encode(Path(name).read_bytes()).decode()
