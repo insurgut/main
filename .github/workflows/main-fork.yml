@@ -1,9 +1,9 @@
-name: yeчат 0.4.7 APK
+name: yeчат 0.4.8 APK
 
 on:
   push:
     branches: [main-fork-build]
-    paths: ['fork/ru-zzzzzz-yechat-047.patch', '.github/workflows/main-fork.yml']
+    paths: ['fork/ru-zzzzzzz-yechat-048.patch.gz.b64', '.github/workflows/main-fork.yml']
 
 permissions:
   contents: read
@@ -40,19 +40,21 @@ jobs:
             [ -f "$patch" ] || continue
             git apply "$patch"
           done
+          set -o pipefail
+          base64 -d ../overlay/*/fork/ru-zzzzzzz-yechat-048.patch.gz.b64 | gzip -d | git apply
           printf 'TELEGRAM_API_ID=0\nTELEGRAM_API_HASH=00000000000000000000000000000000\n' > secrets.properties
-      - name: Confirm the 0.4.7 patch was applied
-        run: test -f overlay/*/fork/ru-zzzzzz-yechat-047.patch
+      - name: Confirm the 0.4.8 patch was applied
+        run: test -f overlay/*/fork/ru-zzzzzzz-yechat-048.patch.gz.b64
       - name: Assemble APK
         working-directory: upstream
-        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug -Pversion=0.4.7 --stacktrace --no-daemon
+        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug -Pversion=0.4.8 --stacktrace --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-0.4.7-arm64
+          name: yechat-0.4.8-arm64
           path: upstream/app/build/outputs/apk/foss/debug/*arm64-v8a*.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-0.4.7-x86_64-test
+          name: yechat-0.4.8-x86_64-test
           path: upstream/app/build/outputs/apk/foss/debug/*x86_64*.apk
           if-no-files-found: warn
