@@ -78,6 +78,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
         val client = MainClient(applicationContext)
         setContent {
             val dark = isSystemInDarkTheme()
@@ -297,6 +298,9 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
     mediaPreview?.let { MediaViewer(client, it) { mediaPreview = null } }
 
     Scaffold(
+        contentWindowInsets = if (view != null && page == "chat") {
+            ScaffoldDefaults.contentWindowInsets.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+        } else ScaffoldDefaults.contentWindowInsets,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
             if(view!=null && page!="chat" && page!="profile") {
@@ -830,9 +834,9 @@ private fun profilePreview(context:Context,uri:Uri):Bitmap? {
  val eject=remember(person.username){Animatable(0f)}
  val settle=remember(person.username){Animatable(0f)}
  val scroll=rememberScrollState()
- var editing by remember(person.username){mutableStateOf(false)}
+ var editing by remember(person.id){mutableStateOf(false)}
  var draftName by remember(person.username,person.nickname){mutableStateOf(person.nickname)}
- var draftHandle by remember(person.username){mutableStateOf(person.username)}
+ var draftHandle by remember(person.id){mutableStateOf(person.username)}
  var ax by remember(person.username,person.avatarX){mutableFloatStateOf(person.avatarX)};var ay by remember(person.username,person.avatarY){mutableFloatStateOf(person.avatarY)}
  var nx by remember(person.username,person.nameX){mutableFloatStateOf(person.nameX)};var ny by remember(person.username,person.nameY){mutableFloatStateOf(person.nameY)}
  var ux by remember(person.username,person.usernameX){mutableFloatStateOf(person.usernameX)};var uy by remember(person.username,person.usernameY){mutableFloatStateOf(person.usernameY)}
@@ -891,7 +895,7 @@ private fun profilePreview(context:Context,uri:Uri):Bitmap? {
  }
  Column(Modifier.fillMaxSize().verticalScroll(scroll)){
   BoxWithConstraints(
-   Modifier.fillMaxWidth().then(Modifier).padding(horizontal=12.dp,vertical=10.dp)
+   Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=10.dp)
     .graphicsLayer{
      alpha=eject.value
      translationY=(-70f*(1f-eject.value));scaleX=.78f+.22f*settle.value;scaleY=.78f+.22f*settle.value;rotationZ=-4f*(1f-settle.value)
