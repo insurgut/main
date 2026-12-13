@@ -1,0 +1,41 @@
+name: MAIN fork APK
+
+on:
+  push:
+    branches: [main-fork-build]
+
+permissions:
+  contents: read
+
+jobs:
+  fork:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: overlay
+      - uses: actions/checkout@v4
+        with:
+          repository: kyra-labs/pingogram-android
+          ref: 5fdc6dfc8d19a695564015ca6982ab583ab5fc3b
+          path: upstream
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Apply MAIN transport
+        working-directory: upstream
+        run: |
+          git apply ../overlay/fork/main-connector.patch
+          printf 'TELEGRAM_API_ID=0\nTELEGRAM_API_HASH=00000000000000000000000000000000\n' > secrets.properties
+      - name: Assemble APK
+        working-directory: upstream
+        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug --stacktrace --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MAIN-Messenger-debug
+          path: upstream/app/build/outputs/apk/foss/debug/*.apk
+          if-no-files-found: error

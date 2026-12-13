@@ -1,0 +1,1776 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index bdfec84..95ade73 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -19,7 +19,7 @@ android {
+     namespace = "dev.kyralabs.pingogram"
+ 
+     defaultConfig {
+-        applicationId = "dev.kyralabs.pingogram"
++        applicationId = "dev.lisurgut.mainfork"
+         // Whether the launch extras of BenchmarkOverrides are read: only in the builds :benchmark runs, below.
+         buildConfigField("boolean", "BENCHMARK_OVERRIDES", "false")
+     }
+diff --git a/app/src/debug/res/values/strings.xml b/app/src/debug/res/values/strings.xml
+index 4880cb7..42e748f 100644
+--- a/app/src/debug/res/values/strings.xml
++++ b/app/src/debug/res/values/strings.xml
+@@ -1,5 +1,5 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+     <!-- The launcher label of debug builds, so they are told apart from the release installed beside them. -->
+-    <string name="app_name" translatable="false">Pingogram Debug</string>
++    <string name="app_name" translatable="false">MAIN Messenger (dev)</string>
+ </resources>
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt
+new file mode 100644
+index 0000000..11dc92d
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt
+@@ -0,0 +1,192 @@
++package dev.kyralabs.pingogram.navigation
++
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.imePadding
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.safeDrawingPadding
++import androidx.compose.foundation.layout.widthIn
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.text.KeyboardOptions
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material3.AlertDialog
++import androidx.compose.material3.Button
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedTextField
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.text.input.KeyboardType
++import androidx.compose.ui.text.input.PasswordVisualTransformation
++import androidx.compose.ui.text.input.VisualTransformation
++import androidx.compose.ui.unit.dp
++import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
++import androidx.lifecycle.ViewModel
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import dagger.hilt.android.lifecycle.HiltViewModel
++import dev.kyralabs.pingogram.core.data.di.Accounts
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
++import javax.inject.Inject
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.launch
++
++@HiltViewModel
++internal class MainSignInViewModel @Inject constructor(val accounts: Accounts) : ViewModel()
++
++@Composable
++internal fun MainSignInRoute(viewModel: MainSignInViewModel = hiltViewModel()) {
++    val registry by viewModel.accounts.registry.collectAsStateWithLifecycle()
++    val slot = registry.active
++    val relay = remember(slot, registry.slots) {
++        viewModel.accounts.all().firstOrNull { it.slot.index == slot }?.client as? MainRelayClient
++    } ?: return
++    MainSignInForm(relay)
++}
++
++@Composable
++private fun MainSignInForm(relay: MainRelayClient) {
++    val scope = rememberCoroutineScope()
++    var username by remember(relay) { mutableStateOf("") }
++    var showCode by remember(relay) { mutableStateOf(false) }
++    var ticket by remember(relay) { mutableStateOf<String?>(null) }
++    var code by remember(relay) { mutableStateOf("") }
++    var password by remember(relay) { mutableStateOf("") }
++    var error by remember(relay) { mutableStateOf<String?>(null) }
++    var busy by remember(relay) { mutableStateOf(false) }
++    var backup by remember(relay) { mutableStateOf<android.net.Uri?>(null) }
++    var passphrase by remember(relay) { mutableStateOf("") }
++    val chooseBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { backup = it }
++
++    fun submit(work: suspend () -> Unit) {
++        if (busy) return
++        busy = true
++        error = null
++        scope.launch {
++            try {
++                work()
++            } catch (cancelled: CancellationException) {
++                throw cancelled
++            } catch (failure: Exception) {
++                error = failure.localizedMessage ?: "Не удалось выполнить операцию"
++            } finally {
++                busy = false
++            }
++        }
++    }
++
++    Column(
++        Modifier.fillMaxSize().safeDrawingPadding().imePadding()
++            .verticalScroll(rememberScrollState()).padding(24.dp),
++        verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
++        horizontalAlignment = Alignment.CenterHorizontally,
++    ) {
++        Text("Вход в MAIN", style = MaterialTheme.typography.headlineMedium)
++        Column(Modifier.widthIn(max = 400.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
++            val label = when {
++                ticket != null -> "Облачный пароль"
++                showCode -> "Код из Google Authenticator"
++                else -> "Юзернейм"
++            }
++            val value = when {
++                ticket != null -> password
++                showCode -> code
++                else -> username
++            }
++            OutlinedTextField(
++                value = value,
++                onValueChange = { input ->
++                    when {
++                        ticket != null -> password = input
++                        showCode -> code = input.filter { it in '0'..'9' }.take(6)
++                        else -> username = input.take(33)
++                    }
++                },
++                modifier = Modifier.fillMaxWidth(),
++                label = { Text(label) },
++                enabled = !busy,
++                singleLine = true,
++                shape = MaterialTheme.shapes.extraLarge,
++                keyboardOptions = KeyboardOptions(
++                    keyboardType = when {
++                        ticket != null -> KeyboardType.Password
++                        showCode -> KeyboardType.Number
++                        else -> KeyboardType.Ascii
++                    },
++                ),
++                visualTransformation = if (ticket != null) PasswordVisualTransformation() else VisualTransformation.None,
++            )
++            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
++            Button(
++                onClick = {
++                    val challenge = ticket
++                    if (challenge != null) {
++                        submit { relay.finishLogin(challenge, password); password = "" }
++                    } else if (showCode) {
++                        submit { ticket = relay.login(username, code); code = "" }
++                    } else {
++                        showCode = true
++                        error = null
++                    }
++                },
++                modifier = Modifier.fillMaxWidth(),
++                enabled = !busy && when {
++                    ticket != null -> password.isNotEmpty()
++                    showCode -> code.length == 6
++                    else -> username.trim().matches(Regex("@?[A-Za-z0-9_]{3,32}"))
++                },
++            ) {
++                Text(if (busy) "Подожди…" else "Далее")
++            }
++            if (showCode) {
++                TextButton(enabled = !busy, onClick = {
++                    ticket = null
++                    showCode = false
++                    code = ""
++                    password = ""
++                    error = null
++                }) { Text("К юзернейму") }
++            } else {
++                TextButton(enabled = !busy, onClick = { chooseBackup.launch(arrayOf("*/*")) }) {
++                    Text("Перенести ключи и переписки из MAIN")
++                }
++            }
++        }
++    }
++
++    backup?.let { uri ->
++        AlertDialog(
++            onDismissRequest = { backup = null; passphrase = "" },
++            title = { Text("Перенос переписок") },
++            text = {
++                OutlinedTextField(
++                    value = passphrase,
++                    onValueChange = { passphrase = it.take(1024) },
++                    label = { Text("Пароль резервной копии") },
++                    singleLine = true,
++                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
++                    visualTransformation = PasswordVisualTransformation(),
++                )
++            },
++            confirmButton = {
++                TextButton(enabled = !busy && passphrase.length >= 12, onClick = {
++                    val secret = passphrase.toCharArray()
++                    passphrase = ""
++                    backup = null
++                    submit { username = relay.importBackup(uri, secret) }
++                }) { Text("Импортировать") }
++            },
++            dismissButton = { TextButton(onClick = { backup = null; passphrase = "" }) { Text("Отмена") } },
++        )
++    }
++}
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/PingogramNavHost.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/PingogramNavHost.kt
+index 192d7da..a230f37 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/PingogramNavHost.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/PingogramNavHost.kt
+@@ -43,7 +43,6 @@ import dev.kyralabs.pingogram.core.ui.theme.sharedAxisXEnter
+ import dev.kyralabs.pingogram.core.ui.theme.sharedAxisXExit
+ import dev.kyralabs.pingogram.core.ui.transition.ProvideNavAnimatedVisibilityScope
+ import dev.kyralabs.pingogram.core.ui.transition.ProvideSharedTransitionScope
+-import dev.kyralabs.pingogram.feature.auth.navigation.authScreen
+ import dev.kyralabs.pingogram.feature.chat.navigation.navigateToScheduledMessages
+ import dev.kyralabs.pingogram.feature.chat.ui.share.ShareInbox
+ import dev.kyralabs.pingogram.feature.chats.navigation.ChatListHeaderActions
+@@ -137,7 +136,7 @@ internal fun PingogramNavHost(
+     ) {
+         // MainActivityUiState turns SignedIn on the same step, and the effect below leaves the flow then.
+         // Navigating here as well could act on a login that a logout has already replaced.
+-        authScreen(onAuthorized = {})
++        composable<AuthRoute> { MainSignInRoute() }
+         mainGraph(navController, search, besideList, onOpenLinkTarget, headerActions, shares, chatComing)
+     }
+     SessionNavigationEffect(navController, uiState)
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 4a655f8..0adcbae 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
+-    <string name="app_name" translatable="false">Pingogram</string>
++    <string name="app_name" translatable="false">MAIN Messenger</string>
+ 
+     <!-- Navigation bar and rail labels -->
+     <string name="nav_chats">Chats</string>
+diff --git a/core/tdlib/build.gradle.kts b/core/tdlib/build.gradle.kts
+index 048f2f2..a8178a5 100644
+--- a/core/tdlib/build.gradle.kts
++++ b/core/tdlib/build.gradle.kts
+@@ -9,6 +9,7 @@ plugins {
+ 
+ dependencies {
+     api(projects.core.common)
++    implementation("com.google.crypto.tink:tink-android:1.24.0")
+ 
+     testImplementation(projects.core.testing)
+     testImplementation(libs.kotlinx.coroutines.test)
+diff --git a/core/tdlib/src/main/java/dev/kyralabs/pingogram/core/tdlib/main/VaultTransfer.java b/core/tdlib/src/main/java/dev/kyralabs/pingogram/core/tdlib/main/VaultTransfer.java
+new file mode 100644
+index 0000000..8bd0ae5
+--- /dev/null
++++ b/core/tdlib/src/main/java/dev/kyralabs/pingogram/core/tdlib/main/VaultTransfer.java
+@@ -0,0 +1,72 @@
++package dev.kyralabs.pingogram.core.tdlib.main;
++
++import java.nio.ByteBuffer;
++import java.security.GeneralSecurityException;
++import java.security.SecureRandom;
++import java.util.Arrays;
++import javax.crypto.Cipher;
++import javax.crypto.SecretKeyFactory;
++import javax.crypto.spec.GCMParameterSpec;
++import javax.crypto.spec.PBEKeySpec;
++import javax.crypto.spec.SecretKeySpec;
++
++/** Portable MAIN backup envelope. The header authenticates the format, salt and nonce. */
++final class VaultTransfer {
++    private static final byte[] MAGIC = {77, 65, 73, 78, 66, 75, 80, 1};
++    private static final int SALT_SIZE = 16;
++    private static final int NONCE_SIZE = 12;
++    private static final int HEADER_SIZE = MAGIC.length + SALT_SIZE + NONCE_SIZE;
++    private static final int TAG_SIZE = 16;
++    static final int MAX_BYTES = 64 * 1024 * 1024;
++    private static final int ITERATIONS = 600_000;
++
++    private VaultTransfer() {}
++
++    static byte[] encrypt(byte[] payload, char[] passphrase) throws GeneralSecurityException {
++        requirePassphrase(passphrase);
++        if (payload.length == 0 || payload.length > MAX_BYTES - HEADER_SIZE - TAG_SIZE) {
++            throw new GeneralSecurityException("Invalid MAIN backup size");
++        }
++        SecureRandom random = new SecureRandom();
++        byte[] salt = new byte[SALT_SIZE];
++        byte[] nonce = new byte[NONCE_SIZE];
++        random.nextBytes(salt);
++        random.nextBytes(nonce);
++        byte[] header = ByteBuffer.allocate(HEADER_SIZE).put(MAGIC).put(salt).put(nonce).array();
++        byte[] ciphertext = cipher(Cipher.ENCRYPT_MODE, passphrase, header).doFinal(payload);
++        return ByteBuffer.allocate(header.length + ciphertext.length).put(header).put(ciphertext).array();
++    }
++
++    static byte[] decrypt(byte[] backup, char[] passphrase) throws GeneralSecurityException {
++        requirePassphrase(passphrase);
++        if (backup.length <= HEADER_SIZE + TAG_SIZE || backup.length > MAX_BYTES ||
++            !Arrays.equals(MAGIC, Arrays.copyOf(backup, MAGIC.length))) {
++            throw new GeneralSecurityException("Invalid MAIN backup format");
++        }
++        Cipher cipher = cipher(Cipher.DECRYPT_MODE, passphrase, Arrays.copyOf(backup, HEADER_SIZE));
++        return cipher.doFinal(backup, HEADER_SIZE, backup.length - HEADER_SIZE);
++    }
++
++    private static Cipher cipher(int mode, char[] passphrase, byte[] header) throws GeneralSecurityException {
++        byte[] salt = Arrays.copyOfRange(header, MAGIC.length, MAGIC.length + SALT_SIZE);
++        byte[] nonce = Arrays.copyOfRange(header, MAGIC.length + SALT_SIZE, HEADER_SIZE);
++        PBEKeySpec spec = new PBEKeySpec(passphrase, salt, ITERATIONS, 256);
++        byte[] key = null;
++        try {
++            key = SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).getEncoded();
++            Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
++            cipher.init(mode, new SecretKeySpec(key, "AES"), new GCMParameterSpec(8 * TAG_SIZE, nonce));
++            cipher.updateAAD(header);
++            return cipher;
++        } finally {
++            spec.clearPassword();
++            if (key != null) Arrays.fill(key, (byte) 0);
++        }
++    }
++
++    private static void requirePassphrase(char[] passphrase) throws GeneralSecurityException {
++        if (passphrase.length < 12 || passphrase.length > 1024) {
++            throw new GeneralSecurityException("MAIN backup passphrase must be 12–1024 characters");
++        }
++    }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/TdlibClientFactory.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/TdlibClientFactory.kt
+index 2635828..a788ff0 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/TdlibClientFactory.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/TdlibClientFactory.kt
+@@ -2,10 +2,7 @@ package dev.kyralabs.pingogram.core.tdlib
+ 
+ import android.content.Context
+ import dagger.hilt.android.qualifiers.ApplicationContext
+-import dev.kyralabs.pingogram.core.common.Dispatcher
+-import dev.kyralabs.pingogram.core.common.PingogramDispatchers.Default
+-import dev.kyralabs.pingogram.core.common.PingogramDispatchers.IO
+-import kotlinx.coroutines.CoroutineDispatcher
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
+ import javax.inject.Inject
+ import javax.inject.Singleton
+ 
+@@ -19,9 +16,6 @@ class TdlibClientFactory
+     @Inject
+     constructor(
+         @ApplicationContext private val context: Context,
+-        private val config: TdlibConfig,
+-        @Dispatcher(IO) private val io: CoroutineDispatcher,
+-        @Dispatcher(Default) private val default: CoroutineDispatcher,
+     ) {
+         /**
+          * A client for [slot], which starts a new TDLib instance after `AuthorizationStateClosed` only while [kept]
+@@ -32,18 +26,6 @@ class TdlibClientFactory
+             kept: () -> Boolean,
+         ): TdlibClient {
+             require(slot != AccountSlot.First) { "The first account's client is the app's TdlibClient" }
+-            val keys = KeystoreDatabaseKeyProvider(context, config, slot)
+-            val log = AndroidTdlibLog(config.isDebug)
+-            return DefaultTdlibClient(
+-                native = JniTdlib,
+-                parametersProvider = AndroidTdlibParametersProvider(context, config, slot, keys, io),
+-                // TDLib's log is the process's: the first account's production directory holds it for every account.
+-                logSettings = {
+-                    TdlibLogSettings.of(config.isDebug, TdlibDirectories.of(context.filesDir))
+-                },
+-                log = log,
+-                scope = DefaultTdlibClient.clientScope(default, log),
+-                restartsAfterClose = kept,
+-            )
++            return MainRelayClient(context, slot.index, kept)
+         }
+     }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/di/TdlibModule.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/di/TdlibModule.kt
+index 8943013..239a0cf 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/di/TdlibModule.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/di/TdlibModule.kt
+@@ -8,7 +8,7 @@ import dagger.hilt.components.SingletonComponent
+ import dev.kyralabs.pingogram.core.tdlib.AccountSlot
+ import dev.kyralabs.pingogram.core.tdlib.AndroidTdlibParametersProvider
+ import dev.kyralabs.pingogram.core.tdlib.DatabaseKeyProvider
+-import dev.kyralabs.pingogram.core.tdlib.DefaultTdlibClient
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
+ import dev.kyralabs.pingogram.core.tdlib.KeystoreDatabaseKeyProvider
+ import dev.kyralabs.pingogram.core.tdlib.TdlibClient
+ import dev.kyralabs.pingogram.core.tdlib.TdlibParametersProvider
+@@ -18,7 +18,7 @@ import dev.kyralabs.pingogram.core.tdlib.TdlibParametersProvider
+ @InstallIn(SingletonComponent::class)
+ interface TdlibModule {
+     @Binds
+-    fun tdlibClient(client: DefaultTdlibClient): TdlibClient
++    fun tdlibClient(client: MainRelayClient): TdlibClient
+ 
+     @Binds
+     fun parametersProvider(provider: AndroidTdlibParametersProvider): TdlibParametersProvider
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+new file mode 100644
+index 0000000..d3814d8
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+@@ -0,0 +1,813 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import android.content.Context
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.net.Uri
++import android.provider.OpenableColumns
++import android.security.keystore.KeyGenParameterSpec
++import android.security.keystore.KeyProperties
++import android.util.AtomicFile
++import com.google.crypto.tink.HybridDecrypt
++import com.google.crypto.tink.HybridEncrypt
++import com.google.crypto.tink.InsecureSecretKeyAccess
++import com.google.crypto.tink.KeysetHandle
++import com.google.crypto.tink.PublicKeySign
++import com.google.crypto.tink.PublicKeyVerify
++import com.google.crypto.tink.TinkProtoKeysetFormat
++import com.google.crypto.tink.hybrid.HybridConfig
++import com.google.crypto.tink.hybrid.PredefinedHybridParameters
++import com.google.crypto.tink.signature.PredefinedSignatureParameters
++import com.google.crypto.tink.signature.SignatureConfig
++import java.io.ByteArrayOutputStream
++import java.io.File
++import java.io.FileNotFoundException
++import java.io.InputStream
++import java.io.OutputStream
++import java.net.HttpURLConnection
++import java.net.URL
++import java.security.KeyStore
++import java.util.Base64
++import java.util.Locale
++import java.util.UUID
++import javax.crypto.Cipher
++import javax.crypto.CipherInputStream
++import javax.crypto.CipherOutputStream
++import javax.crypto.KeyGenerator
++import javax.crypto.SecretKey
++import javax.crypto.spec.GCMParameterSpec
++import kotlin.math.max
++import org.json.JSONArray
++import org.json.JSONObject
++
++internal val server = "https://main.ctrlfr.ee"
++private const val protocol = "main-hpke-v3"
++internal val handlePattern = Regex("[a-z0-9_]{3,32}")
++internal fun normalize(name: String) = name.trim().removePrefix("@").lowercase(Locale.ROOT)
++internal fun json(vararg values: Pair<String, Any?>) = JSONObject().apply { values.forEach { (name, value) -> put(name, value ?: JSONObject.NULL) } }
++private fun JSONObject.node(name: String): JSONObject = optJSONObject(name) ?: JSONObject().also { put(name, it) }
++private fun JSONObject.items(name: String): JSONArray = optJSONArray(name) ?: JSONArray().also { put(name, it) }
++private fun JSONArray.objects() = (0 until length()).mapNotNull { optJSONObject(it) }
++private fun InputStream.limited(max: Int): ByteArray = ByteArrayOutputStream().use { output ->
++    val buffer = ByteArray(8192)
++    while (true) {
++        val n = read(buffer)
++        if (n < 0) break
++        require(output.size() + n <= max) { "Файл слишком большой" }
++        output.write(buffer, 0, n)
++    }
++    output.toByteArray()
++}
++
++private fun copyLimited(input: InputStream, output: OutputStream, limit: Long): Long {
++    val buffer = ByteArray(64 * 1024)
++    var total = 0L
++    while (true) {
++        val count = input.read(buffer)
++        if (count < 0) break
++        total += count
++        require(total <= limit) { "Можно отправить файл размером до 80 МБ." }
++        output.write(buffer, 0, count)
++    }
++    return total
++}
++
++internal data class Person(val username: String, val id: Int, val nickname: String, val online: Boolean?, val chat: Boolean, val showOnline: Boolean, val hasPassword: Boolean, val avatar: Boolean, val background: Boolean = false, val status: String = "offline", val statusEmoji: String = "", val avatarX: Float = .5f, val avatarY: Float = .34f, val nameX: Float = .5f, val nameY: Float = .66f, val usernameX: Float = .5f, val usernameY: Float = .78f) {
++    val title get() = nickname.ifBlank { "@$username" }
++    companion object {
++        fun read(v: JSONObject) = Person(
++            v.getString("username"), v.optInt("id"), v.optString("nickname"), if (v.isNull("online")) null else v.getBoolean("online"),
++            v.optBoolean("has_chat"), v.optBoolean("show_online"), v.optBoolean("has_password"), !v.isNull("avatar_url"), !v.isNull("background_url"),
++            v.optString("status","offline"),v.optString("status_emoji"),v.optDouble("avatar_x",.5).toFloat(),v.optDouble("avatar_y",.34).toFloat(),v.optDouble("name_x",.5).toFloat(),v.optDouble("name_y",.66).toFloat(),v.optDouble("username_x",.5).toFloat(),v.optDouble("username_y",.78).toFloat(),
++        )
++    }
++}
++internal data class Message(val seq: Long, val id: String, val text: String, val time: Long, val mine: Boolean, val version: Int, val edited: Boolean, val pending: Boolean, val media: JSONObject? = null, val replyTo: Long = 0)
++internal data class Conversation(val username: String, val latest: Message, val contact: Person?, val pinned: Boolean = false, val archived: Boolean = false, val unread: Int = 0, val readByPeer: Long = 0, val readByMe: Long = 0, val profileId: Int = 0)
++internal data class Reaction(val emoji: String, val mine: Boolean)
++internal data class ChatDetails(val peer: String, val pin: Long, val reactions: Map<Long, List<Reaction>>)
++internal data class AccountView(
++    val me: Person, val chats: List<Conversation>, val history: Map<String,List<Message>>,
++    val people: Map<String,Person>, val recent: List<Person> = emptyList(),
++    val chatDetails: ChatDetails? = null, val chatStateAvailable: Boolean = false,
++    val folders: MainFolders = MainFolders(), val foldersAvailable: Boolean = false,
++)
++internal data class Enrollment(val name: String, val ticket: String, val key: String, val uri: String)
++internal data class LoginStep(val challenge: String?, val account: AccountView?)
++internal class Failure(val status: Int, val code: String, override val message: String): Exception(message)
++
++private object Wire {
++    fun request(method: String, path: String, token: String = "", data: ByteArray? = null, type: String = "application/json", max: Int = 8 shl 20): Pair<Int, ByteArray> {
++        require(path.startsWith("/v1/"))
++        val connection = URL(server + path).openConnection() as HttpURLConnection
++        try {
++            connection.instanceFollowRedirects = false
++            connection.connectTimeout = 7000
++            connection.readTimeout = 9000
++            connection.requestMethod = method
++            connection.setRequestProperty("Accept", "application/json, image/png")
++            if (token.isNotEmpty()) connection.setRequestProperty("Authorization", "Bearer $token")
++            if (data != null) {
++                connection.doOutput = true
++                connection.setRequestProperty("Content-Type", type)
++                connection.setFixedLengthStreamingMode(data.size)
++                connection.outputStream.use { it.write(data) }
++            }
++            val status = connection.responseCode
++            val stream = if (status >= 400) connection.errorStream else connection.inputStream
++            return status to (stream?.use { it.limited(max) } ?: ByteArray(0))
++        } finally { connection.disconnect() }
++    }
++
++    fun api(method: String, path: String, token: String = "", body: JSONObject? = null): JSONObject {
++        val (status, data) = request(method, path, token, body?.toString()?.toByteArray())
++        val result = runCatching { JSONObject(data.decodeToString()) }.getOrElse { JSONObject() }
++        if (status in 200..299) return result
++        val code = result.optString("error")
++        throw Failure(status, code, when (code) {
++            "invalid_credentials" -> when (path) {
++                "/v1/auth/login/start" -> "Проверь юзернейм и введи свежий код 2FA."
++                "/v1/auth/login/password" -> "Облачный пароль неверный."
++                else -> "Проверь данные и введи свежий код 2FA."
++            }
++            "login_step_expired" -> "Время ввода пароля истекло. Введи свежий код 2FA."
++            "invalid_password_length" -> "Новый пароль должен содержать минимум 12 символов."
++            "invalid_token" -> "Сессия истекла. Войди снова."
++            "username_unavailable" -> "Этот юзернейм занят."
++            "user_unavailable" -> "Пользователь не найден."
++            "keys_unavailable" -> "Собеседнику нужно войти в новую версию main."
++            "identity_locked" -> "Ключ этого аккаунта уже создан на другом устройстве."
++            "message_revision_conflict" -> "Сообщение уже изменилось. Обнови чат."
++            "message_unavailable" -> "Сообщение уже недоступно."
++            "folder_revision_conflict" -> "Папки изменились на другом устройстве. Открой редактор заново."
++            "invalid_folders" -> "Проверь названия, порядок и состав папок."
++            "rate_limited" -> "Слишком много попыток. Попробуй чуть позже."
++            else -> if (status == 404 && path == "/v1/auth/login/start") "Для входа нужен сервер MAIN 0.3.0." else "Сервер ответил HTTP $status."
++        })
++    }
++
++    fun upload(path: String, token: String, file: File): JSONObject {
++        require(path.startsWith("/v1/") && file.length() in 1..(81L shl 20))
++        val connection = URL(server + path).openConnection() as HttpURLConnection
++        try {
++            connection.instanceFollowRedirects = false
++            connection.connectTimeout = 7000
++            connection.readTimeout = 120_000
++            connection.requestMethod = "POST"
++            connection.doOutput = true
++            connection.setRequestProperty("Authorization", "Bearer $token")
++            connection.setRequestProperty("Content-Type", "application/octet-stream")
++            connection.setFixedLengthStreamingMode(file.length())
++            connection.outputStream.use { output -> file.inputStream().use { input -> input.copyTo(output) } }
++            val status = connection.responseCode
++            val stream = if (status >= 400) connection.errorStream else connection.inputStream
++            val data = stream?.use { it.limited(8192) } ?: ByteArray(0)
++            if (status in 200..299) return JSONObject(data.decodeToString())
++            val error = runCatching { JSONObject(data.decodeToString()).optString("error") }.getOrDefault("")
++            throw Failure(status, error, "Не удалось загрузить файл (HTTP $status).")
++        } finally { connection.disconnect() }
++    }
++
++    fun download(path: String, token: String, destination: File) {
++        require(path.startsWith("/v1/"))
++        val connection = URL(server + path).openConnection() as HttpURLConnection
++        try {
++            connection.instanceFollowRedirects = false
++            connection.connectTimeout = 7000
++            connection.readTimeout = 120_000
++            connection.requestMethod = "GET"
++            connection.setRequestProperty("Authorization", "Bearer $token")
++            val status = connection.responseCode
++            if (status != 200) {
++                val data = connection.errorStream?.use { it.limited(8192) } ?: ByteArray(0)
++                throw Failure(status, runCatching { JSONObject(data.decodeToString()).optString("error") }.getOrDefault(""), "Файл недоступен (HTTP $status).")
++            }
++            connection.inputStream.use { input -> destination.outputStream().use { output -> input.copyTo(output) } }
++        } finally { connection.disconnect() }
++    }
++
++    fun avatar(username: String): Bitmap? {
++        if (!handlePattern.matches(username)) return null
++        return runCatching {
++            val (status, bytes) = request("GET", "/v1/avatars/$username")
++            if (status == 200) BitmapFactory.decodeByteArray(bytes, 0, bytes.size) else null
++        }.getOrNull()
++    }
++
++    fun background(username: String): Bitmap? {
++        if (!handlePattern.matches(username)) return null
++        return runCatching {
++            val (status, bytes) = request("GET", "/v1/profile-backgrounds/$username", max = 16 shl 20)
++            if (status == 200) BitmapFactory.decodeByteArray(bytes, 0, bytes.size) else null
++        }.getOrNull()
++    }
++}
++
++internal fun loadAvatar(username: String) = Wire.avatar(username)
++internal fun loadProfileBackground(username: String) = Wire.background(username)
++
++private class Vault(context: Context, slot: Int) {
++    private val file = AtomicFile(File(context.filesDir, "account-v3-$slot"))
++    private val alias = "main.v3.vault.$slot"
++    private fun key(): SecretKey {
++        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
++        return store.getKey(alias, null) as? SecretKey ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
++            init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
++                .setKeySize(256).setBlockModes(KeyProperties.BLOCK_MODE_GCM).setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE).build())
++            generateKey()
++        }
++    }
++
++    fun read(): JSONObject {
++        val bytes = try { file.readFully() } catch (_: FileNotFoundException) {
++            if (file.baseFile.exists()) throw IllegalStateException("Данные приложения недоступны.")
++            return JSONObject()
++        }
++        check(bytes.size > 28 && bytes[0] == 1.toByte())
++        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
++        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, bytes.copyOfRange(1, 13)))
++        return JSONObject(cipher.doFinal(bytes, 13, bytes.size - 13).decodeToString())
++    }
++
++    fun save(data: JSONObject) {
++        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
++        cipher.init(Cipher.ENCRYPT_MODE, key())
++        check(cipher.iv.size == 12)
++        val output = file.startWrite()
++        try {
++            output.write(1); output.write(cipher.iv); output.write(cipher.doFinal(data.toString().toByteArray()))
++            output.fd.sync()
++            file.finishWrite(output)
++        } catch (error: Exception) {
++            file.failWrite(output)
++            throw error
++        }
++    }
++}
++
++private object Encryption {
++    init { HybridConfig.register(); SignatureConfig.register() }
++    private fun encode(bytes: ByteArray) = Base64.getEncoder().encodeToString(bytes)
++    private fun decode(text: String) = Base64.getDecoder().decode(text)
++    private val access get() = InsecureSecretKeyAccess.get()
++    fun fresh(): JSONObject {
++        val encrypt = KeysetHandle.generateNew(PredefinedHybridParameters.HPKE_X25519_HKDF_SHA256_AES_128_GCM)
++        val signature = KeysetHandle.generateNew(PredefinedSignatureParameters.ED25519)
++        return json("enc" to encode(TinkProtoKeysetFormat.serializeKeyset(encrypt, access)),
++            "sig" to encode(TinkProtoKeysetFormat.serializeKeyset(signature, access)),
++            "encryption_key" to encode(TinkProtoKeysetFormat.serializeKeysetWithoutSecret(encrypt.publicKeysetHandle)),
++            "signature_key" to encode(TinkProtoKeysetFormat.serializeKeysetWithoutSecret(signature.publicKeysetHandle)))
++    }
++
++    fun seal(keys: JSONObject, peer: JSONObject, sender: String, recipient: String, id: String, revision: Int, text: String, format: String = protocol): String {
++        val context = "$format\n$sender\n$recipient\n$id\n$revision"
++        val remote = TinkProtoKeysetFormat.parseKeysetWithoutSecret(decode(peer.getString("encryption_key")))
++        val signer = TinkProtoKeysetFormat.parseKeyset(decode(keys.getString("sig")), access).getPrimitive(PublicKeySign::class.java)
++        val cipher = encode(remote.getPrimitive(HybridEncrypt::class.java).encrypt(text.toByteArray(), context.toByteArray()))
++        val signature = encode(signer.sign("$context\n$cipher".toByteArray()))
++        return encode(json("v" to format, "ciphertext" to cipher, "signature" to signature).toString().toByteArray())
++    }
++
++    fun packet(encoded: String, format: String) = runCatching { JSONObject(decode(encoded).decodeToString()) }.getOrNull()?.takeIf { it.optString("v") == format }
++    fun open(keys: JSONObject, peer: JSONObject, sender: String, recipient: String, id: String, revision: Int, packet: JSONObject): String {
++        val context = "${packet.getString("v")}\n$sender\n$recipient\n$id\n$revision"
++        val verify = TinkProtoKeysetFormat.parseKeysetWithoutSecret(decode(peer.getString("signature_key"))).getPrimitive(PublicKeyVerify::class.java)
++        val decrypt = TinkProtoKeysetFormat.parseKeyset(decode(keys.getString("enc")), access).getPrimitive(HybridDecrypt::class.java)
++        val cipher = packet.getString("ciphertext")
++        verify.verify(decode(packet.getString("signature")), "$context\n$cipher".toByteArray())
++        return decrypt.decrypt(decode(cipher), context.toByteArray()).decodeToString()
++    }
++}
++
++internal class MainClient(private val context: Context, slot: Int) {
++    private val vault = Vault(context, slot)
++    private val state by lazy { vault.read() }
++    private val profiles get() = state.node("accounts")
++    private val name get() = state.optString("active")
++    private val account get() = profiles.getJSONObject(name)
++    private val token get() = account.getString("token")
++    private val contacts get() = account.node("contacts")
++    private val peers get() = account.node("peers")
++    private val keys get() = account.getJSONObject("keys")
++    private fun save() = vault.save(state)
++    private fun authorized(method: String, path: String, body: JSONObject? = null) = Wire.api(method, path, token, body)
++    private var lastPresence = 0L
++    private var chatDetails: ChatDetails? = null
++    private var chatStateAvailable = false
++    private var chatStateOwner = ""
++    private var foldersAvailable = false
++
++    @Synchronized fun restore(): AccountView? = if (name.isBlank()) null else snapshot()
++
++    @Synchronized
++    fun importBackup(uri: Uri, passphrase: CharArray): String {
++        require(name.isBlank()) { "Выйди из аккаунта перед импортом." }
++        val encrypted = context.contentResolver.openInputStream(uri)
++            ?.use { it.limited(VaultTransfer.MAX_BYTES) } ?: error("Файл недоступен.")
++        val bytes = try {
++            VaultTransfer.decrypt(encrypted, passphrase)
++        } catch (_: java.security.GeneralSecurityException) {
++            error("Не удалось открыть копию. Проверь пароль и файл.")
++        }
++        try {
++            val transfer = JSONObject(bytes.decodeToString())
++            val username = transfer.getString("username")
++            require(transfer.getInt("version") == 1 && handlePattern.matches(username))
++            val data = transfer.getJSONObject("profile")
++            val identity = data.getJSONObject("keys")
++            require(listOf("enc", "sig", "encryption_key", "signature_key").all { identity.optString(it).isNotBlank() })
++            require(!profiles.has(username)) { "Локальный профиль уже существует." }
++            data.remove("token")
++            data.remove("published")
++            profiles.put(username, data)
++            try {
++                save()
++            } catch (error: Exception) {
++                profiles.remove(username)
++                throw error
++            }
++            return username
++        } finally {
++            bytes.fill(0)
++        }
++    }
++
++    @Synchronized fun step(username: String, code: String): LoginStep {
++        require(handlePattern.matches(username) && code.matches(Regex("[0-9]{6}"))) { "Введи юзернейм и шестизначный код." }
++        val answer = Wire.api("POST", "/v1/auth/login/start", body = json("username" to username, "code" to code))
++        return if (answer.optBoolean("requires_password")) LoginStep(answer.getString("ticket"), null) else LoginStep(null, session(answer))
++    }
++
++    @Synchronized fun password(ticket: String, password: String) =
++        session(Wire.api("POST", "/v1/auth/login/password", body = json("ticket" to ticket, "password" to password)))
++
++    @Synchronized fun enroll(username: String): Enrollment {
++        require(handlePattern.matches(username)) { "Допустимы 3–32 латинских буквы, цифры и подчёркивания." }
++        val reply = Wire.api("POST", "/v1/auth/enroll", body = json("username" to username))
++        return Enrollment(username, reply.getString("ticket"), reply.getString("secret"), reply.getString("otpauth_uri"))
++    }
++
++    @Synchronized fun activate(enrollment: Enrollment, code: String) =
++        session(Wire.api("POST", "/v1/auth/activate", body = json("ticket" to enrollment.ticket, "code" to code)))
++
++    private fun session(answer: JSONObject): AccountView {
++        val username = answer.getString("username")
++        val previous = state.optString("active")
++        val profile = profiles.node(username)
++        val before = JSONObject(profile.toString())
++        if (!profile.has("keys")) profile.put("keys", Encryption.fresh())
++        val sessionToken = answer.getString("token")
++        profile.put("token", sessionToken)
++        state.put("active", username)
++        try {
++            ensureKeys()
++            return updateSelf()
++        } catch (error: Exception) {
++            if (before.length() == 0) profiles.remove(username) else profiles.put(username,before)
++            if (previous.isEmpty()) state.remove("active") else state.put("active",previous)
++            runCatching { save() }
++            runCatching { Wire.api("POST","/v1/auth/logout",sessionToken) }
++            if (error is Failure && error.code == "identity_locked") {
++                throw Failure(error.status,error.code,"Импортируй копию ключей и переписки из прежнего MAIN.")
++            }
++            throw error
++        }
++    }
++
++    private fun ensureKeys() {
++        if (account.optBoolean("published")) return
++        authorized("PUT", "/v1/me/encryption-key/v3",
++            json("encryption_key" to keys.getString("encryption_key"), "signature_key" to keys.getString("signature_key")))
++        account.put("published", true)
++        save()
++    }
++
++    @Synchronized fun updateSelf(): AccountView {
++        account.put("me", authorized("GET", "/v1/me"))
++        save()
++        return snapshot()
++    }
++
++    @Synchronized fun logout(): AccountView? {
++        authorized("POST", "/v1/auth/logout")
++        clearSession()
++        return null
++    }
++
++    @Synchronized fun clearSession() {
++        if (name.isBlank()) return
++        account.remove("token"); state.remove("active"); save()
++    }
++
++    @Synchronized fun nickname(value: String): AccountView {
++        authorized("PUT", "/v1/me/nickname", json("nickname" to value))
++        return updateSelf()
++    }
++
++    @Synchronized fun replacePassword(code: String, old: String, new: String): AccountView {
++        val reply = authorized("PUT", "/v1/auth/password", json("code" to code, "current_password" to old, "new_password" to new))
++        account.put("token", reply.getString("token"))
++        save()
++        return updateSelf()
++    }
++
++    @Synchronized fun presence(visible: Boolean): AccountView {
++        authorized("PUT", "/v1/me/privacy", json("show_online" to visible))
++        lastPresence = 0
++        return updateSelf()
++    }
++
++    @Synchronized fun avatar(uri: Uri?): AccountView {
++        if (uri == null) authorized("DELETE", "/v1/me/avatar")
++        else {
++            val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
++                val data = stream.limited(18 shl 20)
++                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
++                BitmapFactory.decodeByteArray(data, 0, data.size, options)
++                require(options.outWidth in 24..12000 && options.outHeight in 24..12000) { "Выбери обычное изображение." }
++                options.inSampleSize = max(max(options.outWidth, options.outHeight) / 512, 1)
++                options.inJustDecodeBounds = false
++                BitmapFactory.decodeByteArray(data, 0, data.size, options)
++            } ?: error("Изображение не открылось.")
++            val minDimension = minOf(bitmap.width, bitmap.height)
++            val square = Bitmap.createBitmap(bitmap, (bitmap.width-minDimension)/2, (bitmap.height-minDimension)/2, minDimension, minDimension)
++            val scaled = Bitmap.createScaledBitmap(square, 384, 384, true)
++            val bytes = ByteArrayOutputStream().use { output -> scaled.compress(Bitmap.CompressFormat.PNG, 100, output); output.toByteArray() }
++            val (status, _) = Wire.request("PUT", "/v1/me/avatar", token, bytes, "image/png")
++            check(status in 200..299) { "Сервер не принял аватарку." }
++        }
++        return updateSelf()
++    }
++
++    @Synchronized fun profileBackground(uri: Uri?): AccountView {
++        if (uri == null) authorized("DELETE", "/v1/me/profile/background")
++        else {
++            val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
++                val data = stream.limited(24 shl 20)
++                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
++                BitmapFactory.decodeByteArray(data, 0, data.size, options)
++                require(options.outWidth in 128..16000 && options.outHeight in 128..16000) { "Выбери обычное изображение." }
++                options.inSampleSize = max(max(options.outWidth, options.outHeight) / 1800, 1)
++                options.inJustDecodeBounds = false
++                BitmapFactory.decodeByteArray(data, 0, data.size, options)
++            } ?: error("Изображение не открылось.")
++            val scale = minOf(1f, 1800f / max(bitmap.width, bitmap.height))
++            val scaled = if (scale < 1f) Bitmap.createScaledBitmap(bitmap, (bitmap.width*scale).toInt(), (bitmap.height*scale).toInt(), true) else bitmap
++            val bytes = ByteArrayOutputStream().use { output -> scaled.compress(Bitmap.CompressFormat.JPEG, 90, output); output.toByteArray() }
++            val (status, _) = Wire.request("PUT", "/v1/me/profile/background", token, bytes, "image/jpeg", max = 8192)
++            check(status in 200..299) { "Сервер не принял фон профиля." }
++        }
++        return updateSelf()
++    }
++
++    @Synchronized fun profileLayout(ax:Float,ay:Float,nx:Float,ny:Float,ux:Float,uy:Float): AccountView {
++        authorized("PUT", "/v1/me/profile/layout", json("avatar_x" to ax,"avatar_y" to ay,"name_x" to nx,"name_y" to ny,"username_x" to ux,"username_y" to uy))
++        return updateSelf()
++    }
++
++    @Synchronized fun profileStatus(mode:String,emoji:String=""):AccountView {
++        authorized("PUT","/v1/me/status",json("mode" to mode,"emoji" to emoji))
++        return updateSelf()
++    }
++
++    @Synchronized fun username(value:String):AccountView {
++        val next=normalize(value);val old=name
++        authorized("PUT","/v1/me/username",json("username" to next))
++        val data=profiles.remove(old) ?: error("Аккаунт недоступен.")
++        profiles.put(next,data);state.put("active",next);save()
++        return updateSelf()
++    }
++
++    @Synchronized fun lookup(identifier: String): Person {
++        val target = normalize(identifier)
++        require(handlePattern.matches(target)) { "Введи юзернейм или ID." }
++        val path = if (target.matches(Regex("[1-9][0-9]{2}"))) "/v1/users/id/$target" else "/v1/users/$target"
++        val data = authorized("GET", path)
++        val person = Person.read(data)
++        contacts.put(person.username, data)
++        rememberRecent(person.username)
++        save()
++        return person
++    }
++
++    private fun rememberRecent(username: String) {
++        val old = account.items("recent")
++        val next = JSONArray().put(username)
++        for (index in 0 until old.length()) {
++            val value = old.optString(index)
++            if (value.isNotBlank() && value != username && next.length() < 12) next.put(value)
++        }
++        account.put("recent", next)
++    }
++
++    @Synchronized fun rememberPerson(username: String): AccountView {
++        if (handlePattern.matches(username) && contacts.has(username)) { rememberRecent(username); save() }
++        return snapshot()
++    }
++
++    @Synchronized fun pinChat(peer: String, pinned: Boolean): AccountView {
++        peers.node(peer).put("pinned", pinned); save(); return snapshot()
++    }
++
++    @Synchronized fun archiveChat(peer: String, archived: Boolean): AccountView {
++        peers.node(peer).put("archived", archived)
++        if (archived) peers.node(peer).put("pinned", false)
++        save()
++        return snapshot()
++    }
++
++    @Synchronized fun deleteChat(peer: String): AccountView {
++        val history = peers.optJSONObject(peer)?.optJSONObject("history")
++        var maxSeq = 0L
++        history?.keys()?.asSequence()?.forEach { id -> maxSeq = max(maxSeq, history.optJSONObject(id)?.optLong("seq") ?: 0L) }
++        account.node("hidden_chats").put(peer, maxSeq)
++        peers.remove(peer); save(); return snapshot()
++    }
++
++    private fun keyFor(peer: String): JSONObject {
++        val data = peers.node(peer)
++        data.optJSONObject("key")?.let { return it }
++        return authorized("GET", "/v1/encryption-keys/v3/$peer").also { data.put("key", it) }
++    }
++
++    @Synchronized fun sendMedia(peer: String, uri: Uri, caption: String = "", replyTo: Long = 0): AccountView {
++        require(handlePattern.matches(peer) && peer != name)
++        val resolver = context.contentResolver
++        val mime = resolver.getType(uri)?.take(120) ?: "application/octet-stream"
++        var displayName = "Файл"
++        var declaredSize = -1L
++        resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { cursor ->
++            if (cursor.moveToFirst()) {
++                cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME).takeIf { it >= 0 }?.let { displayName = cursor.getString(it) ?: displayName }
++                cursor.getColumnIndex(OpenableColumns.SIZE).takeIf { it >= 0 && !cursor.isNull(it) }?.let { declaredSize = cursor.getLong(it) }
++            }
++        }
++        require(declaredSize <= (80L shl 20)) { "Можно отправить файл размером до 80 МБ." }
++        ensureKeys()
++        keyFor(peer)
++        val key = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
++        val aes = Cipher.getInstance("AES/GCM/NoPadding")
++        aes.init(Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"))
++        val encrypted = File.createTempFile("main-upload-", ".bin", context.cacheDir)
++        try {
++            var total = 0L
++            resolver.openInputStream(uri)?.use { input -> CipherOutputStream(encrypted.outputStream(), aes).use { output -> total = copyLimited(input, output, 80L shl 20) } } ?: error("Файл недоступен.")
++            require(total > 0) { "Файл пуст." }
++            val id = Wire.upload("/v1/files/$peer", token, encrypted).getString("attachment_id")
++            val safeName = displayName.replace(Regex("[\\r\\n\\u0000-\\u001f]"), " ").take(160).ifBlank { "Файл" }
++            val media = json("id" to id, "mime" to mime, "name" to safeName, "size" to total, "caption" to caption.take(2048),
++                "key" to Base64.getEncoder().encodeToString(key), "iv" to Base64.getEncoder().encodeToString(aes.iv))
++            return send(peer, caption.take(2048), media, replyTo)
++        } finally { encrypted.delete() }
++    }
++
++    fun openMedia(message: Message, file: File) {
++        val media = requireNotNull(message.media)
++        val id = media.getString("id")
++        require(Regex("[A-Za-z0-9_-]{22}").matches(id))
++        val access = synchronized(this) { token }
++        val encrypted = File.createTempFile("main-download-", ".bin", context.cacheDir)
++        val decoder = Base64.getDecoder()
++        val aes = Cipher.getInstance("AES/GCM/NoPadding")
++        aes.init(Cipher.DECRYPT_MODE, javax.crypto.spec.SecretKeySpec(decoder.decode(media.getString("key")), "AES"),
++            GCMParameterSpec(128, decoder.decode(media.getString("iv"))))
++        try {
++            Wire.download("/v1/file/$id", access, encrypted)
++            CipherInputStream(encrypted.inputStream(), aes).use { input -> file.outputStream().use { output -> copyLimited(input, output, 80L shl 20) } }
++        } finally { encrypted.delete() }
++    }
++
++    fun mediaThumbnail(message: Message): Bitmap? {
++        val media = message.media ?: return null
++        if (!media.optString("mime").startsWith("image/")) return null
++        val file = File.createTempFile("main-thumb-", ".img", context.cacheDir)
++        return try {
++            openMedia(message, file)
++            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
++            BitmapFactory.decodeFile(file.absolutePath, bounds)
++            val longest = maxOf(bounds.outWidth, bounds.outHeight)
++            BitmapFactory.decodeFile(file.absolutePath, BitmapFactory.Options().apply { inSampleSize = (longest / 1200).coerceAtLeast(1) })
++        } finally { file.delete() }
++    }
++
++    @Synchronized fun send(peer: String, text: String, media: JSONObject? = null, replyTo: Long = 0): AccountView {
++        require(handlePattern.matches(peer) && peer != name && (media != null || text.isNotBlank()) && text.toByteArray().size <= 8192) { "Сообщение пустое или слишком длинное." }
++        ensureKeys()
++        account.node("hidden_chats").remove(peer)
++        val id = UUID.randomUUID().toString()
++        val sealed = Encryption.seal(keys, keyFor(peer), name, peer, id, 1, media?.toString() ?: text, if (media == null) protocol else "main-media-v1")
++        val record = json("id" to id, "text" to text, "time" to System.currentTimeMillis()/1000, "mine" to true, "version" to 1, "pending" to true, "reply_to" to replyTo)
++        peers.node(peer).node("history").put(id, record)
++        val outgoing = json("recipient" to peer, "client_id" to id, "ciphertext" to sealed)
++        if (replyTo > 0) outgoing.put("reply_to", replyTo)
++        if (media != null) {
++            record.put("media", media)
++            outgoing.put("attachment_id", media.getString("id"))
++        }
++        account.items("outbox").put(outgoing)
++        save()
++        flush()
++        return snapshot()
++    }
++
++    private fun flush() {
++        val pending = account.items("outbox")
++        while (pending.length() > 0) {
++            val next = pending.getJSONObject(0)
++            val reply = authorized("POST", "/v1/messages", next)
++            val local = peers.node(next.getString("recipient")).node("history").getJSONObject(next.getString("client_id"))
++            local.put("seq", reply.getLong("seq")).put("time", reply.getLong("created_at")).put("pending",false)
++            pending.remove(0)
++            save()
++        }
++    }
++
++    @Synchronized fun edit(peer: String, message: Message, text: String): AccountView {
++        require(message.mine && message.seq > 0 && text.isNotBlank() && text.toByteArray().size <= 8192)
++        val sealed = Encryption.seal(keys, keyFor(peer), name, peer, message.id, message.version+1, text)
++        val answer = authorized("POST", "/v1/messages/${message.seq}/edit", json("revision" to message.version, "ciphertext" to sealed))
++        peers.node(peer).node("history").getJSONObject(message.id).put("text",text).put("version",answer.getInt("revision")).put("edited",true)
++        save()
++        return snapshot()
++    }
++
++    @Synchronized fun delete(peer: String, message: Message): AccountView {
++        require(message.mine && message.seq > 0)
++        authorized("DELETE", "/v1/messages/${message.seq}")
++        peers.node(peer).node("history").remove(message.id)
++        save()
++        return snapshot()
++    }
++
++    private fun ingest(item: JSONObject) {
++        val sender=item.getString("sender"); val recipient=item.getString("recipient")
++        if (sender!=name && recipient!=name) return
++        val remote=if (sender==name) recipient else sender
++        val hidden = account.node("hidden_chats")
++        val itemSeq = item.optLong("seq")
++        if (itemSeq <= hidden.optLong(remote, -1L)) return
++        if (hidden.has(remote)) hidden.remove(remote)
++        val id=item.getString("client_id")
++        val history=peers.node(remote).node("history")
++        val old=history.optJSONObject(id)
++        if (item.optBoolean("deleted")) { history.remove(id); return }
++        val version=max(item.optInt("revision",1),1)
++        if (sender==name || (old!=null && old.optInt("version")>=version)) return
++        val attachment = item.optString("attachment_id")
++        val packet=Encryption.packet(item.optString("ciphertext"), if (attachment.isEmpty()) protocol else "main-media-v1") ?: return
++        val theirKey = try { keyFor(remote) } catch (error: Failure) {
++            if (error.code == "keys_unavailable") return
++            throw error
++        }
++        val plaintext = runCatching { Encryption.open(keys, theirKey, sender, recipient, id, version, packet) }.getOrNull() ?: return
++        val media = if (attachment.isEmpty()) null else runCatching { JSONObject(plaintext) }.getOrNull()
++            ?.takeIf { it.optString("id") == attachment } ?: return
++        history.put(id,json("media" to media,"id" to id,"seq" to item.getLong("seq"),"reply_to" to item.optLong("reply_to"),"text" to if (media == null) plaintext else media.optString("caption"),"time" to item.getLong("created_at"),
++            "mine" to false,"version" to version,"edited" to (version>1)))
++    }
++
++    @Synchronized fun changeReaction(peer: String, seq: Long, emoji: String): AccountView {
++        authorized("PUT", "/v1/messages/$seq/reaction", json("emoji" to emoji))
++        syncChatState(peer)
++        return snapshot()
++    }
++
++    @Synchronized fun pinMessage(peer: String, seq: Long, pinned: Boolean): AccountView {
++        authorized("PUT", "/v1/messages/$seq/pin", json("pinned" to pinned))
++        syncChatState(peer)
++        return snapshot()
++    }
++
++    @Synchronized fun markRead(peer: String, seq: Long): AccountView {
++        val reads = account.node("read_mine")
++        if (seq <= reads.optLong(peer)) return snapshot()
++        authorized("PUT", "/v1/chats/$peer/read", json("seq" to seq))
++        reads.put(peer, seq)
++        save()
++        return snapshot()
++    }
++
++    @Synchronized fun saveFolders(settings: MainFolders): AccountView {
++        val answer = authorized("PUT", "/v1/me/chat-folders", settings.encode())
++        account.put("chat_folders", answer)
++        save()
++        return snapshot()
++    }
++
++    @Synchronized fun markFoldersRead(chats: List<String>): AccountView {
++        val seqs = chats.distinct().mapNotNull { peer ->
++            val log = peers.optJSONObject(peer)?.optJSONObject("history")
++            log?.keys()?.asSequence()?.mapNotNull(log::optJSONObject)
++                ?.filter { !it.optBoolean("mine") }?.maxOfOrNull { it.optLong("seq") }?.takeIf { it > 0 }
++        }
++        if (seqs.isNotEmpty()) {
++            authorized("PUT", "/v1/me/chat-reads", json("seqs" to JSONArray(seqs)))
++            syncChatState(null)
++        }
++        return snapshot()
++    }
++
++    private fun syncChatState(peer: String?) {
++        val selected = peer?.takeIf { handlePattern.matches(it) && it != name }
++        val result = try {
++            authorized("GET", "/v1/chats/state" + if (selected == null) "" else "?peer=$selected")
++        } catch (error: Failure) {
++            if (error.status != 404 || error.code.isNotEmpty()) throw error
++            chatStateAvailable = false
++            foldersAvailable = false
++            chatDetails = null
++            return
++        }
++        chatStateOwner = name
++        chatStateAvailable = true
++        var dirty = false
++        val folders = result.optJSONObject("chat_folders")
++        foldersAvailable = folders != null
++        if (folders != null && account.optJSONObject("chat_folders")?.optLong("revision") != folders.optLong("revision")) {
++            account.put("chat_folders", folders)
++            dirty = true
++        }
++        result.optJSONObject("chat_peer_ids")?.let { ids ->
++            val current = account.node("chat_peer_ids")
++            ids.keys().forEach { handle ->
++                val id = ids.optInt(handle)
++                if (id > 0 && current.optInt(handle) != id) {
++                    current.put(handle,id)
++                    dirty = true
++                }
++            }
++        }
++        for (row in result.items("reads").objects()) {
++            val marks = account.node(if (row.optBoolean("mine")) "read_mine" else "read_remote")
++            val username = row.getString("peer")
++            val seq = row.getLong("seq")
++            if (seq > marks.optLong(username)) {
++                marks.put(username, seq)
++                dirty = true
++            }
++        }
++        if (dirty) save()
++        chatDetails = selected?.let {
++            val reactions = result.items("reactions").objects().groupBy(
++                { reaction -> reaction.getLong("seq") },
++                { reaction -> Reaction(reaction.getString("emoji"), reaction.optBoolean("mine")) },
++            )
++            ChatDetails(it, result.optLong("pinned"), reactions)
++        }
++    }
++
++    @Synchronized fun poll(openChat: String? = null): AccountView {
++        ensureKeys()
++        if (System.currentTimeMillis()-lastPresence>20_000) {
++            authorized("POST","/v1/me/presence")
++            lastPresence=System.currentTimeMillis()
++        }
++        flush()
++        for (changes in listOf(false,true)) {
++            val cursor=if(changes) "edits_after" else "after"
++            val path=if(changes) "/v1/messages/changes" else "/v1/messages"
++            for (page in 1..4) {
++                val response=authorized("GET","$path?after=${account.optLong(cursor)}")
++                val batch=response.getJSONArray("items").objects()
++                batch.forEach(::ingest)
++                if(batch.isNotEmpty()) {
++                    account.put(cursor,response.getLong("next_after"))
++                    save()
++                }
++                if (!response.optBoolean("has_more")) break
++            }
++        }
++        syncChatState(openChat)
++        return snapshot()
++    }
++
++    private fun snapshot(): AccountView {
++        val me=account.optJSONObject("me")?.let(Person::read) ?: Person(name,0,"",null,false,false,false,false)
++        val people=contacts.keys().asSequence().associateWith { Person.read(contacts.getJSONObject(it)) }
++        val history=peers.keys().asSequence().associateWith {
++            peers.getJSONObject(it).node("history").keys().asSequence().mapNotNull { id ->
++                val data=peers.getJSONObject(it).node("history").optJSONObject(id)
++                data?.let { d -> Message(d.optLong("seq"), id, d.optString("text"), d.optLong("time"), d.optBoolean("mine"),
++                    d.optInt("version",1),d.optBoolean("edited"),d.optBoolean("pending"), d.optJSONObject("media"), d.optLong("reply_to")) }
++            }.sortedWith(compareBy<Message>{m->m.time}.thenBy{m->m.seq}).toList()
++        }
++        val chats=history.mapNotNull { (user,log)->log.lastOrNull()?.let {
++            Conversation(
++                user,
++                it,
++                people[user],
++                peers.optJSONObject(user)?.optBoolean("pinned") == true,
++                peers.optJSONObject(user)?.optBoolean("archived") == true,
++                if (chatStateAvailable && chatStateOwner == name) log.count { msg -> !msg.mine && msg.seq > account.node("read_mine").optLong(user) } else 0,
++                account.node("read_remote").optLong(user),
++                account.node("read_mine").optLong(user),
++                account.node("chat_peer_ids").optInt(user,people[user]?.id ?: 0),
++            )
++        } }.sortedWith(compareByDescending<Conversation>{it.pinned}.thenByDescending{it.latest.time})
++        val recentPeople = (0 until account.items("recent").length()).mapNotNull { index -> people[account.items("recent").optString(index)] }
++        return AccountView(me,chats,history,people,recentPeople,
++            chatDetails.takeIf { chatStateOwner == name }, chatStateAvailable && chatStateOwner == name,
++            account.optJSONObject("chat_folders")?.let { runCatching { MainFolders.read(it) }.getOrNull() } ?: MainFolders(),
++            foldersAvailable && chatStateOwner == name)
++    }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/FolderModels.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/FolderModels.kt
+new file mode 100644
+index 0000000..4c25c6e
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/FolderModels.kt
+@@ -0,0 +1,99 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import org.json.JSONArray
++import org.json.JSONObject
++
++internal data class MainFolder(
++    val id: Int,
++    val title: String = "",
++    val icon: String = "Folder",
++    val color: Int = -1,
++    val includeAll: Boolean = true,
++    val hideRead: Boolean = false,
++    val hideArchived: Boolean = true,
++    val included: List<Int> = emptyList(),
++    val excluded: List<Int> = emptyList(),
++    val pinned: List<Int> = emptyList(),
++) {
++    val valid get() = title.trim().let { it.codePointCount(0, it.length) in 1..12 } &&
++        (includeAll || included.isNotEmpty() || pinned.isNotEmpty())
++
++    fun chats(all: List<Conversation>): List<Conversation> {
++        val pinOrder = pinned.withIndex().associate { it.value to it.index }
++        return all.filter { chat ->
++            val id = chat.profileId
++            id in pinOrder || (
++                id !in excluded && (includeAll || id in included) &&
++                    (!hideRead || chat.unread > 0) && (!hideArchived || !chat.archived)
++            )
++        }.sortedWith(compareBy<Conversation> { pinOrder[it.profileId] ?: Int.MAX_VALUE }
++            .thenByDescending { it.latest.time })
++            .map { it.copy(pinned = it.profileId in pinOrder) }
++    }
++
++    fun encode(): JSONObject = JSONObject()
++        .put("id", id).put("title", title.trim()).put("icon", icon).put("color", color)
++        .put("include_all", includeAll).put("hide_read", hideRead).put("hide_archived", hideArchived)
++        .put("included", JSONArray(included)).put("excluded", JSONArray(excluded)).put("pinned", JSONArray(pinned))
++
++    companion object {
++        fun read(data: JSONObject) = MainFolder(
++            id = data.getInt("id"), title = data.getString("title"), icon = data.getString("icon"),
++            color = data.optInt("color", -1), includeAll = data.optBoolean("include_all"),
++            hideRead = data.optBoolean("hide_read"), hideArchived = data.optBoolean("hide_archived"),
++            included = data.ids("included"), excluded = data.ids("excluded"), pinned = data.ids("pinned"),
++        )
++    }
++}
++
++internal data class MainFolders(
++    val revision: Long = 0,
++    val folders: List<MainFolder> = emptyList(),
++    val allPosition: Int = 0,
++    val style: String = "text",
++    val counters: Boolean = true,
++    val editButton: Boolean = true,
++) {
++    // ID zero represents the non-deletable All chats page.
++    val order: List<Int> get() = folders.map { it.id }.toMutableList().apply { add(allPosition.coerceIn(0, size), 0) }
++
++    fun save(folder: MainFolder): MainFolders =
++        copy(folders = if (folders.any { it.id == folder.id }) folders.map { if (it.id == folder.id) folder else it }
++            else folders + folder)
++
++    fun remove(id: Int) = withOrder(order - id)
++    fun reorder(ids: List<Int>): MainFolders =
++        if (ids.size == order.size && ids.toSet() == order.toSet()) withOrder(ids) else this
++
++    fun move(id: Int, delta: Int): MainFolders {
++        val ids = order.toMutableList()
++        val from = ids.indexOf(id)
++        val to = from + delta
++        if (from !in ids.indices || to !in ids.indices) return this
++        ids.removeAt(from)
++        ids.add(to, id)
++        return withOrder(ids)
++    }
++
++    private fun withOrder(ids: List<Int>): MainFolders {
++        val byId = folders.associateBy { it.id }
++        return copy(folders = ids.mapNotNull(byId::get), allPosition = ids.indexOf(0))
++    }
++
++    fun encode(): JSONObject = JSONObject().put("revision", revision).put("all_position", allPosition)
++        .put("tab_style", style).put("counters", counters).put("edit_button", editButton)
++        .put("folders", JSONArray(folders.map { it.encode() }))
++
++    companion object {
++        fun read(data: JSONObject): MainFolders {
++            val folders = data.getJSONArray("folders")
++            return MainFolders(data.getLong("revision"), List(folders.length()) { MainFolder.read(folders.getJSONObject(it)) },
++                data.optInt("all_position"), data.optString("tab_style", "text"),
++                data.optBoolean("counters", true), data.optBoolean("edit_button", true))
++        }
++    }
++}
++
++private fun JSONObject.ids(key: String): List<Int> = optJSONArray(key)?.let { ids ->
++    List(ids.length()) { ids.getInt(it) }
++}.orEmpty()
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+new file mode 100644
+index 0000000..28d2780
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+@@ -0,0 +1,313 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import android.content.Context
++import android.net.Uri
++import dagger.hilt.android.qualifiers.ApplicationContext
++import dev.kyralabs.pingogram.core.tdlib.AuthState
++import dev.kyralabs.pingogram.core.tdlib.ConnectionState
++import dev.kyralabs.pingogram.core.tdlib.TdError
++import dev.kyralabs.pingogram.core.tdlib.TdResult
++import dev.kyralabs.pingogram.core.tdlib.TdlibClient
++import java.util.concurrent.atomic.AtomicBoolean
++import javax.inject.Inject
++import javax.inject.Singleton
++import kotlinx.coroutines.*
++import kotlinx.coroutines.flow.*
++import kotlinx.coroutines.sync.Mutex
++import kotlinx.coroutines.sync.withLock
++import org.drinkless.tdlib.TdApi
++
++/** Bridges Pingogram's existing repository contract to MAIN. TdApi objects are local transport models here. */
++@Singleton
++class MainRelayClient internal constructor(
++    context: Context,
++    slot: Int,
++    private val kept: () -> Boolean,
++) : TdlibClient {
++    @Inject constructor(@ApplicationContext context: Context) : this(context, 0, { true })
++
++    private val relay = MainClient(context.applicationContext, slot)
++    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
++    private val lock = Mutex()
++    private val started = AtomicBoolean()
++    private val events = MutableSharedFlow<TdApi.Update>(extraBufferCapacity = 64)
++    private val authorization = MutableStateFlow<AuthState>(AuthState.Initializing)
++    private val connection = MutableStateFlow(ConnectionState.Connecting)
++    private var snapshot: AccountView? = null
++    private var openChat: String? = null
++    private var lastFolders: MainFolders? = null
++
++    override val updates = events.asSharedFlow()
++    override val authState = authorization.asStateFlow()
++    override val connectionState = connection.asStateFlow()
++
++    override fun start() {
++        if (!started.compareAndSet(false, true)) return
++        scope.launch {
++            lock.withLock {
++                snapshot = runCatching { relay.restore() }.getOrNull()
++                setAuth(if (snapshot == null) TdApi.AuthorizationStateWaitPhoneNumber() else TdApi.AuthorizationStateReady())
++            }
++            while (isActive) {
++                lock.withLock {
++                    if (snapshot != null) {
++                        try {
++                            publish(relay.poll(openChat))
++                            setConnection(true)
++                        } catch (error: Failure) {
++                            if (error.code == "invalid_token") {
++                                relay.clearSession()
++                                snapshot = null
++                                setAuth(TdApi.AuthorizationStateClosed())
++                                setAuth(TdApi.AuthorizationStateWaitPhoneNumber())
++                            }
++                            setConnection(false)
++                        } catch (error: CancellationException) {
++                            throw error
++                        } catch (_: Exception) {
++                            setConnection(false)
++                        }
++                    }
++                }
++                delay(3_500)
++            }
++        }
++    }
++
++    suspend fun login(username: String, code: String): String? = onRelay {
++        val step = relay.step(normalize(username), code)
++        step.account?.let { completeLogin(it) }
++        step.challenge
++    }
++
++    suspend fun finishLogin(ticket: String, password: String) = onRelay {
++        completeLogin(relay.password(ticket, password))
++    }
++
++    suspend fun importBackup(uri: Uri, passphrase: CharArray): String = try {
++        onRelay { relay.importBackup(uri, passphrase) }
++    } finally {
++        passphrase.fill('\u0000')
++    }
++
++    private suspend fun completeLogin(view: AccountView) {
++        publish(view)
++        setConnection(true)
++        setAuth(TdApi.AuthorizationStateReady())
++    }
++
++    private suspend fun <T> onRelay(action: suspend () -> T): T = withContext(Dispatchers.IO) {
++        lock.withLock { action() }
++    }
++
++    private suspend fun setAuth(state: TdApi.AuthorizationState) {
++        authorization.value = requireNotNull(AuthState.from(state))
++        events.emit(TdApi.UpdateAuthorizationState(state))
++    }
++
++    private suspend fun setConnection(ready: Boolean) {
++        val next = if (ready) TdApi.ConnectionStateReady() else TdApi.ConnectionStateConnecting()
++        val mapped = requireNotNull(ConnectionState.from(next))
++        if (connection.value == mapped) return
++        connection.value = mapped
++        events.emit(TdApi.UpdateConnectionState(next))
++    }
++
++    private suspend fun publish(view: AccountView) {
++        val old = snapshot
++        snapshot = view
++        val before = old?.chats.orEmpty().associateBy { it.profileId }
++        for (chat in view.chats.filter { it.profileId > 0 }) {
++            val id = chat.profileId.toLong()
++            val oldChat = before[chat.profileId]
++            if (chat != oldChat || old?.folders != view.folders) {
++                emitChat(view, id, chat.username, chat)
++            }
++            val prior = old?.history?.get(chat.username).orEmpty().filter { it.seq > 0 }.associateBy { it.seq }
++            val after = view.history[chat.username].orEmpty().filter { it.seq > 0 }.associateBy { it.seq }
++            if (oldChat != null) {
++                for ((seq, message) in after) {
++                    val previous = prior[seq]
++                    val td = view.messageFor(id, message)
++                    if (previous == null) events.emit(TdApi.UpdateNewMessage(td))
++                    else if (previous.text != message.text) events.emit(TdApi.UpdateMessageContent(id, seq, td.content))
++                }
++                val deleted = (prior.keys - after.keys).toLongArray()
++                if (deleted.isNotEmpty()) events.emit(TdApi.UpdateDeleteMessages(id, deleted, true, false))
++            }
++        }
++        for (removed in before.values.filter { prior -> prior.profileId > 0 && view.chats.none { it.profileId == prior.profileId } }) {
++            events.emit(TdApi.UpdateChatLastMessage(removed.profileId.toLong(), null, emptyArray()))
++        }
++        if (lastFolders != view.folders) {
++            lastFolders = view.folders
++            events.emit(TdApi.UpdateChatFolders(view.folders.folders.map { it.info() }.toTypedArray(), view.folders.allPosition, false))
++        }
++    }
++
++    private suspend fun emitChat(view: AccountView, id: Long, handle: String, chat: Conversation?) {
++        val person = view.people[handle]
++        events.emit(TdApi.UpdateUser(userFor(id, handle, person)))
++        events.emit(TdApi.UpdateNewChat(view.chatFor(id, handle, chat)))
++    }
++
++    @Suppress("UNCHECKED_CAST")
++    override suspend fun <T : TdApi.Object> send(function: TdApi.Function<T>): TdResult<T> {
++        start()
++        return onRelay {
++            try {
++                when (val answer = dispatch(function)) {
++                    is TdApi.Error -> TdResult.Failure(TdError(answer.code, answer.message))
++                    else -> TdResult.Success(answer as T)
++                }
++            } catch (error: CancellationException) {
++                throw error
++            } catch (error: Failure) {
++                TdResult.Failure(TdError(error.status, error.message))
++            } catch (_: Exception) {
++                TdResult.Failure(TdError(503, "MAIN operation failed"))
++            }
++        }
++    }
++
++    private suspend fun dispatch(function: TdApi.Function<*>): TdApi.Object {
++        val view = snapshot
++        if (function is TdApi.GetAuthorizationState) {
++            return if (view == null) TdApi.AuthorizationStateWaitPhoneNumber() else TdApi.AuthorizationStateReady()
++        }
++        if (function is TdApi.Close) {
++            if (!kept()) scope.cancel()
++            setAuth(TdApi.AuthorizationStateClosed())
++            if (kept()) setAuth(TdApi.AuthorizationStateWaitPhoneNumber())
++            return TdApi.Ok()
++        }
++        if (view == null) return TdApi.Error(401, "MAIN sign-in required")
++        return when (function) {
++            is TdApi.GetMe -> userFor(view.me.id.toLong(),view.me.username,view.me)
++            is TdApi.GetUser -> view.userFor(function.userId)
++            is TdApi.GetChat -> view.getChat(function.chatId)
++            is TdApi.CreatePrivateChat -> view.getChat(function.userId)
++            is TdApi.SearchPublicChat -> {
++                val user = relay.lookup(function.username)
++                val updated = relay.restore() ?: return TdApi.Error(401,"MAIN sign-in required")
++                snapshot = updated
++                emitChat(updated,user.id.toLong(),user.username,updated.chats.firstOrNull { it.username==user.username })
++                updated.getChat(user.id.toLong())
++            }
++            is TdApi.LoadChats -> {
++                for (chat in view.chats.filter { it.profileId > 0 }) emitChat(view,chat.profileId.toLong(),chat.username,chat)
++                events.emit(TdApi.UpdateChatFolders(view.folders.folders.map { it.info() }.toTypedArray(),view.folders.allPosition,false))
++                TdApi.Error(404,"End of chat list")
++            }
++            is TdApi.GetChatHistory -> {
++                val history = view.historyFor(function.chatId).asReversed()
++                val from = if (function.fromMessageId == 0L) 0 else history.indexOfFirst { it.seq == function.fromMessageId }
++                val page = history.drop((from + function.offset).coerceAtLeast(0)).take(function.limit.coerceIn(0,100))
++                TdApi.Messages(history.size,page.map { view.messageFor(function.chatId,it) }.toTypedArray())
++            }
++            is TdApi.GetMessage -> view.findMessage(function.chatId,function.messageId)?.let {
++                view.messageFor(function.chatId,it)
++            } ?: TdApi.Error(404,"Message unavailable")
++            is TdApi.GetRepliedMessage -> view.findMessage(function.chatId,function.messageId)?.replyTo?.let {
++                view.findMessage(function.chatId,it)
++            }?.let { view.messageFor(function.chatId,it) } ?: TdApi.Error(404,"Reply unavailable")
++            is TdApi.SendMessage -> {
++                val text = function.inputMessageContent as? TdApi.InputMessageText ?: return unsupported()
++                if(function.options?.schedulingState != null || function.topicId != null) return unsupported()
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404,"Chat unavailable")
++                val reply = (function.replyTo as? TdApi.InputMessageReplyToMessage)?.messageId ?: 0L
++                val sent = relay.send(peer,text.text.text,replyTo=reply)
++                publish(sent)
++                val message = sent.history[peer]?.lastOrNull { it.mine && it.seq > 0 } ?: return TdApi.Error(503,"Message not confirmed")
++                sent.messageFor(function.chatId,message)
++            }
++            is TdApi.DeleteMessages -> {
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404,"Chat unavailable")
++                val selected = function.messageIds.map { view.findMessage(function.chatId,it) }
++                if (selected.any { it == null || !it.mine } || !function.revoke) return unsupported()
++                for (message in selected.filterNotNull()) publish(relay.delete(peer,message))
++                TdApi.Ok()
++            }
++            is TdApi.EditMessageText -> {
++                val text = function.inputMessageContent as? TdApi.InputMessageText ?: return unsupported()
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Chat unavailable")
++                val message = view.findMessage(function.chatId, function.messageId)
++                    ?: return TdApi.Error(404, "Message unavailable")
++                if (!message.mine || message.media != null) return unsupported()
++                val edited = relay.edit(peer, message, text.text.text)
++                publish(edited)
++                edited.findMessage(function.chatId, function.messageId)?.let { edited.messageFor(function.chatId, it) }
++                    ?: TdApi.Error(503, "Edit not confirmed")
++            }
++            is TdApi.ToggleChatIsPinned -> {
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Chat unavailable")
++                if (function.chatList !is TdApi.ChatListMain) return unsupported()
++                publish(relay.pinChat(peer, function.isPinned))
++                TdApi.Ok()
++            }
++            is TdApi.AddChatToList -> {
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Chat unavailable")
++                if (function.chatList is TdApi.ChatListFolder) return unsupported()
++                publish(relay.archiveChat(peer, function.chatList is TdApi.ChatListArchive))
++                TdApi.Ok()
++            }
++            is TdApi.DeleteChatHistory -> {
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Chat unavailable")
++                if (function.revoke) return unsupported()
++                publish(relay.deleteChat(peer))
++                TdApi.Ok()
++            }
++            is TdApi.ViewMessages -> {
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404,"Chat unavailable")
++                val seq = function.messageIds.maxOrNull() ?: return TdApi.Ok()
++                val last = view.history[peer].orEmpty().lastOrNull { !it.mine && it.seq in 1..seq }
++                if (last != null && view.chatStateAvailable) publish(relay.markRead(peer,last.seq))
++                TdApi.Ok()
++            }
++            is TdApi.GetChatFolder -> view.folders.folders.firstOrNull { it.id==function.chatFolderId }?.tdFolder()
++                ?: TdApi.Error(404,"Folder unavailable")
++            is TdApi.CreateChatFolder -> {
++                if (!view.foldersAvailable) return unsupported()
++                val id = generateSequence { kotlin.random.Random.nextInt(1,Int.MAX_VALUE) }
++                    .first { candidate -> view.folders.folders.none { it.id == candidate } }
++                val folder = function.folder.toMain(id) ?: return unsupported()
++                publish(relay.saveFolders(view.folders.save(folder)))
++                folder.info()
++            }
++            is TdApi.EditChatFolder -> {
++                if (!view.foldersAvailable || view.folders.folders.none { it.id==function.chatFolderId }) return unsupported()
++                val folder = function.folder.toMain(function.chatFolderId) ?: return unsupported()
++                publish(relay.saveFolders(view.folders.save(folder)))
++                folder.info()
++            }
++            is TdApi.DeleteChatFolder -> {
++                if (!view.foldersAvailable || function.leaveChatIds.isNotEmpty()) return unsupported()
++                publish(relay.saveFolders(view.folders.remove(function.chatFolderId)))
++                TdApi.Ok()
++            }
++            is TdApi.GetChatFolderChatsToLeave -> TdApi.Chats(0,longArrayOf())
++            is TdApi.ReorderChatFolders -> {
++                if (!view.foldersAvailable) return unsupported()
++                val order = function.chatFolderIds.toList().toMutableList()
++                if (order.toSet() != view.folders.folders.map { it.id }.toSet()) return TdApi.Error(400,"Invalid folder order")
++                order.add(function.mainChatListPosition.coerceIn(0,order.size),0)
++                publish(relay.saveFolders(view.folders.reorder(order)))
++                TdApi.Ok()
++            }
++            is TdApi.OpenChat -> { openChat = view.handleFor(function.chatId); TdApi.Ok() }
++            is TdApi.CloseChat -> { if(openChat == view.handleFor(function.chatId)) openChat = null; TdApi.Ok() }
++            is TdApi.LogOut -> {
++                relay.logout()
++                snapshot = null
++                openChat = null
++                lastFolders = null
++                setAuth(TdApi.AuthorizationStateClosed())
++                setAuth(TdApi.AuthorizationStateWaitPhoneNumber())
++                TdApi.Ok()
++            }
++            else -> unsupported()
++        }
++    }
++
++    private fun unsupported() = TdApi.Error(501,"Эта операция пока не подключена к API MAIN.")
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
+new file mode 100644
+index 0000000..6e0dab5
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
+@@ -0,0 +1,114 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import org.drinkless.tdlib.TdApi
++
++internal fun userFor(id: Long, handle: String, person: Person?): TdApi.User = TdApi.User().apply {
++    this.id = id
++    firstName = person?.title ?: "@$handle"
++    lastName = ""
++    usernames = TdApi.Usernames(arrayOf(handle), emptyArray(), handle, emptyArray(), "")
++    phoneNumber = ""
++    status = if (person?.online == true) {
++        TdApi.UserStatusOnline((System.currentTimeMillis() / 1000 + 30).toInt())
++    } else {
++        TdApi.UserStatusEmpty()
++    }
++    haveAccess = true
++    type = TdApi.UserTypeRegular()
++    languageCode = ""
++    profileAccentColorId = -1
++}
++
++internal fun AccountView.handleFor(id: Long): String? =
++    chats.firstOrNull { it.profileId > 0 && it.profileId.toLong() == id }?.username
++        ?: people.values.firstOrNull { it.id.toLong() == id }?.username
++        ?: me.username.takeIf { me.id.toLong() == id }
++
++internal fun AccountView.userFor(id: Long): TdApi.Object = handleFor(id)?.let {
++    userFor(id,it,people[it] ?: me.takeIf { person -> person.id.toLong() == id })
++} ?: TdApi.Error(404,"User unavailable")
++
++internal fun AccountView.getChat(id: Long): TdApi.Object = handleFor(id)?.let { handle ->
++    chatFor(id,handle,chats.firstOrNull { it.username == handle })
++} ?: TdApi.Error(404,"Chat unavailable")
++
++internal fun AccountView.chatFor(id: Long, handle: String, chat: Conversation?): TdApi.Chat = TdApi.Chat().apply {
++    this.id = id
++    type = TdApi.ChatTypePrivate(id)
++    title = people[handle]?.title ?: "@$handle"
++    notificationSettings = TdApi.ChatNotificationSettings()
++    permissions = TdApi.ChatPermissions().apply { canSendBasicMessages = true }
++    profileAccentColorId = -1
++    clientData = ""
++    canBeDeletedOnlyForSelf = true
++    val positionsForChat = mutableListOf<TdApi.ChatPosition>()
++    if (chat != null) {
++        val order = chat.latest.time.coerceAtLeast(1)
++        val base = if (chat.archived) TdApi.ChatListArchive() else TdApi.ChatListMain()
++        positionsForChat.add(TdApi.ChatPosition(base, order + if (chat.pinned) (1L shl 42) else 0L, chat.pinned,null))
++        for (folder in folders.folders) {
++            val membership = folder.chats(listOf(chat)).firstOrNull() ?: continue
++            val folderOrder = if (membership.pinned) (1L shl 42) - folder.pinned.indexOf(chat.profileId) else order
++            positionsForChat.add(TdApi.ChatPosition(TdApi.ChatListFolder(folder.id),folderOrder,membership.pinned,null))
++        }
++        lastMessage = chat.latest.takeIf { it.seq > 0 }?.let { messageFor(id,it) }
++        unreadCount = chat.unread
++        lastReadInboxMessageId = chat.readByMe
++        lastReadOutboxMessageId = chat.readByPeer
++    }
++    positions = positionsForChat.toTypedArray()
++    chatLists = positionsForChat.map { it.list }.toTypedArray()
++}
++
++internal fun AccountView.historyFor(id: Long): List<Message> =
++    handleFor(id)?.let(history::get).orEmpty().filter { it.seq > 0 }
++
++internal fun AccountView.findMessage(id: Long, seq: Long): Message? = historyFor(id).firstOrNull { it.seq == seq }
++
++internal fun AccountView.messageFor(peer: Long, source: Message): TdApi.Message = TdApi.Message().apply {
++    id = source.seq
++    chatId = peer
++    senderId = TdApi.MessageSenderUser(if (source.mine) me.id.toLong() else peer)
++    date = source.time.toInt()
++    isOutgoing = source.mine
++    isPinned = chatDetails?.let { it.pin == source.seq && it.peer == handleFor(peer) } == true
++    unreadReactions = emptyArray()
++    senderTag = ""
++    summaryLanguageCode = ""
++    authorSignature = ""
++    val displayText = source.text.ifBlank { source.media?.optString("name","Вложение").orEmpty() }
++    content = TdApi.MessageText(TdApi.FormattedText(displayText,emptyArray()),null,null)
++    if (source.replyTo > 0) replyTo = TdApi.MessageReplyToMessage().apply {
++        chatId = peer
++        messageId = source.replyTo
++    }
++}
++
++internal fun MainFolder.info(): TdApi.ChatFolderInfo =
++    TdApi.ChatFolderInfo(id,TdApi.ChatFolderName(TdApi.FormattedText(title,emptyArray()),true),TdApi.ChatFolderIcon(icon),color,false,false)
++
++internal fun MainFolder.tdFolder(): TdApi.ChatFolder = TdApi.ChatFolder().apply {
++    name = TdApi.ChatFolderName(TdApi.FormattedText(title,emptyArray()),true)
++    this.icon = TdApi.ChatFolderIcon(this@tdFolder.icon)
++    colorId = color
++    includeContacts = includeAll
++    includeNonContacts = includeAll
++    excludeRead = hideRead
++    excludeArchived = hideArchived
++    includedChatIds = included.map(Int::toLong).toLongArray()
++    excludedChatIds = excluded.map(Int::toLong).toLongArray()
++    pinnedChatIds = pinned.map(Int::toLong).toLongArray()
++}
++
++internal fun TdApi.ChatFolder.toMain(id: Int): MainFolder? {
++    if (isShareable || includeGroups || includeChannels || includeBots || excludeMuted ||
++        includeContacts != includeNonContacts) return null
++    val supportedIcons = setOf("Folder","Work","Personal","Unread","Favorite","Study","Games","Travel")
++    val icon = when (val value = icon?.name) {
++        "Private" -> "Personal"; "Book" -> "Study"; "Game" -> "Games"
++        in supportedIcons -> value ?: "Folder"
++        else -> "Folder"
++    }
++    return MainFolder(id,name.text.text,icon,colorId,includeContacts,excludeRead,excludeArchived,
++        includedChatIds.map(Long::toInt),excludedChatIds.map(Long::toInt),pinnedChatIds.map(Long::toInt))
++}
