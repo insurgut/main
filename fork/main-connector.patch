@@ -1465,10 +1465,10 @@ index 8943013..239a0cf 100644
      fun parametersProvider(provider: AndroidTdlibParametersProvider): TdlibParametersProvider
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
 new file mode 100644
-index 0000000..f0d0a4a
+index 0000000..c700a1b
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
-@@ -0,0 +1,1110 @@
+@@ -0,0 +1,1128 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -1555,7 +1555,7 @@ index 0000000..f0d0a4a
 +    }
 +}
 +internal data class Message(val seq: Long, val id: String, val text: String, val time: Long, val mine: Boolean, val version: Int, val edited: Boolean, val pending: Boolean, val media: JSONObject? = null, val replyTo: Long = 0, val forwardedFrom: String = "")
-+internal data class Conversation(val username: String, val latest: Message, val contact: Person?, val pinned: Boolean = false, val archived: Boolean = false, val unread: Int = 0, val readByPeer: Long = 0, val readByMe: Long = 0, val profileId: Int = 0, val muteUntil: Long = 0, val markedUnread: Boolean = false)
++internal data class Conversation(val username: String, val latest: Message, val contact: Person?, val pinned: Boolean = false, val archived: Boolean = false, val unread: Int = 0, val readByPeer: Long = 0, val readByMe: Long = 0, val profileId: Int = 0, val muteUntil: Long = 0, val markedUnread: Boolean = false, val explicitlyUnmuted: Boolean = false)
 +internal data class Reaction(val emoji: String, val mine: Boolean)
 +internal data class ChatDetails(val peer: String, val pin: Long, val reactions: Map<Long, List<Reaction>>, val typing: Boolean = false)
 +internal data class MainDraft(val text: String, val reply: Long, val date: Int)
@@ -1866,10 +1866,27 @@ index 0000000..f0d0a4a
 +        authorized("POST", "/v1/me/sessions/revoke-others")
 +    }
 +
-+    @Synchronized fun muteChat(peer: String, seconds: Int): AccountView {
++    @Synchronized fun notificationSettings(key: Int): JSONObject =
++        account.node("notify_scopes").optJSONObject(key.toString()) ?: JSONObject()
++
++    @Synchronized fun saveNotificationSettings(key: Int, settings: JSONObject) {
++        account.node("notify_scopes").put(key.toString(), settings)
++        save()
++    }
++
++    @Synchronized fun quickReaction(): String = account.optString("quick_reaction", "👍")
++
++    @Synchronized fun saveQuickReaction(emoji: String) {
++        account.put("quick_reaction", emoji)
++        save()
++    }
++
++    @Synchronized fun muteChat(peer: String, seconds: Int, useDefault: Boolean = false): AccountView {
 +        val until = if (seconds > 0) System.currentTimeMillis() / 1000 + seconds else 0
 +        authorized("PUT", "/v1/chats/$peer/mute", json("until" to until))
 +        account.node("chat_mutes").put(peer, until)
++        val overrides = account.node("notify_overrides")
++        if (!useDefault && seconds == 0) overrides.put(peer, true) else overrides.remove(peer)
 +        save()
 +        return snapshot()
 +    }
@@ -2570,6 +2587,7 @@ index 0000000..f0d0a4a
 +                account.node("chat_peer_ids").optInt(user,people[user]?.id ?: 0),
 +                account.node("chat_mutes").optLong(user),
 +                account.node("chat_unread").optBoolean(user),
++                account.node("notify_overrides").optBoolean(user),
 +            )
 +        }.sortedWith(compareByDescending<Conversation>{it.pinned}.thenByDescending{it.latest.time})
 +        val recentPeople = (0 until account.items("recent").length()).mapNotNull { index -> people[account.items("recent").optString(index)] }
@@ -2686,10 +2704,10 @@ index 0000000..4c25c6e
 +}.orEmpty()
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
 new file mode 100644
-index 0000000..2e4bea4
+index 0000000..358236b
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
-@@ -0,0 +1,837 @@
+@@ -0,0 +1,890 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -2744,6 +2762,7 @@ index 0000000..2e4bea4
 +    private val relay = MainClient(context.applicationContext, slot)
 +    private val accountFile = File(context.filesDir, "account-v3-$slot")
 +    private val media = MainRelayMedia(context.applicationContext, slot, relay)
++    private val notifications = MainRelayNotifications(relay, media) { events.emit(it) }
 +    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 +    private val lock = Mutex()
 +    private val started = AtomicBoolean()
@@ -2766,6 +2785,7 @@ index 0000000..2e4bea4
 +            lock.withLock {
 +                snapshot = runCatching { relay.restore() }.getOrNull()
 +                snapshot?.let { emitIdentity(it.me) }
++                if (snapshot != null) announcePreferences()
 +                setAuth(if (snapshot == null) TdApi.AuthorizationStateWaitPhoneNumber() else TdApi.AuthorizationStateReady())
 +            }
 +            while (isActive) {
@@ -2777,6 +2797,7 @@ index 0000000..2e4bea4
 +                        } catch (error: Failure) {
 +                            if (error.code == "invalid_token") {
 +                                relay.clearSession()
++                                notifications.clear()
 +                                snapshot = null
 +                                media.reset()
 +                                setAuth(TdApi.AuthorizationStateClosed())
@@ -2861,6 +2882,7 @@ index 0000000..2e4bea4
 +    private suspend fun completeLogin(view: AccountView) {
 +        publish(view)
 +        setConnection(true)
++        announcePreferences()
 +        setAuth(TdApi.AuthorizationStateReady())
 +    }
 +
@@ -2898,6 +2920,7 @@ index 0000000..2e4bea4
 +            }
 +            val prior = old?.history?.get(chat.username).orEmpty().filter { it.seq > 0 }.associateBy { it.seq }
 +            val after = view.history[chat.username].orEmpty().filter { it.seq > 0 }.associateBy { it.seq }
++            if (old != null) notifications.update(view, chat, prior.keys, after.values, openChat == chat.username)
 +            if (oldChat?.markedUnread != chat.markedUnread) {
 +                events.emit(TdApi.UpdateChatIsMarkedAsUnread(id, chat.markedUnread))
 +            }
@@ -2928,6 +2951,7 @@ index 0000000..2e4bea4
 +            val deleted = old?.history?.get(removed.username).orEmpty().filter { it.seq > 0 }.map { it.seq }.toLongArray()
 +            if (deleted.isNotEmpty()) events.emit(TdApi.UpdateDeleteMessages(id, deleted, true, false))
 +            events.emit(TdApi.UpdateChatLastMessage(id, null, emptyArray()))
++            notifications.dismiss(removed.profileId, Int.MAX_VALUE)
 +        }
 +        for (peer in (old?.drafts.orEmpty().keys + view.drafts.keys)) {
 +            if (view.drafts[peer] == old?.drafts?.get(peer)) continue
@@ -2945,6 +2969,12 @@ index 0000000..2e4bea4
 +            lastFolders = view.folders
 +            events.emit(TdApi.UpdateChatFolders(view.folders.folders.map { it.info() }.toTypedArray(), view.folders.allPosition, false))
 +        }
++    }
++
++    private suspend fun announcePreferences() {
++        val scope = TdApi.NotificationSettingsScopePrivateChats()
++        events.emit(TdApi.UpdateScopeNotificationSettings(scope, notifications.settings(scope)))
++        events.emit(TdApi.UpdateDefaultReactionType(TdApi.ReactionTypeEmoji(relay.quickReaction())))
 +    }
 +
 +    private suspend fun emitTyping(view: AccountView, peer: String, typing: Boolean) {
@@ -3011,6 +3041,40 @@ index 0000000..2e4bea4
 +        }
 +        if (view == null) return TdApi.Error(401, "Войди в аккаунт")
 +        return when (function) {
++            is TdApi.GetScopeNotificationSettings -> notifications.settings(function.scope)
++            is TdApi.SetScopeNotificationSettings -> {
++                notifications.save(function.scope, function.notificationSettings)
++                TdApi.Ok()
++            }
++            is TdApi.ResetAllNotificationSettings -> {
++                for (chat in view.chats.filter { it.muteUntil > 0 || it.explicitlyUnmuted }) {
++                    publish(relay.muteChat(chat.username, 0, useDefault = true))
++                }
++                notifications.reset()
++                TdApi.Ok()
++            }
++            is TdApi.GetChatNotificationSettingsExceptions -> {
++                val ids = if (function.scope is TdApi.NotificationSettingsScopePrivateChats) view.chats
++                    .filter { it.profileId > 0 && (it.muteUntil > System.currentTimeMillis() / 1000 || it.explicitlyUnmuted) }
++                    .map { it.profileId.toLong() }.toLongArray()
++                else longArrayOf()
++                TdApi.Chats(ids.size, ids)
++            }
++            is TdApi.RemoveNotificationGroup -> {
++                notifications.dismiss(function.notificationGroupId, function.maxNotificationId)
++                TdApi.Ok()
++            }
++            is TdApi.RemoveNotification -> {
++                notifications.dismiss(function.notificationGroupId, function.notificationId, exact = true)
++                TdApi.Ok()
++            }
++            is TdApi.SetDefaultReactionType -> {
++                val emoji = (function.reactionType as? TdApi.ReactionTypeEmoji)?.emoji ?: return unsupported()
++                if (emoji !in mainReactions) return TdApi.Error(400, "Выбери одну из доступных реакций")
++                relay.saveQuickReaction(emoji)
++                events.emit(TdApi.UpdateDefaultReactionType(TdApi.ReactionTypeEmoji(emoji)))
++                TdApi.Ok()
++            }
 +            is TdApi.GetStorageStatisticsFast -> media.storageStatistics(accountFile.length())
 +            is TdApi.OptimizeStorage -> {
 +                val deleted = media.optimize(function, view)
@@ -3262,7 +3326,7 @@ index 0000000..2e4bea4
 +                    (start + page.size).takeIf { page.isNotEmpty() && it < reactions.size }?.toString().orEmpty())
 +            }
 +            is TdApi.GetMessageAvailableReactions -> {
-+                val reactions = if (view.chatStateAvailable) arrayOf("👍", "❤️", "😂", "🔥", "😢", "👎") else emptyArray()
++                val reactions = if (view.chatStateAvailable) mainReactions else emptyList()
 +                TdApi.AvailableReactions(
 +                    reactions.map { TdApi.AvailableReaction(TdApi.ReactionTypeEmoji(it), false) }.toTypedArray(),
 +                    emptyArray(), emptyArray(), false, false, null,
@@ -3387,7 +3451,7 @@ index 0000000..2e4bea4
 +            is TdApi.SetChatNotificationSettings -> {
 +                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
 +                val settings = function.notificationSettings
-+                val muted = relay.muteChat(peer, if (settings.useDefaultMuteFor) 0 else settings.muteFor)
++                val muted = relay.muteChat(peer, if (settings.useDefaultMuteFor) 0 else settings.muteFor, settings.useDefaultMuteFor)
 +                publish(muted)
 +                val updated = muted.chats.firstOrNull { it.username == peer }
 +                events.emit(TdApi.UpdateChatNotificationSettings(
@@ -3445,10 +3509,15 @@ index 0000000..2e4bea4
 +                publish(relay.saveFolders(view.folders.reorder(order)))
 +                TdApi.Ok()
 +            }
-+            is TdApi.OpenChat -> { openChat = view.handleFor(function.chatId); TdApi.Ok() }
++            is TdApi.OpenChat -> {
++                openChat = view.handleFor(function.chatId)
++                notifications.dismiss(function.chatId.toInt(), Int.MAX_VALUE)
++                TdApi.Ok()
++            }
 +            is TdApi.CloseChat -> { if(openChat == view.handleFor(function.chatId)) openChat = null; TdApi.Ok() }
 +            is TdApi.LogOut -> {
 +                relay.logout()
++                notifications.clear()
 +                media.reset()
 +                snapshot = null
 +                openChat = null
@@ -3527,6 +3596,8 @@ index 0000000..2e4bea4
 +        return TdApi.Error(501, "Эта функция пока недоступна в yeчат")
 +    }
 +}
++
++private val mainReactions = listOf("👍", "❤️", "😂", "🔥", "😢", "👎")
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt
 new file mode 100644
 index 0000000..50594f2
@@ -3716,10 +3787,10 @@ index 0000000..50594f2
 +}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
 new file mode 100644
-index 0000000..d9ea6e3
+index 0000000..b0ab7b0
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
-@@ -0,0 +1,230 @@
+@@ -0,0 +1,232 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import org.drinkless.tdlib.TdApi
@@ -3769,7 +3840,9 @@ index 0000000..d9ea6e3
 +        TdApi.ChatPhotoInfo(file, file, null, false, false)
 +    }
 +    notificationSettings = TdApi.ChatNotificationSettings().apply {
-+        useDefaultMuteFor = false
++        useDefaultMuteFor = !((chat?.muteUntil ?: 0L) > System.currentTimeMillis() / 1000 || chat?.explicitlyUnmuted == true)
++        useDefaultShowPreview = true
++        useDefaultSound = true
 +        muteFor = ((chat?.muteUntil ?: 0L) - System.currentTimeMillis() / 1000)
 +            .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
 +    }
@@ -3949,6 +4022,95 @@ index 0000000..d9ea6e3
 +            ?.let { TdApi.EmojiKeyword(emoji, it) }
 +    }
 +    return TdApi.EmojiKeywords(result.toTypedArray())
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayNotifications.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayNotifications.kt
+new file mode 100644
+index 0000000..2aac34c
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayNotifications.kt
+@@ -0,0 +1,83 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import org.drinkless.tdlib.TdApi
++
++internal class MainRelayNotifications(
++    private val relay: MainClient,
++    private val media: MainRelayMedia,
++    private val emit: suspend (TdApi.Update) -> Unit,
++) {
++    private val notifications = mutableMapOf<Int, LinkedHashMap<Int, Long>>()
++    private var nextId = 1
++
++    fun settings(scope: TdApi.NotificationSettingsScope): TdApi.ScopeNotificationSettings {
++        val saved = relay.notificationSettings(scope.constructor)
++        val muteFor = (saved.optLong("mute_until") - System.currentTimeMillis() / 1000)
++            .coerceIn(0, Int.MAX_VALUE.toLong()).toInt()
++        return TdApi.ScopeNotificationSettings(
++            muteFor, saved.optLong("sound", -1), saved.optBoolean("preview", true),
++            true, false, -1, true, saved.optBoolean("disable_pins"), saved.optBoolean("disable_mentions"),
++        )
++    }
++
++    suspend fun save(scope: TdApi.NotificationSettingsScope, settings: TdApi.ScopeNotificationSettings) {
++        val muteUntil = if (settings.muteFor > 0) System.currentTimeMillis() / 1000 + settings.muteFor else 0L
++        relay.saveNotificationSettings(scope.constructor, json(
++            "mute_until" to muteUntil, "sound" to settings.soundId, "preview" to settings.showPreview,
++            "disable_pins" to settings.disablePinnedMessageNotifications, "disable_mentions" to settings.disableMentionNotifications,
++        ))
++        emit(TdApi.UpdateScopeNotificationSettings(scope, settings))
++    }
++
++    suspend fun reset() {
++        val scopes = listOf(
++            TdApi.NotificationSettingsScopePrivateChats(),
++            TdApi.NotificationSettingsScopeGroupChats(),
++            TdApi.NotificationSettingsScopeChannelChats(),
++        )
++        for (scope in scopes) save(scope, TdApi.ScopeNotificationSettings(0, -1, true, true, false, -1, true, false, false))
++    }
++
++    suspend fun update(view: AccountView, chat: Conversation, previous: Set<Long>, current: Collection<Message>, open: Boolean) {
++        val group = chat.profileId
++        val settings = settings(TdApi.NotificationSettingsScopePrivateChats())
++        val muted = chat.muteUntil > System.currentTimeMillis() / 1000 || (!chat.explicitlyUnmuted && settings.muteFor > 0)
++        if (open || muted) {
++            dismiss(group, Int.MAX_VALUE)
++            return
++        }
++        val saved = notifications[group] ?: linkedMapOf()
++        val unread = current.filter { !it.mine && it.seq > chat.readByMe }
++        val unreadIds = unread.map { it.seq }.toSet()
++        val removed = saved.filterValues { it !in unreadIds }.keys.toMutableList()
++        val additions = unread.filter { it.seq !in previous }.takeLast(10).map { item ->
++            val id = nextId++
++            saved[id] = item.seq
++            TdApi.Notification(id, item.time.toInt(), false,
++                TdApi.NotificationTypeNewMessage(view.messageFor(group.toLong(), item, media), settings.showPreview))
++        }
++        removed.addAll(saved.keys.filter { it !in removed }.dropLast(10))
++        removed.forEach(saved::remove)
++        if (saved.isEmpty()) notifications.remove(group) else notifications[group] = saved
++        if (removed.isEmpty() && additions.isEmpty()) return
++        emit(TdApi.UpdateNotificationGroup(
++            group, TdApi.NotificationGroupTypeMessages(), group.toLong(), group.toLong(), settings.soundId,
++            unread.size, additions.toTypedArray(), removed.toIntArray(),
++        ))
++    }
++
++    suspend fun dismiss(group: Int, maxId: Int, exact: Boolean = false) {
++        val saved = notifications[group] ?: return
++        val removed = saved.keys.filter { id -> if (exact) id == maxId else id <= maxId }
++        if (removed.isEmpty()) return
++        removed.forEach(saved::remove)
++        if (saved.isEmpty()) notifications.remove(group)
++        emit(TdApi.UpdateNotificationGroup(group, TdApi.NotificationGroupTypeMessages(), group.toLong(), group.toLong(),
++            0, saved.size, emptyArray(), removed.toIntArray()))
++    }
++
++    suspend fun clear() {
++        notifications.clear()
++        emit(TdApi.UpdateActiveNotifications(emptyArray()))
++    }
 +}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt
 new file mode 100644
