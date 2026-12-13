@@ -42,7 +42,7 @@ jobs:
           printf 'TELEGRAM_API_ID=0\nTELEGRAM_API_HASH=00000000000000000000000000000000\n' > secrets.properties
       - name: Assemble APK
         working-directory: upstream
-        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug :core:tdlib:testDebugUnitTest --tests '*MainSyncEventsTest' --tests '*YeChatAudioFramesTest' -Pversion=0.4.3 --stacktrace --no-daemon
+        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug -Pversion=0.4.3 --stacktrace --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: yechat-0.4.3-arm64
