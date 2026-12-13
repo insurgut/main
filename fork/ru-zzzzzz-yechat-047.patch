@@ -160,6 +160,51 @@ index 528427d..f5063ad 100644
 +    /** System settings or a notification permission dialog may have returned. */
 +    fun refreshNotificationAccess() = Unit
  }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/link/LinkIntents.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/link/LinkIntents.kt
+index 94798c1..6c884dd 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/link/LinkIntents.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/link/LinkIntents.kt
+@@ -1,6 +1,7 @@
+ package dev.kyralabs.pingogram.link
+ 
+ import android.content.Intent
++import dev.kyralabs.pingogram.core.domain.model.YeChatShortcuts
+ import dev.kyralabs.pingogram.core.domain.model.isTelegramLink
+ 
+ /**
+@@ -12,5 +13,5 @@ import dev.kyralabs.pingogram.core.domain.model.isTelegramLink
+ internal fun linkOf(intent: Intent?): String? {
+     val view = intent?.takeIf { it.action == Intent.ACTION_VIEW } ?: return null
+     val replayed = view.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+-    return view.dataString?.takeIf { !replayed && isTelegramLink(it) }
++    return view.dataString?.takeIf { !replayed && (YeChatShortcuts.recognizes(it) || isTelegramLink(it)) }
+ }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
+index 654892c..8b53102 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
+@@ -8,6 +8,7 @@ import dev.kyralabs.pingogram.core.navigation.EditProfileRoute
+ import dev.kyralabs.pingogram.core.navigation.LockedChatsRoute
+ import dev.kyralabs.pingogram.core.navigation.PasscodeLockRoute
+ import dev.kyralabs.pingogram.core.navigation.PrivacySecurityRoute
++import dev.kyralabs.pingogram.core.navigation.PrivacySettingRoute
+ import dev.kyralabs.pingogram.core.navigation.ProfileRoute
+ import dev.kyralabs.pingogram.core.navigation.TwoStepVerificationRoute
+ import dev.kyralabs.pingogram.core.navigation.YeChatCloudPasswordRoute
+@@ -30,6 +31,7 @@ internal fun NavGraphBuilder.settings(navController: NavHostController) {
+             EditProfileRoute -> ProfileRoute(0)
+             TwoStepVerificationRoute -> YeChatCloudPasswordRoute
+             PrivacySecurityRoute -> YeChatPrivacyRoute
++            is PrivacySettingRoute -> if (route.setting in relayPrivacySettings) YeChatPrivacyRoute else route
+             else -> route
+         }
+         navController.navigate(destination) {
+@@ -62,3 +64,5 @@ internal fun NavGraphBuilder.settings(navController: NavHostController) {
+     // Recent calls, from the Contacts tab (LocalRecentCallsLauncher, provided by PingogramApp).
+     composable<RecentCallsRoute> { YeChatRecentCallsRoute(onBack = { navController.popBackStack() }) }
+ }
++
++private val relayPrivacySettings = setOf("LastSeen", "ProfilePhoto", "Bio", "Birthdate", "Calls")
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
 index 1b2bc4e..ef8961f 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
@@ -302,62 +347,73 @@ index 1b2bc4e..ef8961f 100644
                  failed = { onFailure(current.failureReason ?: "Не удалось подключить звук звонка.") },
              )
          }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/tile/NewMessageTileService.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/tile/NewMessageTileService.kt
+index 6089b81..ba90acc 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/tile/NewMessageTileService.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/tile/NewMessageTileService.kt
+@@ -37,6 +37,6 @@ class NewMessageTileService : TileService() {
+     }
+ 
+     private companion object {
+-        const val NEW_CHAT_LINK = "tg://new"
++        const val NEW_CHAT_LINK = "yechat://shortcut/new"
+     }
+ }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/widget/RecentChatsWidgetContent.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/widget/RecentChatsWidgetContent.kt
+index 5f25d7a..b5c2637 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/widget/RecentChatsWidgetContent.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/widget/RecentChatsWidgetContent.kt
+@@ -247,7 +247,7 @@ internal fun newChatIntent(context: Context): Intent =
+     Intent(Intent.ACTION_VIEW, NEW_CHAT_LINK.toUri(), context, MainActivity::class.java)
+         .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+ 
+-private const val NEW_CHAT_LINK = "tg://new"
++private const val NEW_CHAT_LINK = "yechat://shortcut/new"
+ 
+ /**
+  * The widget's sizes. Glance has no Material theme to read them from: they are the Material 3 tokens the app's chat
 diff --git a/app/src/main/res/xml/shortcuts.xml b/app/src/main/res/xml/shortcuts.xml
-index de97244..743da1f 100644
+index de97244..c43a4e3 100644
 --- a/app/src/main/res/xml/shortcuts.xml
 +++ b/app/src/main/res/xml/shortcuts.xml
-@@ -1,50 +1,6 @@
+@@ -1,8 +1,7 @@
  <?xml version="1.0" encoding="utf-8"?>
--<!-- App shortcuts (long press on the launcher icon; docs/ARCHITECTURE.md "App shortcuts"): New chat, Search and Saved
+ <!-- App shortcuts (long press on the launcher icon; docs/ARCHITECTURE.md "App shortcuts"): New chat, Search and Saved
 -     Messages, each a Telegram link to MainActivity (core.telegram.org/api/links), which opens it as any other link
 -     (docs/adr/0013-deep-links.md): kept through the login and the passcode lock, then resolved by TDLib's
 -     getInternalLinkType. The package is the build's application id (shortcut_target_package, app/build.gradle.kts), as
--     debug builds add ".debug" to it.
--
--     Direct share (REQUIREMENTS.md FR-N2): conversation shortcuts in the share target's category (core:notifications
--     NotificationIntents.SHARE_TARGET_CATEGORY) are share targets of MainActivity for what its share filters take, so
--     the system's share sheet lists those chats; a share to one names its shortcut (EXTRA_SHORTCUT_ID). -->
-+<!-- Direct share: keep the app’s own conversation targets. -->
- <shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
--    <shortcut
--        android:enabled="true"
--        android:icon="@drawable/ic_shortcut_new_chat"
--        android:shortcutId="new_chat"
--        android:shortcutLongLabel="@string/shortcut_new_chat_long"
--        android:shortcutShortLabel="@string/shortcut_new_chat">
--        <intent
--            android:action="android.intent.action.VIEW"
++     Messages, each a local yeчат link to MainActivity, which opens it after login
++     (docs/adr/0013-deep-links.md): kept through the login and the passcode lock, then resolved locally. The package is the build's application id (shortcut_target_package, app/build.gradle.kts), as
+      debug builds add ".debug" to it.
+ 
+      Direct share (REQUIREMENTS.md FR-N2): conversation shortcuts in the share target's category (core:notifications
+@@ -17,7 +16,7 @@
+         android:shortcutShortLabel="@string/shortcut_new_chat">
+         <intent
+             android:action="android.intent.action.VIEW"
 -            android:data="tg://new"
--            android:targetClass="dev.kyralabs.pingogram.MainActivity"
--            android:targetPackage="@string/shortcut_target_package" />
--    </shortcut>
--    <shortcut
--        android:enabled="true"
--        android:icon="@drawable/ic_shortcut_search"
--        android:shortcutId="search"
--        android:shortcutLongLabel="@string/shortcut_search_long"
--        android:shortcutShortLabel="@string/shortcut_search">
--        <intent
--            android:action="android.intent.action.VIEW"
++            android:data="yechat://shortcut/new"
+             android:targetClass="dev.kyralabs.pingogram.MainActivity"
+             android:targetPackage="@string/shortcut_target_package" />
+     </shortcut>
+@@ -29,7 +28,7 @@
+         android:shortcutShortLabel="@string/shortcut_search">
+         <intent
+             android:action="android.intent.action.VIEW"
 -            android:data="tg://chats/search"
--            android:targetClass="dev.kyralabs.pingogram.MainActivity"
--            android:targetPackage="@string/shortcut_target_package" />
--    </shortcut>
--    <shortcut
--        android:enabled="true"
--        android:icon="@drawable/ic_shortcut_saved_messages"
--        android:shortcutId="saved_messages"
--        android:shortcutLongLabel="@string/shortcut_saved_messages_long"
--        android:shortcutShortLabel="@string/shortcut_saved_messages">
--        <intent
--            android:action="android.intent.action.VIEW"
++            android:data="yechat://shortcut/search"
+             android:targetClass="dev.kyralabs.pingogram.MainActivity"
+             android:targetPackage="@string/shortcut_target_package" />
+     </shortcut>
+@@ -41,7 +40,7 @@
+         android:shortcutShortLabel="@string/shortcut_saved_messages">
+         <intent
+             android:action="android.intent.action.VIEW"
 -            android:data="tg://settings/saved-messages"
--            android:targetClass="dev.kyralabs.pingogram.MainActivity"
--            android:targetPackage="@string/shortcut_target_package" />
--    </shortcut>
-     <share-target android:targetClass="dev.kyralabs.pingogram.MainActivity">
-         <data android:mimeType="text/plain" />
-         <data android:mimeType="image/*" />
++            android:data="yechat://shortcut/saved"
+             android:targetClass="dev.kyralabs.pingogram.MainActivity"
+             android:targetPackage="@string/shortcut_target_package" />
+     </shortcut>
 diff --git a/app/src/testFoss/kotlin/dev/kyralabs/pingogram/background/KeepConnectedControllerTest.kt b/app/src/testFoss/kotlin/dev/kyralabs/pingogram/background/KeepConnectedControllerTest.kt
 index 7fe78ae..fc047d7 100644
 --- a/app/src/testFoss/kotlin/dev/kyralabs/pingogram/background/KeepConnectedControllerTest.kt
@@ -429,6 +485,70 @@ index 7fe78ae..fc047d7 100644
          var starts = 0
          var stops = 0
          val startsAfterBoot = mutableListOf<Boolean>()
+diff --git a/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibFileRepository.kt b/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibFileRepository.kt
+index d058d1e..68b9c8e 100644
+--- a/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibFileRepository.kt
++++ b/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibFileRepository.kt
+@@ -14,6 +14,7 @@ import dev.kyralabs.pingogram.core.domain.model.FileState
+ import dev.kyralabs.pingogram.core.domain.model.FileUpload
+ import dev.kyralabs.pingogram.core.domain.repository.FileRepository
+ import dev.kyralabs.pingogram.core.tdlib.TdlibClient
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
+ import kotlinx.coroutines.CoroutineScope
+ import kotlinx.coroutines.coroutineScope
+ import kotlinx.coroutines.flow.Flow
+@@ -97,11 +98,14 @@ class TdlibFileRepository
+             fileId: Int,
+             chatId: Long,
+             messageId: Long,
+-        ): Outcome<Unit> =
+-            when (val added = addToDownloads(fileId, chatId, messageId)) {
++        ): Outcome<Unit> {
++            // The relay can download the encrypted file but does not use the old download queue.
++            if (client is MainRelayClient) return download(fileId, DownloadPriority.Requested)
++            return when (val added = addToDownloads(fileId, chatId, messageId)) {
+                 is Outcome.Success -> added
+                 is Outcome.Failure -> download(fileId, DownloadPriority.Requested)
+             }
++        }
+ 
+         private suspend fun addToDownloads(
+             fileId: Int,
+diff --git a/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibLinkRepository.kt b/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibLinkRepository.kt
+index 134fcf9..cd4b923 100644
+--- a/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibLinkRepository.kt
++++ b/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibLinkRepository.kt
+@@ -10,8 +10,10 @@ import dev.kyralabs.pingogram.core.domain.model.LinkSubject
+ import dev.kyralabs.pingogram.core.domain.model.LinkTarget
+ import dev.kyralabs.pingogram.core.domain.model.NewChatKind
+ import dev.kyralabs.pingogram.core.domain.model.SettingsPage
++import dev.kyralabs.pingogram.core.domain.model.YeChatShortcuts
+ import dev.kyralabs.pingogram.core.domain.repository.LinkRepository
+ import dev.kyralabs.pingogram.core.tdlib.TdlibClient
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
+ import org.drinkless.tdlib.TdApi
+ import javax.inject.Inject
+ 
+@@ -46,6 +48,19 @@ class TdlibLinkRepository
+         private val miniApps = MiniAppLinks(client)
+ 
+         override suspend fun resolve(link: String): Outcome<LinkTarget> {
++            when (link) {
++                YeChatShortcuts.NEW_CHAT -> return Outcome.Success(LinkTarget.NewChat(NewChatKind.Private))
++                YeChatShortcuts.SEARCH -> return Outcome.Success(LinkTarget.Search)
++                YeChatShortcuts.SAVED -> return savedMessages()
++            }
++            // Existing pinned shortcuts/widgets may still hold their old exact URI.
++            if (client is MainRelayClient) {
++                when (link) {
++                    "tg://new" -> return Outcome.Success(LinkTarget.NewChat(NewChatKind.Private))
++                    "tg://chats/search" -> return Outcome.Success(LinkTarget.Search)
++                    "tg://settings/saved-messages" -> return savedMessages()
++                }
++            }
+             val type =
+                 when (val found = client.request(TdApi.GetInternalLinkType(link))) {
+                     is Outcome.Success -> found.value
 diff --git a/core/datastore/src/main/kotlin/dev/kyralabs/pingogram/core/datastore/DataStoreKeepConnectedRepository.kt b/core/datastore/src/main/kotlin/dev/kyralabs/pingogram/core/datastore/DataStoreKeepConnectedRepository.kt
 index 9006215..b511a6c 100644
 --- a/core/datastore/src/main/kotlin/dev/kyralabs/pingogram/core/datastore/DataStoreKeepConnectedRepository.kt
@@ -534,8 +654,26 @@ index fd0922e..b83ddf6 100644
      <!-- Stops the export and deletes what it wrote. -->
      <string name="chat_export_notification_cancel">Cancel</string>
      <string name="chat_export_notification_done">%1$s exported</string>
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+index ead3068..e2dde49 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+@@ -995,6 +995,13 @@ internal class MainClient(private val context: Context, slot: Int) {
+         return snapshot()
+     }
+ 
++    @Synchronized fun clearChatPin(peer: String): AccountView {
++        syncChatState(peer)
++        check(chatStateAvailable) { "Не удалось получить закреплённые сообщения" }
++        val seq = chatDetails?.takeIf { it.peer == peer }?.pin ?: 0L
++        return if (seq > 0L) pinMessage(peer, seq, false) else snapshot()
++    }
++
+     @Synchronized fun markRead(peer: String, seq: Long): AccountView {
+         val reads = account.node("read_mine")
+         if (seq <= reads.optLong(peer)) return snapshot()
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
-index 83874a5..878b48a 100644
+index 83874a5..b0a7ae1 100644
 --- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
 @@ -218,7 +218,8 @@ class MainRelayClient internal constructor(
@@ -559,6 +697,18 @@ index 83874a5..878b48a 100644
              is TdApi.GetMessageAvailableReactions -> {
                  val reactions = if (view.chatStateAvailable) mainReactions else emptyList()
                  TdApi.AvailableReactions(
+@@ -795,6 +800,11 @@ class MainRelayClient internal constructor(
+             }
+             is TdApi.PinChatMessage -> pinMessage(view, function.chatId, function.messageId, true)
+             is TdApi.UnpinChatMessage -> pinMessage(view, function.chatId, function.messageId, false)
++            is TdApi.UnpinAllChatMessages -> {
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
++                publish(relay.clearChatPin(peer))
++                TdApi.Ok()
++            }
+             is TdApi.GetRepliedMessage -> view.findMessage(function.chatId,function.messageId)?.replyTo?.let {
+                 view.findMessage(function.chatId,it)
+             }?.let { view.messageFor(function.chatId,it,media) } ?: TdApi.Error(404,"Ответ недоступен")
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
 index eacbf92..12d196b 100644
 --- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
@@ -1017,117 +1167,6 @@ index a4ed666..ad822fa 100644
      <string name="notification_prompt_not_now">Not now</string>
      <string name="notification_prompt_allow">Allow</string>
      <string name="notification_prompt_open_settings">Open settings</string>
-diff --git a/feature/contacts/src/main/kotlin/dev/kyralabs/pingogram/feature/contacts/ui/ContactsRoute.kt b/feature/contacts/src/main/kotlin/dev/kyralabs/pingogram/feature/contacts/ui/ContactsRoute.kt
-index 50ab724..39bd8f2 100644
---- a/feature/contacts/src/main/kotlin/dev/kyralabs/pingogram/feature/contacts/ui/ContactsRoute.kt
-+++ b/feature/contacts/src/main/kotlin/dev/kyralabs/pingogram/feature/contacts/ui/ContactsRoute.kt
-@@ -17,6 +17,7 @@ import androidx.core.net.toUri
- import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
- import androidx.lifecycle.compose.LifecycleStartEffect
- import androidx.lifecycle.compose.collectAsStateWithLifecycle
-+import dev.kyralabs.pingogram.core.ui.component.LocalPrivateChatBackend
- import dev.kyralabs.pingogram.core.ui.contactsync.ContactSyncHost
- import dev.kyralabs.pingogram.core.ui.text.bidiIsolated
- import dev.kyralabs.pingogram.core.ui.text.errorMessage
-@@ -57,12 +58,15 @@ internal fun ContactsRoute(
-     val showErrorDetails = isDebuggable()
-     val currentOnOpenChat by rememberUpdatedState(onOpenChat)
-     val syncControls by viewModel.contactSync.controls.collectAsStateWithLifecycle()
--    LifecycleStartEffect(viewModel) {
--        viewModel.onEvent(ContactsEvent.Started)
--        onStopOrDispose {}
-+    val privateBackend = LocalPrivateChatBackend.current
-+    if (!privateBackend) {
-+        LifecycleStartEffect(viewModel) {
-+            viewModel.onEvent(ContactsEvent.Started)
-+            onStopOrDispose {}
-+        }
-+        ContactSyncHost(syncControls, viewModel.contactSync.effects, viewModel.contactSync::onEvent, snackbarHostState)
-     }
--    ContactSyncHost(syncControls, viewModel.contactSync.effects, viewModel.contactSync::onEvent, snackbarHostState)
--    LaunchedEffect(viewModel) {
-+    LaunchedEffect(viewModel, privateBackend) {
-         var snackbar: Job? = null
-         val show = { message: String ->
-             // Cancelling showSnackbar dismisses its snackbar.
-@@ -76,15 +80,19 @@ internal fun ContactsRoute(
-                 }
- 
-                 is ContactsEffect.ShareInvite -> {
--                    shareInvite(context, resources.getString(R.string.contacts_invite_text, effect.link))
-+                    if (!privateBackend) {
-+                        shareInvite(context, resources.getString(R.string.contacts_invite_text, effect.link))
-+                    }
-                 }
- 
-                 is ContactsEffect.InviteByMessage -> {
--                    inviteByMessage(
--                        context,
--                        effect.phoneNumber,
--                        resources.getString(R.string.contacts_invite_text, effect.link),
--                    )
-+                    if (!privateBackend) {
-+                        inviteByMessage(
-+                            context,
-+                            effect.phoneNumber,
-+                            resources.getString(R.string.contacts_invite_text, effect.link),
-+                        )
-+                    }
-                 }
- 
-                 is ContactsEffect.Deleted -> {
-diff --git a/feature/contacts/src/main/kotlin/dev/kyralabs/pingogram/feature/contacts/ui/ContactsScreen.kt b/feature/contacts/src/main/kotlin/dev/kyralabs/pingogram/feature/contacts/ui/ContactsScreen.kt
-index c9c81e2..86540ff 100644
---- a/feature/contacts/src/main/kotlin/dev/kyralabs/pingogram/feature/contacts/ui/ContactsScreen.kt
-+++ b/feature/contacts/src/main/kotlin/dev/kyralabs/pingogram/feature/contacts/ui/ContactsScreen.kt
-@@ -62,6 +62,7 @@ import androidx.compose.ui.unit.Dp
- import androidx.compose.ui.unit.dp
- import androidx.compose.ui.unit.takeOrElse
- import dev.kyralabs.pingogram.core.navigation.ContactsRoute
-+import dev.kyralabs.pingogram.core.ui.component.LocalPrivateChatBackend
- import dev.kyralabs.pingogram.core.ui.component.ContentSheet
- import dev.kyralabs.pingogram.core.ui.component.DelayedLoadingIndicator
- import dev.kyralabs.pingogram.core.ui.component.EmptyState
-@@ -203,7 +204,9 @@ private fun ContactsTopBar(
-                 }
-             },
-         )
--        ContactActionGroup(scrollBehavior.state, onInvite, onOpenMyQrCode, onScanQrCode)
-+        if (!LocalPrivateChatBackend.current) {
-+            ContactActionGroup(scrollBehavior.state, onInvite, onOpenMyQrCode, onScanQrCode)
-+        }
-     }
- }
- 
-@@ -301,7 +304,9 @@ private fun ContactsList(
-     val content = state.content
-     val onEvent = callbacks.onEvent
-     val onEditContact = callbacks.onEditContact
--    val showsSync = state.sync != ContactSyncUi.Hidden
-+    val privateBackend = LocalPrivateChatBackend.current
-+    val listUi = if (privateBackend) state.copy(sync = ContactSyncUi.Hidden) else state
-+    val showsSync = listUi.sync != ContactSyncUi.Hidden
-     val inset = listRowInset()
-     val maxWidth = MaterialTheme.sizes.contentMaxWidth - inset * 2
-     val motionScheme = MaterialTheme.motionScheme
-@@ -322,7 +327,7 @@ private fun ContactsList(
-     ) {
-         when (content) {
-             is ContactsContent.Contacts -> {
--                leadingItems(state, syncControls, callbacks, maxWidth, motionScheme)
-+                leadingItems(listUi, syncControls, callbacks, maxWidth, motionScheme)
-                 content.sections.forEach { section ->
-                     stickyHeader(key = "$HEADER:${section.letter}", contentType = HEADER) {
-                         // Moves with its rows as they come and go (docs/DESIGN_SYSTEM.md §5 Lists).
-@@ -333,7 +338,7 @@ private fun ContactsList(
-                     }
-                     contactItems(section.contacts, onEvent, onEditContact, maxWidth, motionScheme)
-                 }
--                inviteItems(content.invites, onEvent, maxWidth, motionScheme)
-+                if (!privateBackend) inviteItems(content.invites, onEvent, maxWidth, motionScheme)
-             }
- 
-             is ContactsContent.Results -> {
 diff --git a/feature/contacts/src/main/res/values-ru/yechat_translation.xml b/feature/contacts/src/main/res/values-ru/yechat_translation.xml
 index df59b5d..a2a76bf 100644
 --- a/feature/contacts/src/main/res/values-ru/yechat_translation.xml
@@ -1238,78 +1277,6 @@ index 23c0ac3..9bc2a7c 100644
      <string name="chat_note_failed">Couldn\'t save. Try again.</string>
      <!-- A field's counter: %1$d characters typed of %2$d at most. -->
      <string name="chat_note_counter">%1$d / %2$d</string>
-diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/DataStorageScreen.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/DataStorageScreen.kt
-index 1a031a4..8133477 100644
---- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/DataStorageScreen.kt
-+++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/DataStorageScreen.kt
-@@ -38,6 +38,7 @@ import dev.kyralabs.pingogram.core.ui.preview.PingogramPreviews
- import dev.kyralabs.pingogram.core.ui.text.errorMessage
- import dev.kyralabs.pingogram.core.ui.text.isDebuggable
- import dev.kyralabs.pingogram.feature.settings.R
-+import dev.kyralabs.pingogram.core.ui.component.LocalPrivateChatBackend
- import dev.kyralabs.pingogram.feature.settings.ui.network.DataOptionsEvent
- import dev.kyralabs.pingogram.feature.settings.ui.network.DataOptionsUiState
- import dev.kyralabs.pingogram.feature.settings.ui.network.DataOptionsViewModel
-@@ -204,13 +205,15 @@ internal fun DataStorageScreen(
-             SendingGroup(original) { onEvent(DataStorageEvent.SetPhotosInOriginalQuality(it)) }
-         }
-         CallsGroup(callDataSaving, onCallDataSavingChange)
--        val proxyActions =
--            ProxyRowActions(
--                onOpen = onOpenProxies,
--                onSwitch = state.switchProxy?.let { { on -> onEvent(DataStorageEvent.SetProxyOn(on)) } },
--            )
--        NetworkGroup(state.proxy, proxyActions, onOpenNetworkUsage, options.prefersIpv6) {
--            onOptionsEvent(DataOptionsEvent.SetPrefersIpv6(it))
-+        if (!LocalPrivateChatBackend.current) {
-+            val proxyActions =
-+                ProxyRowActions(
-+                    onOpen = onOpenProxies,
-+                    onSwitch = state.switchProxy?.let { { on -> onEvent(DataStorageEvent.SetProxyOn(on)) } },
-+                )
-+            NetworkGroup(state.proxy, proxyActions, onOpenNetworkUsage, options.prefersIpv6) {
-+                onOptionsEvent(DataOptionsEvent.SetPrefersIpv6(it))
-+            }
-         }
-         if (usage !is StorageUsageState.Content) CacheGroup(usage) { onEvent(DataStorageEvent.Retry) }
-     }
-diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/SettingsSearch.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/SettingsSearch.kt
-index 54db2d1..7e725bd 100644
---- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/SettingsSearch.kt
-+++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/SettingsSearch.kt
-@@ -51,6 +51,8 @@ import dev.kyralabs.pingogram.core.ui.theme.sizes
- import dev.kyralabs.pingogram.core.ui.theme.spacing
- import dev.kyralabs.pingogram.feature.settings.R
- import dev.kyralabs.pingogram.feature.settings.ui.SettingsGroup
-+import dev.kyralabs.pingogram.feature.settings.ui.SettingsPage
-+import dev.kyralabs.pingogram.feature.settings.ui.SettingsSubPage
- import dev.kyralabs.pingogram.feature.settings.ui.unifiedpush.LocalOffersUnifiedPush
- import dev.kyralabs.pingogram.core.ui.R as UiR
- 
-@@ -187,7 +189,7 @@ internal fun SettingsSearchResults(
-             searchEntries(SearchEntries, query, resources, locale) {
-                 (hasBookmarks || it.destination != HomeDestination.Bookmarks) &&
-                     (offersUnifiedPush || it.title != R.string.settings_unified_push) &&
--                    (!privateBackend || it.title != R.string.settings_my_qr_title)
-+                    (!privateBackend || it.isAvailableForYeChat())
-             }
-         }
-     if (query.isBlank()) return
-@@ -217,3 +219,14 @@ internal fun SettingsSearchResults(
-         }
-     }
- }
-+
-+/** Do not offer legacy TDLib-only settings from search on the private relay. */
-+private fun HomeEntry.isAvailableForYeChat(): Boolean {
-+    return when (val target = destination) {
-+        is HomeDestination.Page -> target.page !in setOf(SettingsPage.MyQrCode, SettingsPage.PrivacySecurity) &&
-+            title != R.string.settings_unified_push
-+        is HomeDestination.SubPage -> target.subPage.parent != SettingsPage.PrivacySecurity &&
-+            target.subPage !in setOf(SettingsSubPage.Proxies, SettingsSubPage.NetworkUsage)
-+        HomeDestination.Bookmarks -> true
-+    }
-+}
 diff --git a/feature/settings/src/main/res/values-ru/strings.xml b/feature/settings/src/main/res/values-ru/strings.xml
 index a5a0c9b..6bc61ab 100644
 --- a/feature/settings/src/main/res/values-ru/strings.xml
@@ -1426,6 +1393,22 @@ index 2bd88ef..ff1eb43 100644
      <string name="settings_focus_name">Name</string>
      <string name="settings_focus_name_required">Give the profile a name.</string>
      <string name="settings_focus_icon">Icon</string>
+diff --git a/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatShortcuts.kt b/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatShortcuts.kt
+new file mode 100644
+index 0000000..5cb6660
+--- /dev/null
++++ b/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatShortcuts.kt
+@@ -0,0 +1,10 @@
++package dev.kyralabs.pingogram.core.domain.model
++
++/** Local launcher and widget entry points. A fixed allowlist never makes a network request. */
++object YeChatShortcuts {
++    const val NEW_CHAT = "yechat://shortcut/new"
++    const val SEARCH = "yechat://shortcut/search"
++    const val SAVED = "yechat://shortcut/saved"
++
++    fun recognizes(link: String): Boolean = link == NEW_CHAT || link == SEARCH || link == SAVED
++}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatCallReconnect.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatCallReconnect.kt
 new file mode 100644
 index 0000000..8ffebe5
