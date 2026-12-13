@@ -269,7 +269,6 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
             } catch (error:Failure) {
                 if(error.code=="folder_revision_conflict"){
                     view=withContext(Dispatchers.IO){client.poll()}
-                    folderDraftRevision=view?.folders?.revision ?: folderDraftRevision
                 }
                 throw error
             }
@@ -582,6 +581,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                     val state=view
                     val allChats=state?.chats.orEmpty()
                     val archiveCount=allChats.count { it.archived }
+                    val unreadArchive=allChats.count { it.archived && it.unread>0 }
                     Surface(Modifier.fillMaxSize(),
                         MaterialTheme.shapes.extraLarge.copy(bottomStart=androidx.compose.foundation.shape.ZeroCornerSize,bottomEnd=androidx.compose.foundation.shape.ZeroCornerSize),
                         color=MaterialTheme.colorScheme.surface) {
@@ -589,6 +589,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                             Chats(
                                 chats=chats,
                                 archivedCount=if(archivedView || folder!=null)0 else archiveCount,
+                                archivedUnread=unreadArchive,
                                 selected=selectedChats,
                                 open=::openChat,
                                 showArchive={archivedView=true;selectedChats=emptySet()},
@@ -871,20 +872,13 @@ private fun Chats(
     delete:(Conversation)->Unit={},
     contentPadding:PaddingValues=PaddingValues(vertical=8.dp),
     emptyTitle:String="Пока нет чатов",
+    archivedUnread:Int=0,
 ){
     val pinnedCount=chats.count{it.pinned}
     LazyColumn(Modifier.fillMaxSize(),contentPadding=contentPadding,horizontalAlignment=Alignment.CenterHorizontally){
         if(archivedCount>0){
             item(key="archive"){
-                Surface(onClick=showArchive,shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh,modifier=Modifier.fillMaxWidth().padding(bottom=7.dp)){
-                    ListItem(
-                        headlineContent={Text("Архив")},
-                        supportingContent={Text("$archivedCount ${if(archivedCount==1)"чат" else "чатов"}")},
-                        leadingContent={Icon(Icons.Default.Archive,"Архив")},
-                        trailingContent={Icon(Icons.Default.ChevronRight,null)},
-                        colors=ListItemDefaults.colors(containerColor=Color.Transparent),
-                    )
-                }
+                PingogramArchiveEntry(archivedUnread,selected.isEmpty(),showArchive)
             }
         }
         if(pinnedCount>0) item(key="pinned-heading"){PinnedHeader(Modifier.fillMaxWidth())}

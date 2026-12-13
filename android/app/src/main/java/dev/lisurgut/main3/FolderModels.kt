@@ -62,6 +62,8 @@ internal data class MainFolders(
             else folders + folder)
 
     fun remove(id: Int) = withOrder(order - id)
+    fun reorder(ids: List<Int>): MainFolders =
+        if (ids.size == order.size && ids.toSet() == order.toSet()) withOrder(ids) else this
 
     fun move(id: Int, delta: Int): MainFolders {
         val ids = order.toMutableList()

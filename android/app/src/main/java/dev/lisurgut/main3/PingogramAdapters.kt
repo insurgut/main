@@ -2,6 +2,7 @@ package dev.lisurgut.main3
 
 import android.graphics.Bitmap
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
@@ -167,6 +168,38 @@ internal fun PingogramDeliveryIcon(message: Message, readByPeer: Long) {
     }
     Icon(painterResource(icon), if (message.pending) "Отправляется" else if (read) "Прочитано" else "Отправлено",
         Modifier.size(MaterialTheme.sizes.inlineIconSmall))
+}
+
+/** ArchiveRow's list item, leading tile and unread label from Pingogram. */
+@Composable
+internal fun PingogramArchiveEntry(unread: Int, enabled: Boolean, onClick: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val insets = rowInsets()
+    ListItem(
+        onClick = onClick,
+        enabled = enabled,
+        modifier = Modifier.padding(insets),
+        shapes = listItemShapes(rounded = false),
+        colors = listItemColors(selected = false),
+        contentPadding = insetContentPadding(insets),
+        leadingContent = {
+            Box(Modifier.width(MaterialTheme.sizes.avatarRow), contentAlignment = Alignment.Center) {
+                val tileModifier = Modifier.size(MaterialTheme.sizes.avatarSmall)
+                    .background(colors.surfaceContainerHighest, MaterialTheme.shapes.medium)
+                Box(tileModifier, contentAlignment = Alignment.Center) {
+                    Icon(painterResource(R.drawable.ic_archive), null, tint = colors.onSurfaceVariant)
+                }
+            }
+        },
+        trailingContent = {
+            if (unread > 0) Text(if (unread > 99) "99+" else unread.toString(),
+                color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+        },
+        content = {
+            Text("Архив", maxLines = 1, overflow = TextOverflow.Ellipsis,
+                style = with(MaterialTheme.typography) { if (unread > 0) titleMediumEmphasized else titleMedium })
+        },
+    )
 }
 
 /** ComposerField and pillDecorator, with a plain draft in place of Telegram's rich ComposerText. */

@@ -139,7 +139,7 @@ private object Wire {
             "identity_locked" -> "Ключ этого аккаунта уже создан на другом устройстве."
             "message_revision_conflict" -> "Сообщение уже изменилось. Обнови чат."
             "message_unavailable" -> "Сообщение уже недоступно."
-            "folder_revision_conflict" -> "Папки изменились на другом устройстве. Проверь актуальный список и повтори."
+            "folder_revision_conflict" -> "Папки изменились на другом устройстве. Открой редактор заново."
             "invalid_folders" -> "Проверь названия, порядок и состав папок."
             "rate_limited" -> "Слишком много попыток. Попробуй чуть позже."
             else -> if (status == 404 && path == "/v1/auth/login/start") "Для входа нужен сервер MAIN 0.3.0." else "Сервер ответил HTTP $status."

@@ -3,6 +3,8 @@ package dev.lisurgut.main3
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
@@ -19,11 +21,19 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.zIndex
 import dev.kyralabs.pingogram.core.domain.repository.FolderTabStyle
 import dev.kyralabs.pingogram.core.ui.component.folderIconDrawable
+import dev.kyralabs.pingogram.core.ui.component.rememberListReorderState
+import dev.kyralabs.pingogram.core.ui.component.dragAfterLongPress
+import dev.kyralabs.pingogram.core.ui.component.dragHandle
 import dev.kyralabs.pingogram.feature.chats.ui.FolderAppearance
 import dev.kyralabs.pingogram.feature.chats.ui.FolderBar
 import dev.kyralabs.pingogram.feature.chats.ui.FolderBarSpace
@@ -93,6 +103,10 @@ internal fun ChatFoldersScreen(
     edit: (MainFolder, Long) -> Unit, save: (MainFolders) -> Unit,
 ) {
     var pendingDelete by rememberSaveable { mutableStateOf<Int?>(null) }
+    val listState = rememberLazyListState()
+    val reorder = rememberListReorderState(listState, folders.order, { id -> id }) {
+        if (!busy && it != folders.order) save(folders.reorder(it))
+    }
     fun create(icon: String = "Folder", title: String = "", unread: Boolean = false) {
         val id = generateSequence { kotlin.random.Random.nextInt(1, Int.MAX_VALUE) }
             .first { candidate -> folders.folders.none { it.id == candidate } }
@@ -104,24 +118,34 @@ internal fun ChatFoldersScreen(
             EmptyState("Папки недоступны", "Для синхронизации папок нужен сервер MAIN 0.3.11.")
             return
         }
-        LazyColumn(contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            items(folders.order, key = { it }) { id ->
+        LazyColumn(state = listState, contentPadding = PaddingValues(12.dp),
+            verticalArrangement = Arrangement.spacedBy(ListItemDefaults.SegmentedGap)) {
+            itemsIndexed(reorder.order, key = { _, id -> id }) { index, id ->
                 val folder = folders.folders.firstOrNull { it.id == id }
-                val index = folders.order.indexOf(id)
+                val dragged = reorder.draggedId == id
+                val shapes = ListItemDefaults.segmentedShapes(index, reorder.order.size)
                 val color = folder?.color?.takeIf { it >= 0 }?.let { Color(VividAvatarArgb[it * 2]) }
                 ListItem(
                     onClick = { if (!busy && folder != null) edit(folder, folders.revision) },
-                    enabled = !busy && folder != null,
-                    shapes = ListItemDefaults.segmentedShapes(index, folders.order.size),
+                    enabled = !busy,
+                    shapes = if (dragged) shapes.copy(shape = shapes.draggedShape) else shapes,
+                    modifier = Modifier.zIndex(if (dragged) 1f else 0f)
+                        .graphicsLayer { translationY = if (dragged) reorder.offset else 0f }
+                        .then(if (busy) Modifier else Modifier.dragAfterLongPress(reorder, id))
+                        .semantics {
+                            customActions = buildList {
+                                if (!busy && index > 0) add(CustomAccessibilityAction("Выше") { save(folders.move(id,-1)); true })
+                                if (!busy && index < folders.order.lastIndex)
+                                    add(CustomAccessibilityAction("Ниже") { save(folders.move(id,1)); true })
+                            }
+                        },
                     leadingContent = { Icon(painterResource(folderIconDrawable(folder?.icon ?: "All")), null,
                         tint = color ?: MaterialTheme.colorScheme.onSurfaceVariant) },
                     trailingContent = {
                         Row {
-                            IconButton({ save(folders.move(id, -1)) }, enabled = !busy && index > 0) {
-                                Icon(Icons.Default.KeyboardArrowUp, "Выше")
-                            }
-                            IconButton({ save(folders.move(id, 1)) }, enabled = !busy && index < folders.order.lastIndex) {
-                                Icon(Icons.Default.KeyboardArrowDown, "Ниже")
+                            Box((if (busy) Modifier else Modifier.dragHandle(reorder,id)).minimumInteractiveComponentSize(),
+                                contentAlignment = Alignment.Center) {
+                                Icon(painterResource(R.drawable.ic_drag_indicator), "Переместить папку")
                             }
                             if (id > 0) IconButton({ pendingDelete = id }, enabled = !busy) {
                                 Icon(Icons.Default.Delete, "Удалить папку")

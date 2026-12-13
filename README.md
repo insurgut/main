@@ -1,6 +1,6 @@
 # MAIN 0.3.11
 
-Клиент Android подключается к `https://main.ctrlfr.ee`. Для сборки нужны JDK 17 или 21, Android SDK 35 и Gradle 8.12. Из каталога `android` запусти `gradle assembleDebug`.
+Клиент Android подключается к `https://main.ctrlfr.ee`. Для сборки нужны JDK 17 или 21, Android SDK 37 и Gradle 9.8.1. Из каталога `android` запусти `gradle assembleDebug`.
 
 ## Сервер на CtrlFree
 
