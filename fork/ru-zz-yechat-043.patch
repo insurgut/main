@@ -1,0 +1,1096 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
+index b19613f..de47fd3 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
+@@ -1,19 +1,10 @@
+ package dev.kyralabs.pingogram.navigation
+ 
+ import android.Manifest
+-import android.annotation.SuppressLint
+ import android.content.pm.PackageManager
+-import android.webkit.JavascriptInterface
+-import android.webkit.PermissionRequest
+-import android.webkit.WebChromeClient
+-import android.webkit.WebResourceRequest
+-import android.webkit.WebResourceResponse
+-import android.webkit.WebView
+-import android.webkit.WebViewClient
+ import androidx.activity.compose.rememberLauncherForActivityResult
+ import androidx.activity.result.contract.ActivityResultContracts
+ import androidx.compose.foundation.layout.Column
+-import androidx.compose.foundation.layout.size
+ import androidx.compose.material3.AlertDialog
+ import androidx.compose.material3.Text
+ import androidx.compose.material3.TextButton
+@@ -27,25 +18,22 @@ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.rememberCoroutineScope
+ import androidx.compose.runtime.setValue
+-import androidx.compose.ui.Modifier
+ import androidx.compose.ui.platform.LocalContext
+-import androidx.compose.ui.unit.dp
+-import androidx.compose.ui.viewinterop.AndroidView
+ import androidx.core.content.ContextCompat
+ import androidx.lifecycle.Lifecycle
+ import androidx.lifecycle.LifecycleEventObserver
+ import androidx.lifecycle.compose.LocalLifecycleOwner
+ import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
++import dev.kyralabs.pingogram.core.tdlib.main.YeChatNativeAudio
++import dev.kyralabs.pingogram.core.tdlib.main.YeChatVoiceKey
+ import dev.kyralabs.pingogram.core.tdlib.main.YeChatVoiceCall
+ import dev.kyralabs.pingogram.core.ui.component.CallStarter
+ import dev.kyralabs.pingogram.core.ui.component.LocalCallStarter
+-import java.io.ByteArrayInputStream
+ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.flow.flowOf
+ import kotlinx.coroutines.isActive
+ import kotlinx.coroutines.launch
+-import org.json.JSONObject
+ 
+ @Composable
+ internal fun YeChatCallHost(relay: MainRelayClient?, content: @Composable () -> Unit) {
+@@ -193,27 +181,16 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+                         }
+                         Text("@${call.peer} · $status")
+                         if (call.state == "active" && mediaAllowed == call.id && foreground) {
+-                            YeChatRtcMedia(
++                            YeChatRelayAudio(
++                                relay,
+                                 call,
+                                 muted,
+-                                onConnected = { connected = it },
++                                onConnected = { connected = true },
+                                 onReceipt = { receivedCursor = maxOf(receivedCursor, it) },
+-                                onFailure = {
+-                                    end()
+-                                    error = "Не удалось соединить звук. Попробуй другую сеть."
+-                                },
+-                                onSignal = { type, data ->
+-                                    scope.launch {
+-                                        try {
+-                                            relay.voiceCallAction(call.id, "signal", type, data)
+-                                        } catch (cancelled: CancellationException) {
+-                                            throw cancelled
+-                                        } catch (_: Exception) {
+-                                            if (current?.id == call.id) {
+-                                                end()
+-                                                error = "Связь с сервером звонков потеряна."
+-                                            }
+-                                        }
++                                onFailure = { detail ->
++                                    if (current?.id == call.id) {
++                                        end()
++                                        error = detail
+                                     }
+                                 },
+                             )
+@@ -272,166 +249,67 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+     }
+ }
+ 
+-private const val RTC_ORIGIN = "https://call.yechat.invalid"
+-
+-@SuppressLint("SetJavaScriptEnabled")
+ @Composable
+-private fun YeChatRtcMedia(
++private fun YeChatRelayAudio(
++    relay: MainRelayClient,
+     call: YeChatVoiceCall,
+     muted: Boolean,
+-    onConnected: (Boolean) -> Unit,
++    onConnected: () -> Unit,
+     onReceipt: (Long) -> Unit,
+-    onFailure: () -> Unit,
+-    onSignal: (String, String) -> Unit,
++    onFailure: (String) -> Unit,
+ ) {
+-    var view by remember { mutableStateOf<WebView?>(null) }
+-    var ready by remember { mutableStateOf(false) }
+-    var cursor by remember { mutableStateOf(0L) }
+-    AndroidView(
+-        modifier = Modifier.size(1.dp),
+-        factory = { context ->
+-            WebView(context).apply {
+-                settings.javaScriptEnabled = true
+-                settings.allowFileAccess = false
+-                settings.allowContentAccess = false
+-                settings.blockNetworkLoads = true
+-                settings.mediaPlaybackRequiresUserGesture = false
+-                webViewClient = object : WebViewClient() {
+-                    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+-
+-                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
+-                        WebResourceResponse("text/plain", "utf-8", ByteArrayInputStream(byteArrayOf()))
+-                }
+-                webChromeClient = object : WebChromeClient() {
+-                    override fun onPermissionRequest(request: PermissionRequest) {
+-                        val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO)
+-                        if (request.origin.toString().trimEnd('/') == RTC_ORIGIN &&
+-                            PermissionRequest.RESOURCE_AUDIO_CAPTURE in request.resources && granted == PackageManager.PERMISSION_GRANTED
+-                        ) {
+-                            request.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+-                        } else {
+-                            request.deny()
+-                        }
+-                    }
+-                }
+-                addJavascriptInterface(object {
+-                    @JavascriptInterface
+-                    fun loaded() {
+-                        post { ready = true }
+-                    }
+-
+-                    @JavascriptInterface
+-                    fun signal(type: String, sdp: String) {
+-                        if (type in setOf("offer", "answer") && sdp.length <= 24_000) post { onSignal(type, sdp) }
+-                    }
+-
+-                    @JavascriptInterface
+-                    fun state(value: String) {
+-                        post {
+-                            onConnected(value == "connected")
+-                            if (value == "failed") onFailure()
+-                        }
+-                    }
+-                }, "YeChatRtc")
+-                loadDataWithBaseURL("$RTC_ORIGIN/", rtcDocument, "text/html", "UTF-8", null)
+-                view = this
+-            }
+-        },
+-        onRelease = { web ->
+-            web.evaluateJavascript("window.yeStop()", null)
+-            web.removeJavascriptInterface("YeChatRtc")
+-            web.destroy()
+-            view = null
+-        },
+-    )
+-    LaunchedEffect(view, ready) {
+-        if (ready) view?.evaluateJavascript(
+-            "window.yeStart(${!call.incoming}, JSON.parse(${JSONObject.quote(call.iceServers)}))",
+-            null,
+-        )
+-    }
+-    LaunchedEffect(view, ready, call.signals) {
+-        if (ready) {
+-            for (signal in call.signals) {
+-                if (signal.cursor <= cursor || signal.type !in setOf("offer", "answer")) continue
+-                view?.evaluateJavascript(
+-                    "window.yeReceive(${JSONObject.quote(signal.type)}, ${JSONObject.quote(signal.data)})",
+-                    null,
+-                )
+-                cursor = signal.cursor
+-                onReceipt(cursor)
+-            }
++    val context = LocalContext.current
++    var exchange by remember(call.id) { mutableStateOf<YeChatVoiceKey?>(null) }
++    var stream by remember(call.id) { mutableStateOf<YeChatNativeAudio?>(null) }
++    LaunchedEffect(call.id) {
++        try {
++            val ours = relay.makeVoiceKey(call)
++            if (!call.incoming) relay.voiceCallAction(call.id, "signal", "audio_offer", ours.packet)
++            exchange = ours
++        } catch (cancelled: CancellationException) {
++            throw cancelled
++        } catch (_: Exception) {
++            onFailure("Не удалось начать защищённый звонок. Проверь, обновились ли оба приложения и сервер.")
+         }
+     }
+-    LaunchedEffect(view, ready, muted) {
+-        if (ready) view?.evaluateJavascript("window.yeMute($muted)", null)
+-    }
+-}
+-
+-private val rtcDocument = """
+-<!doctype html><meta charset="utf-8">
+-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; media-src blob:; frame-src 'none'; object-src 'none'; base-uri 'none'">
+-<audio id="remote" autoplay></audio>
+-<script>
+-'use strict';
+-let pc, stream, closed = false, muted = false, resolveStarted;
+-const started = new Promise(resolve => { resolveStarted = resolve; });
+-let pending = Promise.resolve();
+-const failed = () => { if (!closed) YeChatRtc.state('failed'); };
+-const then = fn => { pending = pending.then(() => { if (!closed) return fn(); }).catch(failed); };
+-async function gather() {
+-    if (pc.iceGatheringState === 'complete') return;
+-    await new Promise(resolve => {
+-        const done = () => { if (pc.iceGatheringState === 'complete') finish(); };
+-        const finish = () => { clearTimeout(timer); pc.removeEventListener('icegatheringstatechange', done); resolve(); };
+-        const timer = setTimeout(finish, 7000);
+-        pc.addEventListener('icegatheringstatechange', done);
+-    });
+-}
+-async function emit(type) {
+-    await gather();
+-    if (!closed) YeChatRtc.signal(type, pc.localDescription.sdp);
+-}
+-window.yeStart = async (outgoing, iceServers) => {
+-    try {
+-        pc = new RTCPeerConnection({iceServers});
+-        pc.onconnectionstatechange = () => YeChatRtc.state(pc.connectionState);
+-        pc.ontrack = event => {
+-            const audio = document.getElementById('remote');
+-            audio.srcObject = event.streams[0] || new MediaStream([event.track]);
+-            audio.play().catch(failed);
+-        };
+-        stream = await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:true, noiseSuppression:true, autoGainControl:true}, video:false});
+-        if (closed) { stream.getTracks().forEach(track => track.stop()); return; }
+-        for (const track of stream.getAudioTracks()) {
+-            track.enabled = !muted;
+-            pc.addTrack(track, stream);
++    LaunchedEffect(call.id, exchange, call.signals) {
++        val ours = exchange ?: return@LaunchedEffect
++        if (stream != null) return@LaunchedEffect
++        if (call.signals.any { it.type == "offer" || it.type == "answer" }) {
++            onFailure("Для защищённого звука обнови yeчат на обоих телефонах.")
++            return@LaunchedEffect
+         }
+-        if (outgoing) {
+-            await pc.setLocalDescription(await pc.createOffer());
+-            await emit('offer');
++        val theirs = call.signals.firstOrNull {
++            it.type == (if (call.incoming) "audio_offer" else "audio_answer")
++        } ?: return@LaunchedEffect
++        try {
++            // Verify sender and call context before accepting the media channel.
++            val prepared = relay.openNativeVoiceAudio(context, call, ours, theirs.data)
++            if (call.incoming) relay.voiceCallAction(call.id, "signal", "audio_answer", ours.packet)
++            stream = prepared
++            onReceipt(theirs.cursor)
++        } catch (cancelled: CancellationException) {
++            throw cancelled
++        } catch (_: Exception) {
++            onFailure("Не удалось проверить ключ собеседника или подключить сервер звонков.")
++        }
++    }
++    LaunchedEffect(call.id, stream) {
++        if (stream == null) {
++            delay(20_000)
++            onFailure("Не удалось обменяться ключами. Проверь, что yeчат обновлён на обоих телефонах.")
+         }
+-        resolveStarted();
+-    } catch (_) { failed(); }
+-};
+-window.yeReceive = (type, sdp) => then(async () => {
+-    await started;
+-    if (closed) return;
+-    await pc.setRemoteDescription({type, sdp});
+-    if (type === 'offer') {
+-        await pc.setLocalDescription(await pc.createAnswer());
+-        await emit('answer');
+     }
+-});
+-window.yeMute = value => {
+-    muted = value;
+-    if (stream) stream.getAudioTracks().forEach(track => track.enabled = !muted);
+-};
+-window.yeStop = () => {
+-    closed = true;
+-    if (stream) stream.getTracks().forEach(track => track.stop());
+-    if (pc) pc.close();
+-};
+-YeChatRtc.loaded();
+-</script>
+-""".trimIndent()
++    DisposableEffect(stream) {
++        val current = stream
++        current?.muted = muted
++        current?.start(
++            ready = onConnected,
++            failed = { onFailure("Сервер не передал защищённый звук. Проверь соединение и микрофон на обоих телефонах.") },
++        )
++        onDispose { current?.close() }
++    }
++    LaunchedEffect(stream, muted) {
++        stream?.muted = muted
++    }
++}
+diff --git a/core/tdlib/build.gradle.kts b/core/tdlib/build.gradle.kts
+index 159204e..a19af41 100644
+--- a/core/tdlib/build.gradle.kts
++++ b/core/tdlib/build.gradle.kts
+@@ -10,9 +10,11 @@ plugins {
+ dependencies {
+     api(projects.core.common)
+     implementation(libs.androidx.lifecycle.process)
++    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+     implementation("com.google.crypto.tink:tink-android:1.24.0")
+ 
+     testImplementation(projects.core.testing)
++    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+     testImplementation(libs.kotlinx.coroutines.test)
+     testImplementation(libs.turbine)
+ }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+index 999d1ba..ead3068 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+@@ -326,6 +326,22 @@ internal class MainClient(private val context: Context, slot: Int) {
+     private val account get() = profiles.getJSONObject(name)
+     private val token get() = account.getString("token")
+     fun callToken(): String = token
++
++    fun makeVoiceKey(peer: String, id: String, incoming: Boolean): YeChatVoiceKey {
++        require(voiceCallId.matches(id) && handlePattern.matches(peer))
++        val raw = ByteArray(32).also(java.security.SecureRandom()::nextBytes)
++        val packet = Encryption.seal(keys, keyFor(peer), name, peer, id, if (incoming) 2 else 1,
++            Base64.getEncoder().encodeToString(raw), voiceKeyProtocol)
++        return YeChatVoiceKey(raw, packet)
++    }
++
++    fun unwrapVoiceKey(peer: String, id: String, incoming: Boolean, packet: String): ByteArray {
++        require(voiceCallId.matches(id) && handlePattern.matches(peer))
++        val envelope = requireNotNull(Encryption.packet(packet, voiceKeyProtocol))
++        val decoded = Encryption.open(keys, keyFor(peer), peer, name, id, if (incoming) 1 else 2, envelope)
++        return Base64.getDecoder().decode(decoded).also { require(it.size == 32) }
++    }
++
+     private val contacts get() = account.node("contacts")
+     private val peers get() = account.node("peers")
+     private val keys get() = account.getJSONObject("keys")
+@@ -1099,28 +1115,35 @@ internal class MainClient(private val context: Context, slot: Int) {
+         }
+     }
+ 
+-    @Synchronized fun poll(openChat: String? = null, foreground: Boolean): AccountView {
++    @Synchronized fun pollMessages(): Pair<AccountView?, Boolean> {
+         ensureKeys()
+-        if (!foreground) lastPresence = 0
+-        if (foreground && System.currentTimeMillis()-lastPresence>20_000) {
+-            authorized("POST","/v1/me/presence")
+-            lastPresence=System.currentTimeMillis()
+-        }
++        var changed = account.items("outbox").length() > 0
+         flush()
+-        for (changes in listOf(false,true)) {
+-            val cursor=if(changes) "edits_after" else "after"
+-            val path=if(changes) "/v1/messages/changes" else "/v1/messages"
++        var more = false
++        for (changes in listOf(false, true)) {
++            val cursor = if (changes) "edits_after" else "after"
++            val path = if (changes) "/v1/messages/changes" else "/v1/messages"
+             for (page in 1..4) {
+-                val response=authorized("GET","$path?after=${account.optLong(cursor)}")
+-                val batch=response.getJSONArray("items").objects()
++                val response = authorized("GET", "$path?after=${account.optLong(cursor)}")
++                val batch = response.getJSONArray("items").objects()
++                if (batch.isEmpty()) break
++                changed = true
+                 batch.forEach(::ingest)
+-                if(batch.isNotEmpty()) {
+-                    account.put(cursor,response.getLong("next_after"))
+-                    save()
+-                }
++                account.put(cursor, response.getLong("next_after"))
++                save()
+                 if (!response.optBoolean("has_more")) break
++                if (page == 4) more = true
+             }
+         }
++        return (if (changed) snapshot() else null) to more
++    }
++
++    @Synchronized fun pollChatState(openChat: String?, foreground: Boolean): AccountView {
++        if (!foreground) lastPresence = 0
++        if (foreground && System.currentTimeMillis() - lastPresence > 20_000) {
++            authorized("POST", "/v1/me/presence")
++            lastPresence = System.currentTimeMillis()
++        }
+         syncHiddenMessages()
+         syncChatState(openChat)
+         fillMissingPeerIds()
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+index af282b9..f4f995d 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+@@ -16,6 +16,7 @@ import java.util.concurrent.atomic.AtomicBoolean
+ import javax.inject.Inject
+ import javax.inject.Singleton
+ import kotlinx.coroutines.*
++import kotlinx.coroutines.channels.Channel
+ import kotlinx.coroutines.flow.*
+ import kotlinx.coroutines.sync.Mutex
+ import kotlinx.coroutines.sync.withLock
+@@ -60,6 +61,10 @@ class MainRelayClient internal constructor(
+     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+     private val lock = Mutex()
+     private val started = AtomicBoolean()
++    private val syncWake = Channel<Unit>(Channel.CONFLATED)
++    private val syncSession = MutableStateFlow<String?>(null)
++    private val socketReady = AtomicBoolean()
++    private val syncEvents = MainSyncEvents()
+     private val events = MutableSharedFlow<TdApi.Update>(extraBufferCapacity = 64)
+     private val authorization = MutableStateFlow<AuthState>(AuthState.Initializing)
+     private val connection = MutableStateFlow(ConnectionState.Connecting)
+@@ -75,6 +80,15 @@ class MainRelayClient internal constructor(
+ 
+     override fun start() {
+         if (!started.compareAndSet(false, true)) return
++        scope.launch {
++            syncSession.collectLatest { token ->
++                if (token != null) syncEvents.listen(
++                    token,
++                    setReady = { socketReady.set(it) },
++                    wake = { syncWake.trySend(Unit) },
++                )
++            }
++        }
+         scope.launch {
+             lock.withLock {
+                 snapshot = runCatching { relay.restore() }.getOrNull()
+@@ -82,36 +96,75 @@ class MainRelayClient internal constructor(
+                 if (snapshot != null) announcePreferences()
+                 setAuth(if (snapshot == null) TdApi.AuthorizationStateWaitPhoneNumber() else TdApi.AuthorizationStateReady())
+             }
++            var lastChatSync = 0L
+             while (isActive) {
++                var catchUp = false
++                var synced = false
+                 lock.withLock {
+                     if (snapshot != null && networkType !is TdApi.NetworkTypeNone) {
+-                        try {
+-                            publish(relay.poll(openChat, ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)))
++                        synced = syncStep {
++                            val (view, more) = relay.pollMessages()
++                            if (view != null) publish(view)
++                            catchUp = more
+                             setConnection(true)
+-                            storyFeed.refreshIfDue()
+-                        } catch (error: Failure) {
+-                            if (error.code == "invalid_token") {
+-                                relay.clearSession()
+-                                notifications.clear()
+-                                snapshot = null
+-                                media.reset()
+-                                storyFeed.reset()
+-                                setAuth(TdApi.AuthorizationStateClosed())
+-                                setAuth(TdApi.AuthorizationStateWaitPhoneNumber())
++                        }
++                    }
++                }
++                // A user action waiting on the relay can run before non-message state is fetched.
++                yield()
++                val now = android.os.SystemClock.elapsedRealtime()
++                if (synced && (!catchUp && (lastChatSync == 0L || now - lastChatSync >= 3_500))) {
++                    lock.withLock {
++                        if (snapshot != null && networkType !is TdApi.NetworkTypeNone) {
++                            if (syncStep(markOffline = false) {
++                                    val foreground = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
++                                    publish(relay.pollChatState(openChat, foreground))
++                                }) {
++                                lastChatSync = now
+                             }
+-                            setConnection(false)
+-                        } catch (error: CancellationException) {
+-                            throw error
+-                        } catch (_: Exception) {
+-                            setConnection(false)
++                            storyFeed.refreshIfDue()
+                         }
+                     }
+                 }
+-                delay(3_500)
++                if (catchUp) {
++                    delay(70)
++                } else {
++                    withTimeoutOrNull(if (socketReady.get()) 12_000 else 3_500) {
++                        syncWake.receive()
++                    }
++                }
+             }
+         }
+     }
+ 
++    private suspend fun syncStep(markOffline: Boolean = true, action: suspend () -> Unit): Boolean {
++        try {
++            action()
++            return true
++        } catch (error: Failure) {
++            if (error.code == "invalid_token") {
++                relay.clearSession()
++                notifications.clear()
++                snapshot = null
++                media.reset()
++                storyFeed.reset()
++                setAuth(TdApi.AuthorizationStateClosed())
++                setAuth(TdApi.AuthorizationStateWaitPhoneNumber())
++                setConnection(false)
++            } else if (markOffline) setConnection(false)
++        } catch (cancelled: CancellationException) {
++            throw cancelled
++        } catch (_: Exception) {
++            if (markOffline) setConnection(false)
++        }
++        return false
++    }
++
++    private fun updateSyncSession() {
++        syncSession.value = if (snapshot != null && networkType !is TdApi.NetworkTypeNone) relay.callToken() else null
++        if (syncSession.value == null) socketReady.set(false)
++    }
++
+     suspend fun login(username: String, code: String): String? = onRelay {
+         val step = relay.step(normalize(username), code)
+         step.account?.let { completeLogin(it) }
+@@ -139,6 +192,21 @@ class MainRelayClient internal constructor(
+         return withContext(Dispatchers.IO) { YeChatVoiceCall.read(callWire("POST", "/v1/calls", token, body)) }
+     }
+ 
++    suspend fun makeVoiceKey(call: YeChatVoiceCall): YeChatVoiceKey = onRelay {
++        relay.makeVoiceKey(call.peer, call.id, call.incoming)
++    }
++
++    suspend fun openNativeVoiceAudio(
++        context: Context,
++        call: YeChatVoiceCall,
++        ours: YeChatVoiceKey,
++        theirPacket: String,
++    ): YeChatNativeAudio = onRelay {
++        val other = relay.unwrapVoiceKey(call.peer, call.id, call.incoming, theirPacket)
++        val path = MainRoutes.path("/v1/calls/${call.id}/audio")
++        YeChatNativeAudio(context.applicationContext, server + path, relay.callToken(), call.id, ours.key, other)
++    }
++
+     suspend fun pollVoiceCall(id: String?, after: Long): YeChatVoiceCall? {
+         val token = onRelay { if (snapshot == null) null else relay.callToken() } ?: return null
+         require(id == null || voiceCallId.matches(id))
+@@ -227,6 +295,13 @@ class MainRelayClient internal constructor(
+ 
+     private suspend fun setAuth(state: TdApi.AuthorizationState) {
+         authorization.value = requireNotNull(AuthState.from(state))
++        if (state is TdApi.AuthorizationStateReady) {
++            updateSyncSession()
++            syncWake.trySend(Unit)
++        } else {
++            syncSession.value = null
++            socketReady.set(false)
++        }
+         events.emit(TdApi.UpdateAuthorizationState(state))
+     }
+ 
+@@ -245,6 +320,7 @@ class MainRelayClient internal constructor(
+     private suspend fun publish(view: AccountView) {
+         val old = snapshot
+         snapshot = view
++        if (syncSession.value != null) updateSyncSession()
+         if (old?.me != view.me) emitIdentity(view.me)
+         val before = old?.chats.orEmpty().associateBy { it.profileId }
+         for (chat in view.chats.filter { it.profileId > 0 }) {
+@@ -263,17 +339,19 @@ class MainRelayClient internal constructor(
+             if (oldChat != null) {
+                 for ((seq, message) in after) {
+                     val previous = prior[seq]
+-                    val td = view.messageFor(id, message, media)
+-                    if (previous == null) events.emit(TdApi.UpdateNewMessage(td))
+-                    else {
+-                        if (previous.text != message.text) events.emit(TdApi.UpdateMessageContent(id, seq, td.content))
++                    if (previous == null) {
++                        events.emit(TdApi.UpdateNewMessage(view.messageFor(id, message, media)))
++                    } else {
++                        if (previous.text != message.text) {
++                            events.emit(TdApi.UpdateMessageContent(id, seq, view.messageFor(id, message, media).content))
++                        }
+                         val oldState = old?.chatDetails?.takeIf { it.peer == chat.username }
+                         val newState = view.chatDetails?.takeIf { it.peer == chat.username }
+                         if ((oldState?.pin == seq) != (newState?.pin == seq)) {
+-                            events.emit(TdApi.UpdateMessageIsPinned(id, seq, td.isPinned))
++                            events.emit(TdApi.UpdateMessageIsPinned(id, seq, newState?.pin == seq))
+                         }
+                         if (oldState?.reactions?.get(seq).orEmpty() != newState?.reactions?.get(seq).orEmpty()) {
+-                            val info = td.interactionInfo ?: TdApi.MessageInteractionInfo(0, 0, null, null)
++                            val info = view.messageFor(id, message, media).interactionInfo ?: TdApi.MessageInteractionInfo(0, 0, null, null)
+                             events.emit(TdApi.UpdateMessageInteractionInfo(id, seq, info))
+                         }
+                     }
+@@ -364,7 +442,10 @@ class MainRelayClient internal constructor(
+         }
+         when (function) {
+             is TdApi.SetNetworkType -> {
++                val wasOffline = networkType is TdApi.NetworkTypeNone
+                 networkType = function.type
++                if (view != null) updateSyncSession()
++                if (wasOffline && networkType !is TdApi.NetworkTypeNone) syncWake.trySend(Unit)
+                 setConnection(networkType !is TdApi.NetworkTypeNone && view != null && connection.value == ConnectionState.Ready)
+                 return TdApi.Ok()
+             }
+@@ -885,6 +966,7 @@ class MainRelayClient internal constructor(
+             }
+             is TdApi.OpenChat -> {
+                 openChat = view.handleFor(function.chatId)
++                syncWake.trySend(Unit)
+                 notifications.dismiss(function.chatId.toInt(), Int.MAX_VALUE)
+                 TdApi.Ok()
+             }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt
+index 1f741f5..98e80c7 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt
+@@ -38,6 +38,7 @@ internal object MainRoutes {
+         "/v1/stories" to "2cd7",
+     )
+     private val parameterized = listOf(
++        Regex("/v1/calls/([^/]+)/audio") to "dd29",
+         Regex("/v1/calls/([^/]+)") to "4263",
+         Regex("/v1/avatars/([^/]+)") to "8240",
+         Regex("/v1/chats/([^/]+)/mute") to "ab8f",
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainSyncEvents.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainSyncEvents.kt
+new file mode 100644
+index 0000000..1cd5b0e
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainSyncEvents.kt
+@@ -0,0 +1,81 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicBoolean
++import kotlin.coroutines.resume
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.isActive
++import kotlinx.coroutines.suspendCancellableCoroutine
++import okhttp3.OkHttpClient
++import okhttp3.Request
++import okhttp3.Response
++import okhttp3.WebSocket
++import okhttp3.WebSocketListener
++
++/** The socket carries only sync hints. The authenticated HTTPS cursor remains authoritative. */
++internal class MainSyncEvents(private val endpoint: String = server + MainRoutes.path("/v1/events")) {
++    suspend fun listen(token: String, setReady: (Boolean) -> Unit, wake: () -> Unit) {
++        val request = Request.Builder()
++            .url(endpoint)
++            .header("Authorization", "Bearer $token")
++            .build()
++        var backoff = 750L
++        while (currentCoroutineContext().isActive) {
++            val useful = try {
++                awaitSocket(request, setReady, wake)
++            } finally {
++                setReady(false)
++            }
++            delay(if (useful) 750L else backoff)
++            backoff = if (useful) 750L else (backoff * 2).coerceAtMost(25_000)
++        }
++    }
++
++    private suspend fun awaitSocket(request: Request, setReady: (Boolean) -> Unit, wake: () -> Unit): Boolean =
++        suspendCancellableCoroutine { done ->
++            val opened = AtomicBoolean(false)
++            val finished = AtomicBoolean(false)
++            fun finish() {
++                if (finished.compareAndSet(false, true) && done.isActive) done.resume(opened.get())
++            }
++            val socket = socketClient.newWebSocket(request, object : WebSocketListener() {
++                override fun onOpen(webSocket: WebSocket, response: Response) {
++                    if (!done.isActive) {
++                        webSocket.cancel()
++                        return
++                    }
++                    opened.set(true)
++                    setReady(true)
++                    // Catch up even if a proxy discarded the first notification.
++                    wake()
++                }
++
++                override fun onMessage(webSocket: WebSocket, text: String) {
++                    if (done.isActive && text == "{\"type\":\"sync\"}") wake()
++                }
++
++                override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
++                    webSocket.close(1000, null)
++                }
++
++                override fun onClosed(webSocket: WebSocket, code: Int, reason: String) = finish()
++
++                override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
++                    response?.body?.close()
++                    finish()
++                }
++            })
++            done.invokeOnCancellation { socket.cancel() }
++        }
++
++    private companion object {
++        val socketClient = OkHttpClient.Builder()
++            .followRedirects(false)
++            .followSslRedirects(false)
++            .connectTimeout(7, TimeUnit.SECONDS)
++            .readTimeout(0, TimeUnit.SECONDS)
++            .pingInterval(25, TimeUnit.SECONDS)
++            .build()
++    }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatAudioFrames.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatAudioFrames.kt
+new file mode 100644
+index 0000000..9ded4fd
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatAudioFrames.kt
+@@ -0,0 +1,52 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import java.nio.ByteBuffer
++import java.security.GeneralSecurityException
++import javax.crypto.Cipher
++import javax.crypto.spec.GCMParameterSpec
++import javax.crypto.spec.SecretKeySpec
++
++internal const val voiceKeyProtocol = "yechat-audio-key-v1"
++internal const val pcmFrameBytes = 640
++internal const val encryptedFrameBytes = 8 + pcmFrameBytes + 16
++
++class YeChatVoiceKey internal constructor(internal val key: ByteArray, val packet: String)
++
++internal class YeChatAudioFrames(key: ByteArray, callId: String) {
++    private val secret = SecretKeySpec(key, "AES")
++    private val context = "$voiceKeyProtocol\n$callId".encodeToByteArray()
++    private var written = 0L
++    private var read = 0L
++
++    init {
++        require(key.size == 32)
++    }
++
++    private fun operation(sequence: Long, mode: Int): Cipher =
++        Cipher.getInstance("AES/GCM/NoPadding").apply {
++            val nonce = ByteBuffer.allocate(12).putInt(0).putLong(sequence).array()
++            init(mode, secret, GCMParameterSpec(128, nonce))
++            updateAAD(context)
++        }
++
++    fun seal(pcm: ByteArray): ByteArray {
++        require(pcm.size == pcmFrameBytes && written < Long.MAX_VALUE)
++        val sequence = ++written
++        val ciphertext = operation(sequence, Cipher.ENCRYPT_MODE).doFinal(pcm)
++        return ByteBuffer.allocate(encryptedFrameBytes).putLong(sequence).put(ciphertext).array()
++    }
++
++    fun open(frame: ByteArray): ByteArray? {
++        if (frame.size != encryptedFrameBytes) return null
++        val sequence = ByteBuffer.wrap(frame).long
++        if (sequence <= read) return null
++        val plain = try {
++            operation(sequence, Cipher.DECRYPT_MODE).doFinal(frame, 8, frame.size - 8)
++        } catch (_: GeneralSecurityException) {
++            return null
++        }
++        // Invalid packets cannot advance the sequence or suppress future frames.
++        read = sequence
++        return plain
++    }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
+new file mode 100644
+index 0000000..7e0a924
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
+@@ -0,0 +1,214 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import android.Manifest
++import android.annotation.SuppressLint
++import android.content.Context
++import android.content.pm.PackageManager
++import android.media.AudioAttributes
++import android.media.AudioFormat
++import android.media.AudioManager
++import android.media.AudioRecord
++import android.media.AudioTrack
++import android.media.MediaRecorder
++import android.os.Handler
++import android.os.Looper
++import android.os.Process
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import java.util.concurrent.ArrayBlockingQueue
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicBoolean
++import okhttp3.OkHttpClient
++import okhttp3.Request
++import okhttp3.Response
++import okhttp3.WebSocket
++import okhttp3.WebSocketListener
++import okio.ByteString
++import okio.ByteString.Companion.toByteString
++
++private const val sampleRate = 16_000
++private const val samplesPerFrame = pcmFrameBytes / 2
++private val voiceSockets = OkHttpClient.Builder()
++    .followRedirects(false)
++    .followSslRedirects(false)
++    .pingInterval(10, TimeUnit.SECONDS)
++    .build()
++
++class YeChatNativeAudio internal constructor(
++    private val context: Context,
++    private val endpoint: String,
++    private val bearer: String,
++    callId: String,
++    sendKey: ByteArray,
++    receiveKey: ByteArray,
++) {
++    private val modeLock = Any()
++    private val started = AtomicBoolean()
++    private val stopped = AtomicBoolean()
++    private val firstAudio = AtomicBoolean()
++    private val main = Handler(Looper.getMainLooper())
++    private val outgoing = YeChatAudioFrames(sendKey, callId)
++    private val incoming = YeChatAudioFrames(receiveKey, callId)
++    private val speakerQueue = ArrayBlockingQueue<ByteArray>(5)
++    private val manager = requireNotNull(context.getSystemService(AudioManager::class.java))
++    private var oldAudioMode: Int? = null
++    @Volatile private var socket: WebSocket? = null
++    @Volatile private var recorder: AudioRecord? = null
++    @Volatile private var speaker: AudioTrack? = null
++    @Volatile private var captureWorker: Thread? = null
++    @Volatile private var playbackWorker: Thread? = null
++    @Volatile var muted: Boolean = false
++
++    fun start(ready: () -> Unit, failed: () -> Unit) {
++        check(started.compareAndSet(false, true) && !stopped.get())
++        if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
++            main.post { if (!stopped.get()) failed() }
++            return
++        }
++        synchronized(modeLock) {
++            try {
++                oldAudioMode = manager.mode
++                manager.mode = AudioManager.MODE_IN_COMMUNICATION
++            } catch (_: SecurityException) {
++                oldAudioMode = null
++            }
++        }
++        fun fail() {
++            main.post { if (!stopped.get()) failed() }
++        }
++        val request = Request.Builder().url(endpoint)
++            .header("Authorization", "Bearer $bearer").build()
++        socket = voiceSockets.newWebSocket(request, object : WebSocketListener() {
++            override fun onOpen(webSocket: WebSocket, response: Response) {
++                if (stopped.get()) {
++                    webSocket.cancel()
++                    return
++                }
++                captureWorker = Thread({
++                    try { capture(webSocket) } catch (_: Exception) { fail() }
++                }, "yechat-voice-capture").also { it.start() }
++                playbackWorker = Thread({
++                    try { playAudio() } catch (_: Exception) { fail() }
++                }, "yechat-voice-playback").also { it.start() }
++            }
++
++            override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
++                if (stopped.get() || bytes.size != encryptedFrameBytes) return
++                val decoded = incoming.open(bytes.toByteArray()) ?: return
++                if (!speakerQueue.offer(decoded)) {
++                    speakerQueue.poll()
++                    speakerQueue.offer(decoded)
++                }
++                if (firstAudio.compareAndSet(false, true)) {
++                    main.post { if (!stopped.get()) ready() }
++                }
++            }
++
++            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
++                fail()
++            }
++
++            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
++                fail()
++            }
++        })
++        main.postDelayed({
++            if (!firstAudio.get() && !stopped.get()) failed()
++        }, 15_000L)
++    }
++
++    @SuppressLint("MissingPermission")
++    private fun capture(webSocket: WebSocket) {
++        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
++        val minBytes = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
++        check(minBytes > 0)
++        val input = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, sampleRate,
++            AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBytes, pcmFrameBytes * 4))
++        recorder = input
++        try {
++            if (stopped.get()) return
++            check(input.state == AudioRecord.STATE_INITIALIZED)
++            input.startRecording()
++            val samples = ShortArray(samplesPerFrame)
++            val frame = ByteBuffer.allocate(pcmFrameBytes).order(ByteOrder.LITTLE_ENDIAN)
++            var size = 0
++            while (!stopped.get()) {
++                val count = input.read(samples, size, samples.size - size, AudioRecord.READ_BLOCKING)
++                if (count < 0) {
++                    if (stopped.get()) return
++                    error("Audio recording unavailable")
++                }
++                size += count
++                if (size < samples.size) continue
++                size = 0
++                if (webSocket.queueSize() >= encryptedFrameBytes * 8L) continue
++                frame.clear()
++                if (muted) {
++                    repeat(samples.size) { frame.putShort(0) }
++                } else {
++                    frame.asShortBuffer().put(samples)
++                }
++                if (!webSocket.send(outgoing.seal(frame.array()).toByteString())) {
++                    if (stopped.get()) return
++                    error("Audio socket closed")
++                }
++            }
++        } finally {
++            recorder = null
++            runCatching { input.stop() }
++            input.release()
++        }
++    }
++
++    private fun playAudio() {
++        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
++        val minBytes = AudioTrack.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
++        check(minBytes > 0)
++        val player = AudioTrack.Builder()
++            .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
++                .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
++            .setAudioFormat(AudioFormat.Builder().setSampleRate(sampleRate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
++                .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
++            .setBufferSizeInBytes(maxOf(minBytes, pcmFrameBytes * 3))
++            .setTransferMode(AudioTrack.MODE_STREAM)
++            .build()
++        speaker = player
++        try {
++            if (stopped.get()) return
++            check(player.state == AudioTrack.STATE_INITIALIZED)
++            player.play()
++            val samples = ShortArray(samplesPerFrame)
++            while (!stopped.get()) {
++                val bytes = speakerQueue.poll(1, TimeUnit.SECONDS) ?: continue
++                ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples)
++                var offset = 0
++                while (offset < samples.size && !stopped.get()) {
++                    val count = player.write(samples, offset, samples.size - offset, AudioTrack.WRITE_BLOCKING)
++                    if (count <= 0) {
++                        if (stopped.get()) return
++                        error("Audio playback unavailable")
++                    }
++                    offset += count
++                }
++            }
++        } finally {
++            speaker = null
++            runCatching { player.stop() }
++            player.release()
++        }
++    }
++
++    fun close() {
++        if (!stopped.compareAndSet(false, true)) return
++        socket?.cancel()
++        runCatching { recorder?.stop() }
++        runCatching { speaker?.pause() }
++        captureWorker?.interrupt()
++        playbackWorker?.interrupt()
++        speakerQueue.clear()
++        synchronized(modeLock) {
++            oldAudioMode?.let { mode -> runCatching { manager.mode = mode } }
++            oldAudioMode = null
++        }
++    }
++}
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/MainSyncEventsTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/MainSyncEventsTest.kt
+new file mode 100644
+index 0000000..1820943
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/MainSyncEventsTest.kt
+@@ -0,0 +1,57 @@
++package dev.kyralabs.pingogram.core.tdlib
++
++import dev.kyralabs.pingogram.core.tdlib.main.MainSyncEvents
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicInteger
++import kotlinx.coroutines.cancelAndJoin
++import kotlinx.coroutines.channels.Channel
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.runBlocking
++import kotlinx.coroutines.withTimeout
++import okhttp3.Response
++import okhttp3.WebSocket
++import okhttp3.WebSocketListener
++import okhttp3.mockwebserver.MockResponse
++import okhttp3.mockwebserver.MockWebServer
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNotNull
++import org.junit.Test
++
++class MainSyncEventsTest {
++    @Test
++    fun `authenticated socket wakes first on connect and again only for a sync hint`() {
++        MockWebServer().use { server ->
++            server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
++                override fun onOpen(webSocket: WebSocket, response: Response) {
++                    webSocket.send("{\"type\":\"ignore\"}")
++                    webSocket.send("{\"type\":\"sync\"}")
++                }
++            }))
++            server.start()
++            runBlocking {
++                val signals = Channel<Unit>(Channel.UNLIMITED)
++                val count = AtomicInteger()
++                val socket = MainSyncEvents(server.url("/v1/b20c").toString())
++                val listener = launch {
++                    socket.listen("fixture-token", setReady = {}, wake = {
++                        count.incrementAndGet()
++                        signals.trySend(Unit)
++                    })
++                }
++                try {
++                    withTimeout(2_000) {
++                        signals.receive()
++                        signals.receive()
++                    }
++                    val request = server.takeRequest(1, TimeUnit.SECONDS)
++                    assertNotNull(request)
++                    assertEquals("Bearer fixture-token", request?.getHeader("Authorization"))
++                    assertEquals("/v1/b20c", request?.path)
++                    assertEquals(2, count.get())
++                } finally {
++                    listener.cancelAndJoin()
++                }
++            }
++        }
++    }
++}
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAudioFramesTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAudioFramesTest.kt
+new file mode 100644
+index 0000000..1d58f57
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAudioFramesTest.kt
+@@ -0,0 +1,26 @@
++package dev.kyralabs.pingogram.core.tdlib
++
++import dev.kyralabs.pingogram.core.tdlib.main.YeChatAudioFrames
++import dev.kyralabs.pingogram.core.tdlib.main.pcmFrameBytes
++import org.junit.Assert.assertArrayEquals
++import org.junit.Assert.assertNull
++import org.junit.Test
++
++class YeChatAudioFramesTest {
++    @Test
++    fun `relay ciphertext is bound to call and direction and sequence cannot be forged`() {
++        val key = ByteArray(32) { it.toByte() }
++        val peerKey = ByteArray(32) { (255 - it).toByte() }
++        val sender = YeChatAudioFrames(key, "call-a")
++        val listener = YeChatAudioFrames(key, "call-a")
++        val pcm = ByteArray(pcmFrameBytes) { (it % 43).toByte() }
++        val first = sender.seal(pcm)
++        val forged = first.copyOf().apply { this[0] = 1 }
++        assertNull(listener.open(forged))
++        assertNull(YeChatAudioFrames(key, "call-b").open(first))
++        assertNull(YeChatAudioFrames(peerKey, "call-a").open(first))
++        assertArrayEquals(pcm, listener.open(first))
++        assertNull(listener.open(first))
++        assertArrayEquals(pcm, listener.open(sender.seal(pcm)))
++    }
++}
