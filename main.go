@@ -68,6 +68,15 @@ CREATE TABLE IF NOT EXISTS profile_privacy (
  owner TEXT PRIMARY KEY REFERENCES accounts(name), presence TEXT NOT NULL, avatar TEXT NOT NULL, background TEXT NOT NULL,
  status TEXT NOT NULL, bio TEXT NOT NULL, calls TEXT NOT NULL, about TEXT NOT NULL DEFAULT ''
 );
+CREATE TABLE IF NOT EXISTS profile_blocks (
+ owner INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+ blocked INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+ CHECK(owner <> blocked), PRIMARY KEY(owner, blocked)
+);
+CREATE TABLE IF NOT EXISTS profile_inbound_privacy (
+ owner INTEGER PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
+ allow_new_chats INTEGER NOT NULL DEFAULT 1 CHECK(allow_new_chats IN (0,1))
+);
 CREATE TABLE IF NOT EXISTS profile_status (owner TEXT PRIMARY KEY REFERENCES accounts(name), mode TEXT NOT NULL DEFAULT 'auto', emoji TEXT NOT NULL DEFAULT '', last_active INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS android_keys_v3 (owner TEXT PRIMARY KEY REFERENCES accounts(name), encryption TEXT NOT NULL, signature TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS presence_sessions (token BLOB PRIMARY KEY REFERENCES sessions(token) ON DELETE CASCADE, expires INTEGER NOT NULL);
@@ -331,7 +340,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.4.7"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.4.8"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -383,6 +392,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 	route("GET /v1/encryption-keys/{identifier}", s.authorize(s.androidKey))
 	route("GET /v1/users/{identifier}", s.authorize(s.userProfile))
 	route("GET /v1/users/id/{identifier}", s.authorize(s.userProfile))
+	routingOwnerBlocks(s, route)
 	route("GET /v1/me/privacy", s.authorize(s.profilePrivacySettings))
 	route("PUT /v1/me/privacy", s.authorize(s.setPrivacy))
 	route("POST /v1/me/presence", s.authorize(s.heartbeat))
@@ -1241,7 +1251,9 @@ func (s *service) chatState(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.db.QueryContext(ctx, `
 		SELECT p.owner, c.seq, 1 FROM chat_reads c JOIN profiles p ON p.id=c.peer WHERE c.owner=(SELECT id FROM profiles WHERE owner=?)
 		UNION ALL
-		SELECT p.owner, c.seq, 0 FROM chat_reads c JOIN profiles p ON p.id=c.owner WHERE c.peer=(SELECT id FROM profiles WHERE owner=?)`, owner, owner)
+		SELECT p.owner, c.seq, 0 FROM chat_reads c JOIN profiles p ON p.id=c.owner WHERE c.peer=(SELECT id FROM profiles WHERE owner=?)
+		AND NOT EXISTS (SELECT 1 FROM profile_blocks b
+		  WHERE (b.owner=c.owner AND b.blocked=c.peer) OR (b.owner=c.peer AND b.blocked=c.owner))`, owner, owner)
 	if err != nil {
 		internal(w, err)
 		return
@@ -1652,6 +1664,14 @@ func (s *service) changeChatMessageState(w http.ResponseWriter, r *http.Request,
 		reject(w, 404, "message_unavailable")
 		return
 	}
+	if err == nil && shared {
+		var blocked bool
+		blocked, err = profilePairBlocked(ctx, tx, owner, peer)
+		if blocked && err == nil {
+			reject(w, http.StatusForbidden, "communication_unavailable")
+			return
+		}
+	}
 	if err == nil {
 		err = change(ctx, tx, ownerID, peerID, seq)
 	}
@@ -1745,6 +1765,30 @@ func (s *service) saveOutgoing(w http.ResponseWriter, ctx context.Context, tx *s
 	}
 	if err != nil {
 		internal(w, err)
+		return message{}, false, false
+	}
+	blocked, err := profilePairBlocked(ctx, tx, sender, in.Recipient)
+	if err != nil {
+		internal(w, err)
+		return message{}, false, false
+	}
+	if blocked {
+		reject(w, http.StatusForbidden, "communication_unavailable")
+		return message{}, false, false
+	}
+	// Match “Кому я писал”: an inbound stranger message never grants caller eligibility.
+	var canStart bool
+	err = tx.QueryRowContext(ctx, `SELECT
+		COALESCE((SELECT ip.allow_new_chats FROM profile_inbound_privacy ip
+		   JOIN profiles p ON p.id=ip.owner WHERE p.owner=?),1)
+		OR EXISTS(SELECT 1 FROM messages WHERE sender=? AND recipient=?)`,
+		in.Recipient, in.Recipient, sender).Scan(&canStart)
+	if err != nil {
+		internal(w, err)
+		return message{}, false, false
+	}
+	if !canStart {
+		reject(w, http.StatusForbidden, "new_chat_privacy")
 		return message{}, false, false
 	}
 	if in.Attachment != "" {
@@ -1899,6 +1943,15 @@ func (s *service) upload(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		internal(w, err)
+		return
+	}
+	blocked, err := profilePairBlocked(ctx, tx, sess.owner, target)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if blocked {
+		reject(w, http.StatusForbidden, "communication_unavailable")
 		return
 	}
 	var ownerBytes, diskBytes int64
@@ -2129,6 +2182,7 @@ type profileInfo struct {
 	LastSeen      int64           `json:"last_seen,omitempty"`
 	About         string          `json:"about,omitempty"`
 	Privacy       *profilePrivacy `json:"privacy,omitempty"`
+	BlockedByMe   bool            `json:"blocked_by_me,omitempty"`
 }
 
 const presenceLifetime = 45
@@ -2194,6 +2248,13 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	if !self && owner != reply.Username {
+		reply.BlockedByMe, err = profileBlockedBy(ctx, s.db, owner, reply.Username)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+	}
 	allowed := map[string]bool{}
 	for _, audience := range []string{prefs.Presence, prefs.Avatar, prefs.Background, prefs.Status, prefs.Bio} {
 		if _, exists := allowed[audience]; exists {
@@ -2818,6 +2879,15 @@ func (s *service) changeMessage(w http.ResponseWriter, r *http.Request) {
 	if !removing {
 		if item.Revision == in.Revision+1 && bytes.Equal(item.Ciphertext, in.Ciphertext) {
 			write(w, 200, item)
+			return
+		}
+		blocked, err := profilePairBlocked(ctx, tx, owner, item.Recipient)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		if blocked {
+			reject(w, http.StatusForbidden, "communication_unavailable")
 			return
 		}
 		if item.Revision != in.Revision {

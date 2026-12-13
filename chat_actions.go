@@ -82,6 +82,9 @@ func (s *service) chatActivity(ctx context.Context, owner, peer string) ([]strin
 	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(
 		SELECT 1 FROM chat_typing WHERE owner=(SELECT id FROM profiles WHERE owner=?)
 		AND peer=(SELECT id FROM profiles WHERE owner=?) AND expires>?
+		AND NOT EXISTS (SELECT 1 FROM profile_blocks b
+		  WHERE (b.owner=chat_typing.owner AND b.blocked=chat_typing.peer)
+		  OR (b.owner=chat_typing.peer AND b.blocked=chat_typing.owner))
 	)`, peer, owner, s.stamp()).Scan(&typing)
 	return unread, typing, err
 }
@@ -126,6 +129,17 @@ func (s *service) setChatActivity(w http.ResponseWriter, r *http.Request, activi
 	if err != nil {
 		internal(w, err)
 		return
+	}
+	if activity == "typing" && *in.Active {
+		blocked, err := profilePairBlocked(ctx, s.db, owner, peer)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		if blocked {
+			reject(w, http.StatusNotFound, "chat_unavailable")
+			return
+		}
 	}
 	switch {
 	case activity == "typing" && *in.Active:

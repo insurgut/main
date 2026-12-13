@@ -90,3 +90,32 @@ func TestPrivacyMigrationClearsOnlyLegacyActivity(t *testing.T) {
 		t.Fatal("consented activity lost on restart")
 	}
 }
+
+func TestNewChatPrivacyChecksDirectAndBatchSends(t *testing.T) {
+	f := newChatActionFixture(t)
+	alice, _ := f.signup("alice", "")
+	bob, _ := f.signup("bob", "")
+	stranger, _ := f.signup("stranger", "")
+	req := f.request
+	msg := func(recipient, id string) outgoingMessage {
+		return outgoingMessage{Recipient: recipient, ClientID: id, Ciphertext: random(32)}
+	}
+	oneSided := msg("alice", "stranger-before-0001")
+	req("POST", "/v1/messages", stranger, oneSided, 201, nil)
+	req("POST", "/v1/messages", alice, msg("bob", "alice-to-bob-00001"), 201, nil)
+	var state struct { Privacy profilePrivacy `json:"privacy"` }
+	req("GET", "/v1/me/privacy", alice, nil, 200, &state)
+	if !state.Privacy.AllowNewChats { t.Fatal("existing accounts must retain open defaults") }
+	req("PUT", "/v1/me/privacy", alice, map[string]bool{"allow_new_chats": false}, 200, &state)
+	if state.Privacy.AllowNewChats { t.Fatal("setting was not persisted") }
+	var problem map[string]string
+	req("POST", "/v1/messages", stranger, msg("alice", "stranger-after-00001"), 403, &problem)
+	if problem["error"] != "new_chat_privacy" { t.Fatalf("wrong rejection: %v", problem) }
+	item := msg("alice", "stranger-album-00001")
+	item.Attachment = "kLdyhxah4QbK2HtP2O6GFQ"
+	req("POST", "/v1/messages/batch", stranger, map[string][]outgoingMessage{"items": {item}}, 403, nil)
+	req("POST", "/v1/messages", stranger, oneSided, 200, nil)
+	req("POST", "/v1/messages", bob, msg("alice", "bob-previously-0001"), 201, nil)
+	req("PUT", "/v1/me/privacy", alice, map[string]bool{"allow_new_chats": true}, 200, nil)
+	req("POST", "/v1/messages", stranger, msg("alice", "stranger-restored-01"), 201, nil)
+}

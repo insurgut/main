@@ -204,6 +204,10 @@ func (s *service) handleCallStart(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	// Serialize admission with the block operation, which also ends live calls.
+	b := &s.calls
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	allowed, err := s.callAudienceAllows(r, peer.Name, caller.Name)
 	if err != nil {
 		internal(w, err)
@@ -213,9 +217,6 @@ func (s *service) handleCallStart(w http.ResponseWriter, r *http.Request) {
 		reject(w, 404, "call_unavailable")
 		return
 	}
-	b := &s.calls
-	b.mu.Lock()
-	defer b.mu.Unlock()
 	now := s.stamp()
 	b.reap(now)
 	if b.current[caller.ID] != "" || b.current[peer.ID] != "" {

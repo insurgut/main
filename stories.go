@@ -38,36 +38,42 @@ CREATE TABLE IF NOT EXISTS story_audience (
  viewer INTEGER NOT NULL REFERENCES profiles(id),
  PRIMARY KEY(story,viewer)
 );
-`
+` + storyActivitySchema
 
 // 'contacts' is a send-time snapshot of people with whom the author has
 // exchanged messages both ways. A public story is still visible only to
 // signed-in accounts, and its author can explicitly exclude people.
-const storyVisible = `(st.owner = me.id OR
- CASE WHEN st.audience = 'everyone' THEN NOT EXISTS(
+const storyVisible = `(st.owner = me.id OR (NOT EXISTS(
+ SELECT 1 FROM profile_blocks b WHERE (b.owner=st.owner AND b.blocked=me.id) OR (b.owner=me.id AND b.blocked=st.owner))
+ AND CASE WHEN st.audience = 'everyone' THEN NOT EXISTS(
  SELECT 1 FROM story_audience a WHERE a.story=st.id AND a.viewer=me.id)
- ELSE EXISTS(SELECT 1 FROM story_audience a WHERE a.story=st.id AND a.viewer=me.id) END)`
+ ELSE EXISTS(SELECT 1 FROM story_audience a WHERE a.story=st.id AND a.viewer=me.id) END))`
 const storyFrom = ` FROM stories st JOIN profiles p ON st.owner=p.id
  JOIN profiles me ON me.owner=? WHERE st.expires>? AND ` + storyVisible
-const storyFields = `st.id, p.id, p.owner, st.created, st.expires, st.audience, st.caption, st.width, st.height, st.bytes`
+const storyFields = `st.id, p.id, p.owner, st.created, st.expires, st.audience, st.caption, st.width, st.height, st.bytes` + storyActivityFields
 
 type storySummary struct {
-	ID       int    `json:"id"`
-	OwnerID  int    `json:"owner_id"`
-	Username string `json:"username"`
-	Created  int64  `json:"created"`
-	Expires  int64  `json:"expires"`
-	Audience string `json:"audience"`
-	Caption  string `json:"caption"`
-	Width    int    `json:"width"`
-	Height   int    `json:"height"`
-	Size     int64  `json:"size"`
+	ID          int    `json:"id"`
+	OwnerID     int    `json:"owner_id"`
+	Username    string `json:"username"`
+	Created     int64  `json:"created"`
+	Expires     int64  `json:"expires"`
+	Audience    string `json:"audience"`
+	Caption     string `json:"caption"`
+	Width       int    `json:"width"`
+	Height      int    `json:"height"`
+	Size        int64  `json:"size"`
+	Read        bool   `json:"is_read"`
+	OwnReaction string `json:"own_reaction,omitempty"`
+	Views       *int   `json:"views,omitempty"`
+	Reactions   *int   `json:"reactions,omitempty"`
 }
 
 func (s *service) bindStoryRoutes(route func(string, http.HandlerFunc)) {
 	route("GET /v1/stories", s.authorize(s.listStories))
 	route("POST /v1/stories", s.authorize(s.postStory))
 	route("GET /v1/stories/{story}", s.authorize(s.getStory))
+	route("POST /v1/stories/{story}", s.authorize(s.changeStoryActivity))
 	route("DELETE /v1/stories/{story}", s.authorize(s.deleteStory))
 	route("GET /v1/stories/{story}/media", s.authorize(s.getStoryMedia))
 }
@@ -218,7 +224,7 @@ func storeValidatedStory(s *service, w http.ResponseWriter, r *http.Request, use
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	write(w, http.StatusCreated, storySummary{int(id), owner, username, now, expires, audience, caption, config.Width, config.Height, int64(len(photo))})
+	write(w, http.StatusCreated, storySummary{ID: int(id), OwnerID: owner, Username: username, Created: now, Expires: expires, Audience: audience, Caption: caption, Width: config.Width, Height: config.Height, Size: int64(len(photo)), Read: true})
 	return nil
 }
 
@@ -227,7 +233,7 @@ type storyRow interface{ Scan(...any) error }
 func (s *service) scanStory(row storyRow) (storySummary, error) {
 	var st storySummary
 	var sealed []byte
-	err := row.Scan(&st.ID, &st.OwnerID, &st.Username, &st.Created, &st.Expires, &st.Audience, &sealed, &st.Width, &st.Height, &st.Size)
+	err := row.Scan(&st.ID, &st.OwnerID, &st.Username, &st.Created, &st.Expires, &st.Audience, &sealed, &st.Width, &st.Height, &st.Size, &st.Read, &st.OwnReaction, &st.Views, &st.Reactions)
 	if err != nil {
 		return st, err
 	}

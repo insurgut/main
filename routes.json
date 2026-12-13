@@ -310,6 +310,11 @@
     "path": "/v1/5c86/{story}"
   },
   {
+    "method": "POST",
+    "operation": "/v1/stories/{story}",
+    "path": "/v1/5c86/{story}"
+  },
+  {
     "method": "DELETE",
     "operation": "/v1/stories/{story}",
     "path": "/v1/5c86/{story}"
@@ -323,5 +328,20 @@
     "method": "GET",
     "operation": "/v1/calls/{id}/audio",
     "path": "/v1/dd29/{id}"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/me/blocks",
+    "path": "/v1/f724"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/me/blocks/{id}",
+    "path": "/v1/3cff/{id}"
+  },
+  {
+    "method": "DELETE",
+    "operation": "/v1/me/blocks/{id}",
+    "path": "/v1/3cff/{id}"
   }
 ]

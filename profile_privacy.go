@@ -17,23 +17,25 @@ const (
 )
 
 type profilePrivacy struct {
-	Presence   string `json:"presence"`
-	Avatar     string `json:"avatar"`
-	Background string `json:"background"`
-	Status     string `json:"status"`
-	Bio        string `json:"bio"`
-	Calls      string `json:"calls"`
+	Presence      string `json:"presence"`
+	Avatar        string `json:"avatar"`
+	Background    string `json:"background"`
+	Status        string `json:"status"`
+	Bio           string `json:"bio"`
+	Calls         string `json:"calls"`
+	AllowNewChats bool   `json:"allow_new_chats"`
 }
 
 type privacyUpdate struct {
-	ShowOnline *bool   `json:"show_online"`
-	Presence   *string `json:"presence"`
-	Avatar     *string `json:"avatar"`
-	Background *string `json:"background"`
-	Status     *string `json:"status"`
-	Bio        *string `json:"bio"`
-	Calls      *string `json:"calls"`
-	About      *string `json:"about"`
+	ShowOnline    *bool   `json:"show_online"`
+	Presence      *string `json:"presence"`
+	Avatar        *string `json:"avatar"`
+	Background    *string `json:"background"`
+	Status        *string `json:"status"`
+	Bio           *string `json:"bio"`
+	Calls         *string `json:"calls"`
+	About         *string `json:"about"`
+	AllowNewChats *bool   `json:"allow_new_chats"`
 }
 
 type privacyReader interface {
@@ -46,9 +48,11 @@ func readPrivacyRow(ctx context.Context, q privacyReader, owner string) (profile
 	err := q.QueryRowContext(ctx, `SELECT
  COALESCE(v.presence,CASE WHEN p.show_online=1 THEN 'everyone' ELSE 'nobody' END),
  COALESCE(v.avatar,'everyone'),COALESCE(v.background,'everyone'),COALESCE(v.status,'everyone'),
- COALESCE(v.bio,'everyone'),COALESCE(v.calls,'messaged'),COALESCE(v.about,'')
- FROM profiles p LEFT JOIN profile_privacy v ON v.owner=p.owner WHERE p.owner=?`, owner).
-		Scan(&p.Presence, &p.Avatar, &p.Background, &p.Status, &p.Bio, &p.Calls, &about)
+ COALESCE(v.bio,'everyone'),COALESCE(v.calls,'messaged'),COALESCE(v.about,''),
+ COALESCE(inbound.allow_new_chats,1)
+ FROM profiles p LEFT JOIN profile_privacy v ON v.owner=p.owner
+ LEFT JOIN profile_inbound_privacy inbound ON inbound.owner=p.id WHERE p.owner=?`, owner).
+		Scan(&p.Presence, &p.Avatar, &p.Background, &p.Status, &p.Bio, &p.Calls, &about, &p.AllowNewChats)
 	return p, about, err
 }
 
@@ -86,6 +90,12 @@ func (s *service) profileAudienceAllows(ctx context.Context, owner, viewer, audi
 	if owner != "" && owner == viewer {
 		return true, nil
 	}
+	if viewer != "" {
+		blocked, err := profilePairBlocked(ctx, s.db, owner, viewer)
+		if err != nil || blocked {
+			return false, err
+		}
+	}
 	switch audience {
 	case audienceEveryone:
 		return true, nil
@@ -116,7 +126,7 @@ func (s *service) setPrivacy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	fields := []*string{in.Presence, in.Avatar, in.Background, in.Status, in.Bio, in.Calls}
-	provided := in.ShowOnline != nil || in.About != nil
+	provided := in.ShowOnline != nil || in.About != nil || in.AllowNewChats != nil
 	for _, v := range fields {
 		if v == nil {
 			continue
@@ -182,6 +192,12 @@ func (s *service) setPrivacy(w http.ResponseWriter, r *http.Request) {
 	if err == nil && (previousPresence == audienceNobody) != (p.Presence == audienceNobody) {
 		_, err = tx.ExecContext(ctx, `DELETE FROM presence_sessions WHERE token IN (SELECT token FROM sessions WHERE owner=?);
    UPDATE profile_status SET last_active=0 WHERE owner=?`, owner, owner)
+	}
+	if err == nil && in.AllowNewChats != nil {
+		p.AllowNewChats = *in.AllowNewChats
+		_, err = tx.ExecContext(ctx, `INSERT INTO profile_inbound_privacy(owner,allow_new_chats)
+           SELECT id,? FROM profiles WHERE owner=?
+           ON CONFLICT(owner) DO UPDATE SET allow_new_chats=excluded.allow_new_chats`, p.AllowNewChats, owner)
 	}
 	if err == nil {
 		err = tx.Commit()
