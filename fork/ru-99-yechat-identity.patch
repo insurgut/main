@@ -1,0 +1,1503 @@
+diff --git a/app/src/main/res/values-ru/strings.xml b/app/src/main/res/values-ru/strings.xml
+index 3e19620..3fb8d50 100644
+--- a/app/src/main/res/values-ru/strings.xml
++++ b/app/src/main/res/values-ru/strings.xml
+@@ -28,8 +28,8 @@
+         <item quantity="other">%d mentions</item>
+     </plurals>
+     <string name="widget_unread_all_read">Всё прочитано</string>
+-    <string name="widget_unread_signed_out">Войти в Pingogram</string>
+-    <string name="widget_unread_locked">Pingogram заблокирован</string>
++    <string name="widget_unread_signed_out">Войти в yeчат</string>
++    <string name="widget_unread_locked">yeчат заблокирован</string>
+     <string name="widget_compose_description">Быстро отправьте сообщение или голосовое</string>
+     <string name="widget_compose_new">Новый</string>
+     <string name="widget_compose_message">Сообщение</string>
+@@ -40,7 +40,7 @@
+     <string name="widget_conversation_label">Диалог</string>
+     <string name="widget_conversation_description">Один чат и ответ</string>
+     <string name="widget_conversation_choose">Выберите чат</string>
+-    <string name="widget_conversation_sign_in">Сначала войдите в Pingogram</string>
++    <string name="widget_conversation_sign_in">Сначала войдите в yeчат</string>
+     <string name="widget_conversation_failed">Не получается сейчас обновить</string>
+     <string name="widget_conversation_retry">Нажмите чтобы повторить</string>
+     <string name="widget_conversation_empty">Пока что нет сообщений</string>
+@@ -58,8 +58,8 @@
+     <string name="widget_recent_chats_description">Ваши последние чаты и непрочитанные сообщения</string>
+     <string name="widget_title">Чаты</string>
+     <string name="widget_new_chat">Новый чат</string>
+-    <string name="widget_signed_out">Войдите в Pingogram чтобы увидеть ваши чаты тут</string>
+-    <string name="widget_locked">Pingogram заблокирован. Откройте его чтобы увидеть свои чаты.</string>
++    <string name="widget_signed_out">Войдите в yeчат чтобы увидеть ваши чаты тут</string>
++    <string name="widget_locked">yeчат заблокирован. Откройте его чтобы увидеть свои чаты.</string>
+     <string name="widget_no_chats">Чатов пока нет</string>
+     <string name="widget_secret_chat">Секретный чат</string>
+     <string name="widget_preview_sender">%1$s: %2$s</string>
+@@ -75,14 +75,14 @@
+     <string name="chats_no_chat_selected_body">Сообщения показаны здесь, рядом с вашими чатами.</string>
+     <string name="link_opening">Открытие ссылки…</string>
+     <string name="link_opening_cancel">Отмена</string>
+-    <string name="link_not_supported">Pingogram ещё не может открывать такой тип ссылок</string>
+-    <string name="link_not_yet">Pingogram ещё не может открыть данную ссылку</string>
++    <string name="link_not_supported">yeчат ещё не может открывать такой тип ссылок</string>
++    <string name="link_not_yet">yeчат ещё не может открыть данную ссылку</string>
+     <string name="link_open_in_browser">Открыть в браузере</string>
+     <string name="link_no_browser">Ни одно приложение на устройстве не открывает данную ссылку</string>
+     <string name="proxy_switched">Изменено прокси на %1$s</string>
+-    <string name="link_login_code">Pingogram никогда не использует коды из ссылок. Не делитесь этим кодом с кем либо.</string>
++    <string name="link_login_code">yeчат никогда не использует коды из ссылок. Не делитесь этим кодом с кем либо.</string>
+     <string name="link_not_found_username">Ни у кого нету данного имени пользователя</string>
+-    <string name="link_not_found_phone_number">Никто не может быть найден по этому номеру телефона</string>
++    <string name="link_not_found_phone_number">Пользователь не найден.</string>
+     <string name="link_not_found_user_token">Срок ссылки на контак истёк</string>
+     <string name="link_not_found_message">Сообщение не доступно</string>
+     <string name="link_not_found_chat">Этот канал или группа не доступны</string>
+@@ -92,7 +92,7 @@
+     <string name="link_mini_apps_webview_outdated">Обновите Android System WebView для открытия Мини Приложений</string>
+     <string name="link_mini_apps_update_webview">Обновить</string>
+     <string name="demo_banner_label">Демо</string>
+-    <string name="demo_banner_text">Демо чаты на этом устройстве. Не подключено к Telegram.</string>
++    <string name="demo_banner_text">Примеры чатов на этом устройстве. Нет подключения к yeчат.</string>
+     <string name="tile_focus">Фокус</string>
+     <string name="tile_privacy_screen">Приватный экран</string>
+     <string name="tile_privacy_screen_on">Включено</string>
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 2df127b..bb76fbe 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -37,8 +37,8 @@
+         <item quantity="other">%d mentions</item>
+     </plurals>
+     <string name="widget_unread_all_read">All read</string>
+-    <string name="widget_unread_signed_out">Sign in to Pingogram</string>
+-    <string name="widget_unread_locked">Pingogram is locked</string>
++    <string name="widget_unread_signed_out">Sign in to yeчат</string>
++    <string name="widget_unread_locked">yeчат is locked</string>
+     <!-- The Quick compose widget (board 33). -->
+     <string name="widget_compose_label">Quick compose</string>
+     <string name="widget_compose_description">Start a message or a voice message</string>
+@@ -51,7 +51,7 @@
+     <string name="widget_conversation_label">Conversation</string>
+     <string name="widget_conversation_description">One chat and reply</string>
+     <string name="widget_conversation_choose">Choose a chat</string>
+-    <string name="widget_conversation_sign_in">Sign in to Pingogram first</string>
++    <string name="widget_conversation_sign_in">Sign in to yeчат first</string>
+     <string name="widget_conversation_failed">Can\'t update right now</string>
+     <string name="widget_conversation_retry">Tap to retry</string>
+     <string name="widget_conversation_empty">No messages yet</string>
+@@ -74,8 +74,8 @@
+     <string name="widget_recent_chats_description">Your latest chats and their unread messages</string>
+     <string name="widget_title">Chats</string>
+     <string name="widget_new_chat">New chat</string>
+-    <string name="widget_signed_out">Sign in to Pingogram to see your chats here</string>
+-    <string name="widget_locked">Pingogram is locked. Open it to see your chats.</string>
++    <string name="widget_signed_out">Sign in to yeчат to see your chats here</string>
++    <string name="widget_locked">yeчат is locked. Open it to see your chats.</string>
+     <string name="widget_no_chats">No chats yet</string>
+     <!-- In place of a secret chat's last message, which stays off the home screen -->
+     <string name="widget_secret_chat">Secret chat</string>
+@@ -98,17 +98,17 @@
+     <!-- Shown while a link is looked up for longer than a moment, with a button that stops it -->
+     <string name="link_opening">Opening link…</string>
+     <string name="link_opening_cancel">Cancel</string>
+-    <string name="link_not_supported">Pingogram can\'t open this kind of link yet</string>
++    <string name="link_not_supported">yeчат can\'t open this kind of link yet</string>
+     <!-- A link that cannot open where the app is now (outside the main screens) -->
+-    <string name="link_not_yet">Pingogram can\'t open this link yet</string>
++    <string name="link_not_yet">yeчат can\'t open this link yet</string>
+     <string name="link_open_in_browser">Open in browser</string>
+     <string name="link_no_browser">No app on this device opens this link</string>
+     <!-- REQUIREMENTS.md FR-X27: the proxy in use stopped connecting; %1$s is the new proxy's name or address. -->
+     <string name="proxy_switched">Switched to %1$s</string>
+     <!-- A link with a login code (t.me/login/…): Pingogram never enters it, as someone may be logging in with it -->
+-    <string name="link_login_code">Pingogram never uses login codes from links. Don\'t share this code with anyone.</string>
++    <string name="link_login_code">yeчат never uses login codes from links. Don\'t share this code with anyone.</string>
+     <string name="link_not_found_username">No one has this username</string>
+-    <string name="link_not_found_phone_number">No one on Telegram can be found by this phone number</string>
++    <string name="link_not_found_phone_number">No user found.</string>
+     <string name="link_not_found_user_token">This contact link has expired</string>
+     <string name="link_not_found_message">This message isn\'t available</string>
+     <string name="link_not_found_chat">This channel or group isn\'t available</string>
+@@ -123,7 +123,7 @@
+     <!-- The banner above every screen of the demo for app store reviewers (sample chats on the phone, without a Telegram account). The label starts it, then the separator and the text. -->
+     <string name="demo_banner_label">Demo</string>
+     <string name="demo_banner_separator" translatable="false">" · "</string>
+-    <string name="demo_banner_text">Sample chats on this device. Not connected to Telegram.</string>
++    <string name="demo_banner_text">Sample chats on this device. Not connected to yeчат.</string>
+ 
+     <!-- Quick Settings tiles (docs/DESIGN_SYSTEM.md §13.13, boards 31 and 33): their labels at most about 15 characters -->
+     <string name="tile_focus">Focus</string>
+diff --git a/core/notifications/src/main/res/values/strings.xml b/core/notifications/src/main/res/values/strings.xml
+index e024ebc..fd0922e 100644
+--- a/core/notifications/src/main/res/values/strings.xml
++++ b/core/notifications/src/main/res/values/strings.xml
+@@ -126,7 +126,7 @@
+ 
+     <!-- The words of an exported chat's HTML page (messages.html), in the app's language. -->
+     <!-- %1$s is the date and time. -->
+-    <string name="chat_export_file_exported_on">Exported from Pingogram on %1$s</string>
++    <string name="chat_export_file_exported_on">Exported from yeчат on %1$s</string>
+     <plurals name="chat_export_file_messages">
+         <item quantity="one">%s message</item>
+         <item quantity="other">%s messages</item>
+diff --git a/core/ui/src/main/res/values-ru/strings.xml b/core/ui/src/main/res/values-ru/strings.xml
+index 045e125..cbf24c6 100644
+--- a/core/ui/src/main/res/values-ru/strings.xml
++++ b/core/ui/src/main/res/values-ru/strings.xml
+@@ -1,3 +1,4 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
++    <string name="user_status_last_seen_long_ago">Время последнего визита скрыто</string>
+ </resources>
+diff --git a/core/ui/src/main/res/values/strings.xml b/core/ui/src/main/res/values/strings.xml
+index d5edd75..ee9b058 100644
+--- a/core/ui/src/main/res/values/strings.xml
++++ b/core/ui/src/main/res/values/strings.xml
+@@ -6,7 +6,7 @@
+     <string name="error_unauthorized">You\'re logged out. Log in again to continue.</string>
+     <string name="error_not_found">This couldn\'t be found.</string>
+     <string name="error_already_requested">This was already requested. Please wait.</string>
+-    <string name="error_app_update_required">Telegram requires a newer app to log in. Update Pingogram and try again.</string>
++    <string name="error_app_update_required">Telegram requires a newer app to log in. Update yeчат and try again.</string>
+     <string name="error_unknown">Something went wrong. Please try again.</string>
+     <string name="error_input_rejected">Telegram didn\'t accept this. Check what you entered and try again.</string>
+     <!-- Debug builds only: %1$d is TDLib's error code, %2$s its message. -->
+@@ -108,7 +108,7 @@
+     <string name="user_status_last_seen_recently">last seen recently</string>
+     <string name="user_status_last_seen_week">last seen within a week</string>
+     <string name="user_status_last_seen_month">last seen within a month</string>
+-    <string name="user_status_last_seen_long_ago">last seen a long time ago</string>
++    <string name="user_status_last_seen_long_ago">last seen hidden</string>
+ 
+     <!-- Message previews (MessagePreview.kt): one line for a message in the chat list, replies and notifications. -->
+     <!-- The sender of a message by the current user, before its preview. -->
+@@ -333,7 +333,7 @@
+          and when must stay honest: the phone's names and numbers go to Telegram, which finds who uses it. -->
+     <string name="contact_sync_rationale_title">Find your contacts on Telegram</string>
+     <string name="contact_sync_rationale_what">The names and phone numbers of your phone\'s contacts are sent to Telegram, which finds who of them uses Telegram and adds them to your Telegram contacts. This is Telegram\'s own contact import, the same as in Telegram\'s apps.</string>
+-    <string name="contact_sync_rationale_when">Pingogram reads your contacts only when you turn this on, when you open Contacts while it\'s on, and when you tap Sync now. It never reads them in the background, and keeps no copy.</string>
++    <string name="contact_sync_rationale_when">yeчат reads your contacts only when you turn this on, when you open Contacts while it\'s on, and when you tap Sync now. It never reads them in the background, and keeps no copy.</string>
+     <string name="contact_sync_rationale_off">You can turn it off any time in Settings, Privacy and security. Telegram then deletes the phone numbers it imported. People already in your Telegram contacts stay there.</string>
+     <string name="contact_sync_not_now">Not now</string>
+     <string name="contact_sync_continue">Continue</string>
+@@ -442,7 +442,7 @@
+     <!-- A statistics chart for screen readers: a series' name, first, last and highest values. -->
+     <string name="chart_series">%1$s: from %2$s to %3$s, highest %4$s</string>
+     <!-- Opening the camera app to take a photo for a chat or a story, refused the camera permission. -->
+-    <string name="photo_capture_permission_needed">Pingogram needs the camera permission to open your camera app</string>
++    <string name="photo_capture_permission_needed">yeчат needs the camera permission to open your camera app</string>
+     <!-- The snackbar's action once Android no longer asks for the camera permission: the app's settings page. -->
+     <string name="photo_capture_settings">Settings</string>
+     <!-- A message reminder's day and time: "Sun, 9:00 AM" (the owner's board 29). -->
+diff --git a/feature/auth/src/main/res/values/strings.xml b/feature/auth/src/main/res/values/strings.xml
+index cc22878..1fc6000 100644
+--- a/feature/auth/src/main/res/values/strings.xml
++++ b/feature/auth/src/main/res/values/strings.xml
+@@ -9,17 +9,17 @@
+     <string name="auth_connection_connecting_to_proxy">Connecting to proxy…</string>
+     <string name="auth_connection_connecting">Connecting…</string>
+     <string name="auth_connection_updating">Updating…</string>
+-    <string name="auth_offline_banner">You\'re offline. Pingogram will continue as soon as you\'re back online.</string>
++    <string name="auth_offline_banner">You\'re offline. yeчат will continue as soon as you\'re back online.</string>
+     <!-- %1$s: the remaining time, e.g. "5 minutes". -->
+     <string name="auth_flood_wait">Too many attempts. You can try again in %1$s.</string>
+     <string name="auth_terms_of_service">Terms of Service</string>
+     <string name="auth_privacy_policy">Privacy Policy</string>
+     <!-- On the first screen, after Telegram's Terms of Service and Privacy Policy: opens Pingogram's own privacy
+          policy (its website), which says what the app does with your data. -->
+-    <string name="auth_pingogram_privacy_policy">Pingogram\'s privacy policy</string>
++    <string name="auth_pingogram_privacy_policy">yeчат\'s privacy policy</string>
+ 
+     <!-- Welcome (FR-A1) -->
+-    <string name="auth_welcome_title" translatable="false">Pingogram</string>
++    <string name="auth_welcome_title" translatable="false">yeчат</string>
+     <string name="auth_welcome_tagline">Your Telegram account, in Material 3 Expressive.</string>
+     <string name="auth_welcome_disclaimer">An unofficial client, not made by Telegram.</string>
+     <!-- Welcome's language button for screen readers; %1$s is the language the app shows, e.g. "English". -->
+@@ -43,7 +43,7 @@
+     <string name="auth_passkey_sign_in">Sign in with a passkey</string>
+     <string name="auth_passkey_note">Uses a passkey you added in Privacy and security. No code needed.</string>
+     <string name="auth_passkey_not_found">No passkey for this account was found. Add one in Privacy and security once you’re signed in.</string>
+-    <string name="auth_passkey_unavailable">Passkeys aren’t available to Pingogram yet</string>
++    <string name="auth_passkey_unavailable">Passkeys aren’t available to yeчат yet</string>
+     <string name="auth_passkey_failed">Couldn’t sign in with a passkey. Try again.</string>
+ 
+     <!-- Login code (FR-A3); %1$s is the phone number. -->
+@@ -65,7 +65,7 @@
+     <string name="auth_password_show">Show password</string>
+     <string name="auth_password_hint">Hint: %1$s</string>
+     <string name="auth_forgot_password">Forgot password?</string>
+-    <string name="auth_password_no_recovery_email">This account has no recovery email, so its password can\'t be reset here. Try to remember it; the hint may help. Pingogram doesn\'t offer resetting the account.</string>
++    <string name="auth_password_no_recovery_email">This account has no recovery email, so its password can\'t be reset here. Try to remember it; the hint may help. yeчат doesn\'t offer resetting the account.</string>
+     <string name="auth_recovery_title">Password recovery</string>
+     <string name="auth_recovery_description">We emailed a recovery code to %1$s.</string>
+     <string name="auth_recovery_description_unknown">We emailed a recovery code to your recovery address.</string>
+@@ -131,7 +131,7 @@
+     <!-- Telegram Premium required -->
+     <string name="auth_premium_title">Telegram Premium required</string>
+     <string name="auth_premium_description">Telegram lets this account log in only after buying Telegram Premium.</string>
+-    <string name="auth_premium_not_offered">Pingogram doesn\'t sell subscriptions. You can buy Telegram Premium in one of Telegram\'s own apps, then log in here.</string>
++    <string name="auth_premium_not_offered">yeчат doesn\'t sell subscriptions. You can buy Telegram Premium in one of Telegram\'s own apps, then log in here.</string>
+     <!-- %1$s: Telegram's support email address. -->
+     <string name="auth_premium_support">Questions about the purchase? Write to Telegram support at %1$s.</string>
+     <string name="auth_premium_contact_support">Contact support</string>
+diff --git a/feature/calls/src/main/res/values/strings.xml b/feature/calls/src/main/res/values/strings.xml
+index 0ae368e..3588dbf 100644
+--- a/feature/calls/src/main/res/values/strings.xml
++++ b/feature/calls/src/main/res/values/strings.xml
+@@ -80,8 +80,8 @@
+     <string name="call_route_selected">Selected</string>
+ 
+     <!-- Before Android asks for the microphone (and Bluetooth headsets on Android 12+). -->
+-    <string name="call_microphone_rationale">To talk, Pingogram needs your microphone. It is used only during calls, and nothing is recorded. On Android 12 and later, Android also asks to find your Bluetooth headsets, so you can move the call to one.</string>
+-    <string name="call_microphone_settings">To talk, allow Pingogram to use your microphone in its settings.</string>
++    <string name="call_microphone_rationale">To talk, yeчат needs your microphone. It is used only during calls, and nothing is recorded. On Android 12 and later, Android also asks to find your Bluetooth headsets, so you can move the call to one.</string>
++    <string name="call_microphone_settings">To talk, allow yeчат to use your microphone in its settings.</string>
+     <string name="call_not_now">Not now</string>
+     <string name="call_continue">Continue</string>
+     <string name="call_open_settings">Open settings</string>
+@@ -110,7 +110,7 @@
+     <string name="group_call_end_text">It ends for everyone in it.</string>
+     <string name="group_call_end_confirm">End</string>
+     <string name="group_call_cancel">Cancel</string>
+-    <string name="group_call_microphone_rationale">To speak in the voice chat, Pingogram needs the microphone. You join muted, and nothing is sent until you unmute.</string>
++    <string name="group_call_microphone_rationale">To speak in the voice chat, yeчат needs the microphone. You join muted, and nothing is sent until you unmute.</string>
+     <!-- Recent calls (the call history). -->
+     <string name="recent_calls_title">Recent calls</string>
+     <string name="recent_calls_back">Back</string>
+@@ -199,7 +199,7 @@
+     <string name="group_call_comments_turn_on">Turn on comments</string>
+     <string name="group_call_comments_empty">No comments yet</string>
+     <string name="group_call_comments_off">Comments are off</string>
+-    <string name="group_call_comments_paid">Comments here cost Telegram Stars. Pingogram can\'t pay yet.</string>
++    <string name="group_call_comments_paid">Comments here cost Telegram Stars. yeчат can\'t pay yet.</string>
+     <string name="group_call_comments_too_large">Too many people are here for comments</string>
+     <string name="group_call_comment_hint">Add a comment</string>
+     <string name="group_call_comment_send">Send comment</string>
+diff --git a/feature/chat/src/main/res/values/strings.xml b/feature/chat/src/main/res/values/strings.xml
+index 3a4472c..3999130 100644
+--- a/feature/chat/src/main/res/values/strings.xml
++++ b/feature/chat/src/main/res/values/strings.xml
+@@ -267,9 +267,9 @@
+         <item quantity="one">%1$s, %2$d result</item>
+         <item quantity="other">%1$s, %2$d results</item>
+     </plurals>
+-    <string name="inline_games_unsupported">Pingogram can\'t play games yet</string>
++    <string name="inline_games_unsupported">yeчат can\'t play games yet</string>
+     <string name="inline_location_title">Share your location with %1$s?</string>
+-    <string name="inline_location_body">%1$s asks where you are to show results nearby. Your location goes to this bot with what you type to it, and to no one else. Pingogram asks again after it restarts.</string>
++    <string name="inline_location_body">%1$s asks where you are to show results nearby. Your location goes to this bot with what you type to it, and to no one else. yeчат asks again after it restarts.</string>
+     <string name="inline_location_share">Share location</string>
+     <string name="bot_intro_title">What can this bot do?</string>
+ 
+@@ -369,7 +369,7 @@
+     <!-- What screen readers hear of a transcript, after the voice message: "Text, transcribed on this phone: …". -->
+     <string name="transcription_a11y_text">Text, transcribed on this phone: %1$s</string>
+     <!-- Snackbar at a tap on Transcribe without the microphone permission, with an action that asks for it. -->
+-    <string name="transcription_permission_rationale">Android lets apps use its speech recognition only with the microphone permission. Pingogram records nothing for it.</string>
++    <string name="transcription_permission_rationale">Android lets apps use its speech recognition only with the microphone permission. yeчат records nothing for it.</string>
+     <string name="transcription_permission_allow">Allow</string>
+     <!-- Snackbar after the microphone permission was refused, with an action that opens the app's settings. -->
+     <string name="transcription_permission_denied">Allow the microphone in Settings to transcribe voice messages</string>
+@@ -435,10 +435,10 @@
+     <!-- The sheet that sends the device's location (the attach menu's "Location") -->
+     <string name="location_title">Send location</string>
+     <!-- Before Android asks for the location permission. -->
+-    <string name="location_permission_body">Pingogram uses your location only to send it in this chat, and only while this sheet is open.</string>
++    <string name="location_permission_body">yeчат uses your location only to send it in this chat, and only while this sheet is open.</string>
+     <string name="location_permission_continue">Continue</string>
+     <!-- After the user refused the permission for good: it can only be allowed in the system settings. -->
+-    <string name="location_permission_denied_body">To send your location, allow Pingogram to use it in the app\'s settings.</string>
++    <string name="location_permission_denied_body">To send your location, allow yeчат to use it in the app\'s settings.</string>
+     <string name="location_permission_settings">Open settings</string>
+     <string name="location_not_now">Not now</string>
+     <string name="location_searching">Finding your location…</string>
+@@ -761,9 +761,9 @@
+         <item quantity="one">%d button</item>
+         <item quantity="other">%d buttons</item>
+     </plurals>
+-    <string name="bot_unsupported_game">Pingogram can\'t open games yet</string>
+-    <string name="bot_unsupported_payment">Pingogram can\'t make payments yet</string>
+-    <string name="bot_unsupported_inline_link">Pingogram can\'t open this button yet</string>
++    <string name="bot_unsupported_game">yeчат can\'t open games yet</string>
++    <string name="bot_unsupported_payment">yeчат can\'t make payments yet</string>
++    <string name="bot_unsupported_inline_link">yeчат can\'t open this button yet</string>
+     <string name="bot_alert_ok">OK</string>
+     <string name="bot_link_title">Open this link?</string>
+     <string name="bot_link_open">Open</string>
+@@ -821,7 +821,7 @@
+     <!-- Screen readers hear this in the description of the message the search shows. -->
+     <string name="chat_bubble_search_match">matches your search</string>
+     <string name="chat_bubble_keyword_match">has a word of your keyword alerts</string>
+-    <string name="bot_unsupported_managed_bot">Pingogram can\'t create bots yet</string>
++    <string name="bot_unsupported_managed_bot">yeчат can\'t create bots yet</string>
+     <string name="bot_keyboard_show">Show bot keyboard</string>
+     <string name="bot_keyboard_hide">Show keyboard</string>
+     <string name="bot_keyboard_pane">Bot keyboard</string>
+diff --git a/feature/chats/src/main/res/values/strings.xml b/feature/chats/src/main/res/values/strings.xml
+index b7ae1ed..a4ed666 100644
+--- a/feature/chats/src/main/res/values/strings.xml
++++ b/feature/chats/src/main/res/values/strings.xml
+@@ -230,7 +230,7 @@
+         <item quantity="other">You used today\'s %1$d free searches</item>
+     </plurals>
+     <!-- %1$s: when the next free search comes, as the chat list words times ("6:40 PM", "Thu"). -->
+-    <string name="search_posts_exhausted_body">Your next free search is at %1$s. Telegram offers more searches for Telegram Stars, which Pingogram can\'t pay.</string>
++    <string name="search_posts_exhausted_body">Your next free search is at %1$s. Telegram offers more searches for Telegram Stars, which yeчат can\'t pay.</string>
+     <plurals name="search_posts_left">
+         <item quantity="one">%1$d of %2$d free searches left today</item>
+         <item quantity="other">%1$d of %2$d free searches left today</item>
+@@ -273,7 +273,7 @@
+     <string name="notification_prompt_title">Turn on notifications</string>
+     <string name="notification_prompt_body">Get notified about new messages and calls. You can mute chats any time.</string>
+     <string name="notification_prompt_blocked_title">Notifications are off</string>
+-    <string name="notification_prompt_blocked_body">To get notified about new messages and calls, allow notifications for Pingogram in your device settings.</string>
++    <string name="notification_prompt_blocked_body">To get notified about new messages and calls, allow notifications for yeчат in your device settings.</string>
+     <string name="notification_prompt_not_now">Not now</string>
+     <string name="notification_prompt_allow">Allow</string>
+     <string name="notification_prompt_open_settings">Open settings</string>
+@@ -513,7 +513,7 @@
+     <!-- How much of the stories being posted is sent: "62% sent". -->
+     <string name="stories_upload_sent">%1$d%% sent</string>
+     <string name="stories_upload_waiting">Waiting to send</string>
+-    <string name="stories_upload_note">Keep using Pingogram while it posts. Stopping deletes what isn\'t posted yet.</string>
++    <string name="stories_upload_note">Keep using yeчат while it posts. Stopping deletes what isn\'t posted yet.</string>
+     <string name="stories_upload_stop">Stop posting</string>
+     <string name="stories_upload_remove">Remove</string>
+     <string name="stories_upload_view">View your story</string>
+diff --git a/feature/contacts/src/main/res/values/strings.xml b/feature/contacts/src/main/res/values/strings.xml
+index 1919d16..ad1f046 100644
+--- a/feature/contacts/src/main/res/values/strings.xml
++++ b/feature/contacts/src/main/res/values/strings.xml
+@@ -100,7 +100,7 @@
+     <string name="contacts_sync_not_now">Not now</string>
+     <string name="contacts_sync_turn_on">Turn on</string>
+     <string name="contacts_sync_paused_title">Contacts sync is paused</string>
+-    <string name="contacts_sync_paused_body">Pingogram can no longer read your phone\'s contacts. Allow it again to keep syncing, or turn sync off.</string>
++    <string name="contacts_sync_paused_body">yeчат can no longer read your phone\'s contacts. Allow it again to keep syncing, or turn sync off.</string>
+     <string name="contacts_sync_turn_off">Turn off</string>
+     <string name="contacts_sync_allow">Allow</string>
+     <string name="contacts_sync_open_settings">Open settings</string>
+diff --git a/feature/feedback/src/main/res/values/strings.xml b/feature/feedback/src/main/res/values/strings.xml
+index 9ef4ec0..fb3ead7 100644
+--- a/feature/feedback/src/main/res/values/strings.xml
++++ b/feature/feedback/src/main/res/values/strings.xml
+@@ -3,7 +3,7 @@
+     <!-- Send feedback (FeedbackScreen, docs/TESTING_GUIDE.md) -->
+     <string name="feedback_title">Send feedback</string>
+     <string name="feedback_back">Back</string>
+-    <string name="feedback_intro">Say what happened, then share the report with an app you choose or open an issue on GitHub. Pingogram sends nothing by itself, and you can read the whole report first.</string>
++    <string name="feedback_intro">Say what happened, then share the report with an app you choose or open an issue on GitHub. yeчат sends nothing by itself, and you can read the whole report first.</string>
+     <string name="feedback_description">What happened?</string>
+     <string name="feedback_description_hint">What you did, what you expected and what happened instead</string>
+     <string name="feedback_section_report">In the report</string>
+diff --git a/feature/media/src/main/kotlin/dev/kyralabs/pingogram/feature/media/storypost/StoryComposeParts.kt b/feature/media/src/main/kotlin/dev/kyralabs/pingogram/feature/media/storypost/StoryComposeParts.kt
+index b283861..15dddb8 100644
+--- a/feature/media/src/main/kotlin/dev/kyralabs/pingogram/feature/media/storypost/StoryComposeParts.kt
++++ b/feature/media/src/main/kotlin/dev/kyralabs/pingogram/feature/media/storypost/StoryComposeParts.kt
+@@ -249,11 +249,12 @@ private fun AudienceMenu(
+ ) {
+     DropdownMenuPopup(expanded = expanded, onDismissRequest = onDismiss) {
+         DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 0, count = 1)) {
+-            StoryAudience.entries.forEachIndexed { index, audience ->
++            val available = StoryAudience.entries.filterNot { it == StoryAudience.CloseFriends }
++            available.forEachIndexed { index, audience ->
+                 DropdownMenuItem(
+                     onClick = { onChoose(audience) },
+                     text = { Text(stringResource(audience.label)) },
+-                    shape = MenuDefaults.itemShape(index, StoryAudience.entries.size).shape,
++                    shape = MenuDefaults.itemShape(index, available.size).shape,
+                     leadingIcon = { Icon(painterResource(audience.icon), contentDescription = null) },
+                     trailingContent = {
+                         if (audience == chosen) Icon(painterResource(UiR.drawable.ic_check), contentDescription = null)
+diff --git a/feature/media/src/main/kotlin/dev/kyralabs/pingogram/feature/media/storypost/StoryComposer.kt b/feature/media/src/main/kotlin/dev/kyralabs/pingogram/feature/media/storypost/StoryComposer.kt
+index 52ce3c9..60ea433 100644
+--- a/feature/media/src/main/kotlin/dev/kyralabs/pingogram/feature/media/storypost/StoryComposer.kt
++++ b/feature/media/src/main/kotlin/dev/kyralabs/pingogram/feature/media/storypost/StoryComposer.kt
+@@ -36,7 +36,7 @@ internal enum class StoryAudience {
+  */
+ @Immutable
+ internal data class StoryComposeState(
+-    val audience: StoryAudience = StoryAudience.Everyone,
++    val audience: StoryAudience = StoryAudience.Contacts,
+     val ability: StoryPostAbility? = null,
+     val closeFriends: Int? = null,
+     val isPosting: Boolean = false,
+@@ -208,8 +208,8 @@ private fun SavedStateHandle.restoredCaption(): FormattedText {
+ }
+ 
+ private fun SavedStateHandle.restoredAudience(): StoryAudience =
+-    get<String>(KEY_AUDIENCE)?.let { name -> StoryAudience.entries.firstOrNull { it.name == name } }
+-        ?: StoryAudience.Everyone
++    get<String>(KEY_AUDIENCE)?.let { name -> StoryAudience.entries.firstOrNull { it.name == name && it != StoryAudience.CloseFriends } }
++        ?: StoryAudience.Contacts
+ 
+ private fun SavedStateHandle.restoredPeople(): ImmutableList<Long> =
+     get<LongArray>(KEY_SELECTED)?.toList().orEmpty().toImmutableList()
+diff --git a/feature/media/src/main/res/values-ru/yechat_translation.xml b/feature/media/src/main/res/values-ru/yechat_translation.xml
+index 3f98558..f90a2b8 100644
+--- a/feature/media/src/main/res/values-ru/yechat_translation.xml
++++ b/feature/media/src/main/res/values-ru/yechat_translation.xml
+@@ -194,8 +194,8 @@
+     <string name="new_story_link_apply">Применять</string>
+     <string name="new_story_link_remove">Удалить</string>
+     <string name="new_story_link_cancel">Отмена</string>
+-    <string name="new_story_audience_everyone">Всем всем</string>
+-    <string name="new_story_audience_contacts">Контакты</string>
++    <string name="new_story_audience_everyone">Все пользователи yeчат</string>
++    <string name="new_story_audience_contacts">Взаимные чаты</string>
+     <string name="new_story_audience_close_friends">Близкие друзья</string>
+     <string name="new_story_audience_selected">Избранные люди</string>
+     <plurals name="new_story_audience_people">
+@@ -206,8 +206,8 @@
+     <string name="new_story_stays">Оставаться на 24 часа</string>
+     <string name="new_story_post">Почта</string>
+     <string name="new_story_posting">Опубликовать...</string>
+-    <string name="new_story_shown_to_everyone">Показываем всем</string>
+-    <string name="new_story_shown_to_contacts">Показаны Вашим контактам</string>
++    <string name="new_story_shown_to_everyone">Видно всем пользователям yeчат, которые вошли в аккаунт</string>
++    <string name="new_story_shown_to_contacts">Видно тем, с кем вы обменивались сообщениями</string>
+     <plurals name="new_story_shown_to_close_friends">
+         <item quantity="one">Показанный %1$d близкий друг</item>
+         <item quantity="other">Показанный %1$d близкие друзья</item>
+@@ -240,7 +240,7 @@
+     <string name="new_story_limit_monthly">Вы достигли предела истории этого месяца. Вы можете опубликовать снова в %1$s.</string>
+     <string name="new_story_limit_premium">Telegram Не позволяет этому аккаунту публиковать истории.</string>
+     <string name="new_story_limit_live">Твоя история в прямом эфире. Ты можешь опубликовать ее снова, как только она закончится.</string>
+-    <string name="new_story_limit_other">Telegram Не позволяйте себе публиковать историю сейчас.</string>
++    <string name="new_story_limit_other">Сейчас не удаётся опубликовать историю.</string>
+     <string name="new_story_checking">Проверьте, можете ли вы опубликовать...</string>
+     <string name="story_albums_header">Альбомы · %1$d</string>
+     <string name="story_album_cover_description">%1$sАльбом Story</string>
+diff --git a/feature/media/src/main/res/values/strings.xml b/feature/media/src/main/res/values/strings.xml
+index 7974d34..bebeefe 100644
+--- a/feature/media/src/main/res/values/strings.xml
++++ b/feature/media/src/main/res/values/strings.xml
+@@ -65,7 +65,7 @@
+     <string name="media_storage_denied">Saving to the gallery needs access to storage</string>
+     <string name="media_storage_settings">Settings</string>
+     <string name="media_storage_rationale_title">Allow access to storage?</string>
+-    <string name="media_storage_rationale_body">On this version of Android, Pingogram needs access to storage to add photos and videos to your gallery. It only adds the ones you save.</string>
++    <string name="media_storage_rationale_body">On this version of Android, yeчат needs access to storage to add photos and videos to your gallery. It only adds the ones you save.</string>
+     <string name="media_storage_rationale_not_now">Not now</string>
+     <string name="media_storage_rationale_continue">Continue</string>
+     <string name="media_delete">Delete</string>
+@@ -200,7 +200,7 @@
+         <item quantity="other">%d watching</item>
+     </plurals>
+     <string name="story_unsupported_title">Can\'t show this story</string>
+-    <string name="story_unsupported_body">Pingogram can\'t show this kind of story yet.</string>
++    <string name="story_unsupported_body">yeчат can\'t show this kind of story yet.</string>
+     <string name="story_unavailable_title">Story unavailable</string>
+     <string name="story_unavailable_body">This story was deleted, has expired, or its poster changed who can see it. Moving on to the next story…</string>
+     <!-- Posting a story, picking its photos and videos (docs/adr/0036-posting-stories.md). -->
+@@ -244,8 +244,8 @@
+     <string name="new_story_link_apply">Apply</string>
+     <string name="new_story_link_remove">Remove</string>
+     <string name="new_story_link_cancel">Cancel</string>
+-    <string name="new_story_audience_everyone">Everyone</string>
+-    <string name="new_story_audience_contacts">Contacts</string>
++    <string name="new_story_audience_everyone">All yeчат users</string>
++    <string name="new_story_audience_contacts">Mutual chats</string>
+     <string name="new_story_audience_close_friends">Close friends</string>
+     <string name="new_story_audience_selected">Selected people</string>
+     <!-- The chip once the story is for picked people: "3 people". -->
+@@ -259,8 +259,8 @@
+     <string name="new_story_post">Post</string>
+     <string name="new_story_posting">Posting…</string>
+     <!-- Who sees the story and which item shows: "Shown to 14 close friends · 1 of 4 items". -->
+-    <string name="new_story_shown_to_everyone">Shown to everyone</string>
+-    <string name="new_story_shown_to_contacts">Shown to your contacts</string>
++    <string name="new_story_shown_to_everyone">Visible to all signed-in yeчат users</string>
++    <string name="new_story_shown_to_contacts">Visible to people you have exchanged messages with</string>
+     <plurals name="new_story_shown_to_close_friends">
+         <item quantity="one">Shown to %1$d close friend</item>
+         <item quantity="other">Shown to %1$d close friends</item>
+@@ -297,7 +297,7 @@
+     <string name="new_story_limit_monthly">You reached this month\'s limit of stories. You can post again in %1$s.</string>
+     <string name="new_story_limit_premium">Telegram doesn\'t let this account post stories.</string>
+     <string name="new_story_limit_live">Your live story is on. You can post again once it ends.</string>
+-    <string name="new_story_limit_other">Telegram doesn\'t let you post a story now.</string>
++    <string name="new_story_limit_other">Stories aren’t available right now.</string>
+     <string name="new_story_checking">Checking whether you can post…</string>
+     <!-- Story albums (boards 11a, 11b) -->
+     <string name="story_albums_header">Albums · %1$d</string>
+diff --git a/feature/media/src/test/kotlin/dev/kyralabs/pingogram/feature/media/storypost/NewStoryViewModelTest.kt b/feature/media/src/test/kotlin/dev/kyralabs/pingogram/feature/media/storypost/NewStoryViewModelTest.kt
+index 31d559c..3bcd65a 100644
+--- a/feature/media/src/test/kotlin/dev/kyralabs/pingogram/feature/media/storypost/NewStoryViewModelTest.kt
++++ b/feature/media/src/test/kotlin/dev/kyralabs/pingogram/feature/media/storypost/NewStoryViewModelTest.kt
+@@ -345,9 +345,9 @@ class NewStoryViewModelTest {
+         runTest {
+             val viewModel = composing()
+             viewModel.onEvent(NewStoryEvent.SetAudience(StoryAudience.Selected))
+-            assertEquals(StoryAudience.Everyone, viewModel.composer.state.value.audience)
++            assertEquals(StoryAudience.Contacts, viewModel.composer.state.value.audience)
+             viewModel.onEvent(NewStoryEvent.SetSelected(emptyList()))
+-            assertEquals(StoryAudience.Everyone, viewModel.composer.state.value.audience)
++            assertEquals(StoryAudience.Contacts, viewModel.composer.state.value.audience)
+ 
+             viewModel.onEvent(NewStoryEvent.SetSelected(listOf(9L, 7L)))
+             assertEquals(StoryAudience.Selected, viewModel.composer.state.value.audience)
+diff --git a/feature/miniapp/src/main/res/values/strings.xml b/feature/miniapp/src/main/res/values/strings.xml
+index 1daa181..42b2793 100644
+--- a/feature/miniapp/src/main/res/values/strings.xml
++++ b/feature/miniapp/src/main/res/values/strings.xml
+@@ -10,7 +10,7 @@
+     <string name="miniapp_failed_body">Check your connection and try again.</string>
+     <string name="miniapp_try_again">Try again</string>
+     <string name="miniapp_insecure_title">Not a secure page</string>
+-    <string name="miniapp_insecure_body">This Mini App\'s address isn\'t secure (HTTPS), so Pingogram doesn\'t open it.</string>
++    <string name="miniapp_insecure_body">This Mini App\'s address isn\'t secure (HTTPS), so yeчат doesn\'t open it.</string>
+     <string name="miniapp_popup_ok">OK</string>
+     <string name="miniapp_popup_close">Close</string>
+     <string name="miniapp_popup_cancel">Cancel</string>
+@@ -27,14 +27,14 @@
+     <string name="miniapp_cancel">Cancel</string>
+     <string name="miniapp_no_inline_mode">This bot has no inline mode, so nothing was added to the chat.</string>
+     <!-- Snackbar: a Mini App asked to share a message its bot prepared, of a kind Pingogram cannot show yet. -->
+-    <string name="miniapp_prepared_message_unsupported">Pingogram can\'t show this message yet, so it wasn\'t sent.</string>
++    <string name="miniapp_prepared_message_unsupported">yeчат can\'t show this message yet, so it wasn\'t sent.</string>
+     <string name="miniapp_location_title">Let %1$s know your location?</string>
+     <string name="miniapp_location_body">%1$s\'s Mini App will get your location each time it asks while it\'s open, never in the background.</string>
+     <string name="miniapp_dont_allow">Don\'t allow</string>
+     <string name="miniapp_location_off">Your device\'s location is off, so the Mini App didn\'t get it.</string>
+-    <string name="miniapp_no_location_fix">Pingogram couldn\'t find your location, so the Mini App didn\'t get it.</string>
+-    <string name="miniapp_no_payments">Pingogram doesn\'t take payments, so this payment was cancelled.</string>
+-    <string name="miniapp_link_unavailable">Pingogram can\'t open this link.</string>
++    <string name="miniapp_no_location_fix">yeчат couldn\'t find your location, so the Mini App didn\'t get it.</string>
++    <string name="miniapp_no_payments">yeчат doesn\'t take payments, so this payment was cancelled.</string>
++    <string name="miniapp_link_unavailable">yeчат can\'t open this link.</string>
+     <!-- Snackbar: the Mini App's menu "Privacy policy" for a bot without one; as the first-open dialog says -->
+     <string name="miniapp_no_privacy_policy">This bot has no privacy policy. Send /privacy to the bot to read how it uses your data.</string>
+     <string name="miniapp_consent_title">Open %1$s?</string>
+diff --git a/feature/profile/src/main/res/values/strings.xml b/feature/profile/src/main/res/values/strings.xml
+index 6a64989..23c0ac3 100644
+--- a/feature/profile/src/main/res/values/strings.xml
++++ b/feature/profile/src/main/res/values/strings.xml
+@@ -87,7 +87,7 @@
+     <!-- What tapping a photo, video or file of the shared media does, spoken by screen readers ("double-tap to open"). -->
+     <string name="profile_shared_media_open">Open</string>
+     <!-- The label of what Pingogram puts on the clipboard, which Android may show. -->
+-    <string name="profile_copy_label">Copied from Pingogram</string>
++    <string name="profile_copy_label">Copied from yeчат</string>
+     <!-- Snackbars before Android 13, which confirms copies itself. -->
+     <string name="profile_username_copied">Username copied</string>
+     <string name="profile_phone_copied">Phone number copied</string>
+@@ -143,7 +143,7 @@
+ 
+     <!-- Secret chat confirmation -->
+     <string name="profile_secret_chat_title">Start a secret chat?</string>
+-    <string name="profile_secret_chat_text">Secret chats are end-to-end encrypted and exist only on this device and the other person\'s. They aren\'t in your Telegram account, so you won\'t see them on your other devices, and logging out of Pingogram deletes them.</string>
++    <string name="profile_secret_chat_text">Secret chats are end-to-end encrypted and exist only on this device and the other person\'s. They aren\'t in your Telegram account, so you won\'t see them on your other devices, and logging out of yeчат deletes them.</string>
+     <string name="profile_secret_chat_confirm">Start</string>
+ 
+     <!-- Report sheet -->
+@@ -276,7 +276,7 @@
+     <!-- What screen readers hear for "Join" on a chat's row: the chat's name. -->
+     <string name="community_join_chat">Join %1$s</string>
+     <string name="community_join_requested">Request sent. An administrator decides.</string>
+-    <string name="community_join_bot">This chat checks new members in a Mini App, which Pingogram can\'t open yet.</string>
++    <string name="community_join_bot">This chat checks new members in a Mini App, which yeчат can\'t open yet.</string>
+     <string name="community_join_declined">Telegram didn\'t let you join this chat.</string>
+     <string name="community_kind_group">Group</string>
+     <string name="community_kind_channel">Channel</string>
+@@ -583,8 +583,8 @@
+     <string name="invite_members_include">Members include %1$s</string>
+     <string name="invite_request_note_group">An admin has to accept your request to join this group.</string>
+     <string name="invite_request_note_channel">An admin has to accept your request to join this channel.</string>
+-    <string name="invite_needs_subscription">Joining needs a paid subscription, which Pingogram doesn\'t offer.</string>
+-    <string name="invite_needs_bot_approval">This group checks new members with a bot, which Pingogram can\'t show yet.</string>
++    <string name="invite_needs_subscription">Joining needs a paid subscription, which yeчат doesn\'t offer.</string>
++    <string name="invite_needs_bot_approval">This group checks new members with a bot, which yeчат can\'t show yet.</string>
+     <string name="invite_declined">Telegram didn\'t let you join.</string>
+     <string name="invite_request_sent_title">Request sent</string>
+     <string name="invite_request_sent_group">You can join the group once an admin accepts your request.</string>
+@@ -618,8 +618,8 @@
+     <string name="boost_row_you">You</string>
+     <string name="boost_you_boost_channel">You boost this channel</string>
+     <string name="boost_you_boost_group">You boost this group</string>
+-    <string name="boost_note_channel">Subscribers with Telegram Premium can boost a channel to unlock features for it. Pingogram shows boosts, but can\'t give them.</string>
+-    <string name="boost_note_group">Members with Telegram Premium can boost a group to unlock features for it. Pingogram shows boosts, but can\'t give them.</string>
++    <string name="boost_note_channel">Subscribers with Telegram Premium can boost a channel to unlock features for it. yeчат shows boosts, but can\'t give them.</string>
++    <string name="boost_note_group">Members with Telegram Premium can boost a group to unlock features for it. yeчат shows boosts, but can\'t give them.</string>
+     <plurals name="boost_unused">
+         <item quantity="one">You have %1$s boost that isn\'t in use.</item>
+         <item quantity="other">You have %1$s boosts that aren\'t in use.</item>
+@@ -783,7 +783,7 @@
+     <string name="recent_actions_invites_off">Stopped members from adding people</string>
+     <string name="recent_actions_history_on">Showed the history to new members</string>
+     <string name="recent_actions_history_off">Hid the history from new members</string>
+-    <string name="recent_actions_other">Did something Pingogram can’t show yet</string>
++    <string name="recent_actions_other">Did something yeчат can’t show yet</string>
+     <!-- Statistics of a supergroup or channel, from the info page's Administration. -->
+     <string name="statistics">Statistics</string>
+     <!-- A poll's statistics (docs/DESIGN_SYSTEM.md §6 "Poll statistics"). -->
+@@ -846,7 +846,7 @@
+     <string name="welcome_kind_photo">Photo</string>
+     <string name="welcome_kind_photo_caption">Photo and caption</string>
+     <string name="welcome_kind_other">Can\'t be shown</string>
+-    <string name="welcome_other_text">Another app set this message, of a kind Pingogram can\'t show yet. You can delete it.</string>
++    <string name="welcome_other_text">Another app set this message, of a kind yeчат can\'t show yet. You can delete it.</string>
+     <string name="welcome_message_description">Message %1$d</string>
+     <string name="welcome_edit">Edit message %1$d</string>
+     <string name="welcome_delete">Delete message %1$d</string>
+diff --git a/feature/scanner/src/main/res/values/strings.xml b/feature/scanner/src/main/res/values/strings.xml
+index 5660ba8..2759942 100644
+--- a/feature/scanner/src/main/res/values/strings.xml
++++ b/feature/scanner/src/main/res/values/strings.xml
+@@ -8,12 +8,12 @@
+     <string name="scanner_hint_any">Point your camera at a Telegram QR code</string>
+     <string name="scanner_hint_device">Point your camera at the QR code Telegram shows on your computer</string>
+     <string name="scanner_rationale_title">Scan QR codes</string>
+-    <string name="scanner_rationale_body">Pingogram uses the camera only to read QR codes. Nothing the camera sees leaves your phone.</string>
+-    <string name="scanner_denied_body">To scan with the camera, allow Pingogram to use it in the app\'s settings. You can also scan a QR code from an image.</string>
++    <string name="scanner_rationale_body">yeчат uses the camera only to read QR codes. Nothing the camera sees leaves your phone.</string>
++    <string name="scanner_denied_body">To scan with the camera, allow yeчат to use it in the app\'s settings. You can also scan a QR code from an image.</string>
+     <string name="scanner_continue">Continue</string>
+     <string name="scanner_open_settings">Open settings</string>
+     <string name="scanner_no_camera_title">No camera</string>
+-    <string name="scanner_no_camera_body">This device has no camera Pingogram can use. You can scan a QR code from an image.</string>
++    <string name="scanner_no_camera_body">This device has no camera yeчат can use. You can scan a QR code from an image.</string>
+     <string name="scanner_resolving">Opening link…</string>
+     <string name="scanner_not_telegram">This QR code isn\'t a Telegram link</string>
+     <string name="scanner_not_login">This isn\'t a login code</string>
+@@ -21,7 +21,7 @@
+     <string name="scanner_login_code">This is a login code</string>
+     <string name="scanner_login_code_body">Never share it: someone may be trying to log in to your account.</string>
+     <string name="scanner_not_found">This link leads nowhere you can see</string>
+-    <string name="scanner_unsupported">Pingogram can\'t open this kind of link yet</string>
++    <string name="scanner_unsupported">yeчат can\'t open this kind of link yet</string>
+     <string name="scanner_no_code">No QR code found</string>
+     <string name="scanner_no_code_body">Choose an image where the QR code is sharp and fills more of the picture.</string>
+     <string name="scanner_image_unreadable">Couldn\'t read this image</string>
+diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/AccountCard.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/AccountCard.kt
+index f4d523e..e8165a9 100644
+--- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/AccountCard.kt
++++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/AccountCard.kt
+@@ -38,6 +38,7 @@ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.semantics.heading
+ import androidx.compose.ui.semantics.semantics
+ import androidx.compose.ui.text.style.TextOverflow
++import dev.kyralabs.pingogram.core.ui.component.LocalPrivateChatBackend
+ import dev.kyralabs.pingogram.core.ui.component.Avatar
+ import dev.kyralabs.pingogram.core.ui.component.AvatarShape
+ import dev.kyralabs.pingogram.core.ui.component.LocalIsDemo
+@@ -197,7 +198,8 @@ private fun CardActions(
+ ) {
+     val spacing = MaterialTheme.spacing
+     val gap = Arrangement.spacedBy(spacing.small)
+-    if (LocalDensity.current.fontScale >= LARGE_FONT_SCALE) {
++    val showQr = !LocalPrivateChatBackend.current
++    if (showQr && LocalDensity.current.fontScale >= LARGE_FONT_SCALE) {
+         Column(verticalArrangement = gap) {
+             Row(horizontalArrangement = gap, verticalAlignment = Alignment.CenterVertically) {
+                 EditProfileButton(onEditProfile, Modifier.weight(1f))
+@@ -208,7 +210,7 @@ private fun CardActions(
+     } else {
+         Row(horizontalArrangement = gap, verticalAlignment = Alignment.CenterVertically) {
+             EditProfileButton(onEditProfile, Modifier.weight(1f))
+-            QrCodeButton(onQrCode, Modifier.weight(1f))
++            if (showQr) QrCodeButton(onQrCode, Modifier.weight(1f))
+             switcher?.let { SwitchAccountButton(it) }
+         }
+     }
+diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/SettingsSearch.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/SettingsSearch.kt
+index 906c049..54db2d1 100644
+--- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/SettingsSearch.kt
++++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/SettingsSearch.kt
+@@ -43,6 +43,7 @@ import androidx.compose.ui.semantics.LiveRegionMode
+ import androidx.compose.ui.semantics.liveRegion
+ import androidx.compose.ui.semantics.semantics
+ import androidx.compose.ui.text.intl.Locale
++import dev.kyralabs.pingogram.core.ui.component.LocalPrivateChatBackend
+ import dev.kyralabs.pingogram.core.ui.component.LocalBookmarksLauncher
+ import dev.kyralabs.pingogram.core.ui.component.tabHeaderActionSize
+ import dev.kyralabs.pingogram.core.ui.component.windowMargin
+@@ -180,11 +181,13 @@ internal fun SettingsSearchResults(
+     val locale = Locale.current.platformLocale
+     val hasBookmarks = LocalBookmarksLauncher.current != null
+     val offersUnifiedPush = LocalOffersUnifiedPush.current
++    val privateBackend = LocalPrivateChatBackend.current
+     val found =
+-        remember(query, resources, locale, hasBookmarks, offersUnifiedPush) {
++        remember(query, resources, locale, hasBookmarks, offersUnifiedPush, privateBackend) {
+             searchEntries(SearchEntries, query, resources, locale) {
+                 (hasBookmarks || it.destination != HomeDestination.Bookmarks) &&
+-                    (offersUnifiedPush || it.title != R.string.settings_unified_push)
++                    (offersUnifiedPush || it.title != R.string.settings_unified_push) &&
++                    (!privateBackend || it.title != R.string.settings_my_qr_title)
+             }
+         }
+     if (query.isBlank()) return
+diff --git a/feature/settings/src/main/res/values-ru/strings.xml b/feature/settings/src/main/res/values-ru/strings.xml
+index 1f0e8d5..65906fd 100644
+--- a/feature/settings/src/main/res/values-ru/strings.xml
++++ b/feature/settings/src/main/res/values-ru/strings.xml
+@@ -22,7 +22,7 @@
+     <string name="settings_chats_summary">Отправка, голосовые сообщения и жесты</string>
+     <string name="settings_section_voice_messages">Голосовые сообщения</string>
+     <string name="settings_language">Язык</string>
+-    <string name="settings_language_summary">Язык самого Pingogram</string>
++    <string name="settings_language_summary">Язык самого yeчат</string>
+     <string name="settings_data_storage">Данные и память</string>
+     <string name="settings_data_storage_summary">Автозагрузка, использование памяти</string>
+     <string name="settings_about">О приложении</string>
+@@ -32,10 +32,10 @@
+     <string name="settings_notifications">Уведомления</string>
+     <string name="settings_notifications_summary">Сообщения, группы, каналы, исключения</string>
+     <string name="settings_log_out">Выйти</string>
+-    <string name="settings_log_out_summary">Удалить этот аккаунт из Pingogram на этом устройстве</string>
++    <string name="settings_log_out_summary">Удалить этот аккаунт из yeчат на этом устройстве</string>
+     <string name="settings_logging_out">Выход из аккаунта</string>
+     <string name="settings_log_out_dialog_title">Выйти?</string>
+-    <string name="settings_log_out_dialog_text">Pingogram удалит данные этого аккаунта с устройства, включая секретные чаты, которые есть только здесь. Остальные чаты останутся в вашем аккаунте Telegram, и вы сможете войти снова в любое время.</string>
++    <string name="settings_log_out_dialog_text">Вы выйдете из yeчат на этом устройстве. Остальные сеансы останутся активными.</string>
+     <string name="settings_log_out_dialog_confirm">Выйти</string>
+     <string name="settings_appearance_loading">Загрузка настроек оформления</string>
+     <string name="settings_section_light_dark">Светлая и тёмная</string>
+@@ -139,7 +139,7 @@
+     <string name="settings_language_loading">Загрузка языков</string>
+     <string name="settings_section_app_language">Язык приложения</string>
+     <string name="settings_language_system">Как в системе</string>
+-    <string name="settings_language_footer">Текст, для которого в Pingogram ещё нет перевода, отображается на английском.</string>
++    <string name="settings_language_footer">Текст, для которого в yeчат ещё нет перевода, отображается на английском.</string>
+     <string name="settings_section_android">Android</string>
+     <string name="settings_language_android_settings">Язык приложения в настройках Android</string>
+     <string name="settings_language_android_settings_summary">Тот же выбор, там, где Android показывает язык каждого приложения</string>
+@@ -172,7 +172,7 @@
+     <string name="settings_auto_download_up_to">До %1$s</string>
+     <string name="settings_auto_download_footer">Стикеры, фото профилей и превью загружаются всегда. Всё остальное загружается по нажатию.</string>
+     <string name="settings_auto_download_data_saver">Экономия трафика включена</string>
+-    <string name="settings_auto_download_data_saver_summary">Медиа загружаются только по нажатию, пока вы не выключите экономию трафика или не разрешите Pingogram свободно использовать трафик в настройках Android</string>
++    <string name="settings_auto_download_data_saver_summary">Медиа загружаются только по нажатию, пока вы не выключите экономию трафика или не разрешите yeчат свободно использовать трафик в настройках Android</string>
+     <string name="settings_section_sending">Отправка</string>
+     <string name="settings_section_calls">Звонки</string>
+     <string name="settings_call_data_saving">Меньше трафика в звонках</string>
+@@ -238,7 +238,7 @@
+     <string name="settings_contact_sync_on">Включено. Имена и номера из телефона отправляются в Telegram, когда вы открываете «Контакты» и при синхронизации</string>
+     <string name="settings_frequent_contacts">Предлагать частых собеседников</string>
+     <string name="settings_frequent_contacts_summary">Поиск показывает людей, которым вы пишете чаще всего. Если выключить, список очистится.</string>
+-    <string name="settings_contact_sync_paused">Приостановлено: Pingogram больше не может читать ваши контакты. Разрешите это на вкладке «Контакты» или в настройках Android</string>
++    <string name="settings_contact_sync_paused">Приостановлено: yeчат больше не может читать ваши контакты. Разрешите это на вкладке «Контакты» или в настройках Android</string>
+     <string name="settings_privacy_phone_number">Номер телефона</string>
+     <string name="settings_privacy_last_seen">Последняя активность и статус «в сети»</string>
+     <string name="settings_privacy_profile_photo">Фото профиля</string>
+@@ -453,28 +453,28 @@
+         <item quantity="other">%1$d лет</item>
+     </plurals>
+     <string name="settings_terminate_session_dialog_title">Завершить этот сеанс?</string>
+-    <string name="settings_terminate_session_dialog_text">\'На устройстве %1$s будет выполнен выход из вашего аккаунта Telegram.\'</string>
++    <string name="settings_terminate_session_dialog_text">На устройстве %1$s будет выполнен выход из вашего аккаунта.</string>
+     <string name="settings_terminate_session_dialog_confirm">Завершить</string>
+     <string name="settings_terminate_all_dialog_title">Завершить все остальные сеансы?</string>
+-    <string name="settings_terminate_all_dialog_text">На всех устройствах, кроме этого, будет выполнен выход из вашего аккаунта Telegram.</string>
++    <string name="settings_terminate_all_dialog_text">На всех устройствах, кроме этого, будет выполнен выход из вашего аккаунта.</string>
+     <string name="settings_terminate_all_dialog_confirm">Завершить все</string>
+     <string name="settings_session_terminated">Сеанс завершён</string>
+     <string name="settings_other_sessions_terminated">Все остальные сеансы завершены</string>
+     <string name="settings_session_confirmed">Вход подтверждён</string>
+-    <string name="settings_terminate_refused">Telegram этого не разрешил. Устройству, на котором недавно выполнен вход, возможно, придётся подождать, прежде чем оно сможет завершать другие сеансы.</string>
++    <string name="settings_terminate_refused">Не удалось завершить сеанс.</string>
+     <string name="settings_section_app">Приложение</string>
+     <string name="settings_about_version">Версия %1$s</string>
+     <string name="settings_about_source_code">Исходный код</string>
+     <string name="settings_about_source_code_summary">github.com/kyra-labs/pingogram-android</string>
+     <string name="settings_about_privacy_policy">Политика конфиденциальности</string>
+-    <string name="settings_about_privacy_policy_summary">Что Pingogram делает с вашими данными</string>
++    <string name="settings_about_privacy_policy_summary">Что yeчат делает с вашими данными</string>
+     <string name="settings_about_license">Лицензия</string>
+     <string name="settings_about_license_summary">GNU General Public License версии 3.0 или новее</string>
+-    <string name="settings_about_unofficial">Pingogram — неофициальный клиент Telegram на основе TDLib. Он не связан с Telegram.</string>
++    <string name="settings_about_unofficial">yeчат — неофициальный клиент Telegram на основе TDLib. Он не связан с Telegram.</string>
+     <string name="settings_about_licenses">Лицензии открытого ПО</string>
+     <string name="settings_about_licenses_summary">Библиотеки, шрифты и значки</string>
+     <string name="settings_about_open_links">Открывать ссылки Telegram</string>
+-    <string name="settings_about_open_links_summary">Чтобы Pingogram открывал ссылки t.me, включите «Открывать поддерживаемые ссылки» в настройках Android</string>
++    <string name="settings_about_open_links_summary">Чтобы yeчат открывал ссылки t.me, включите «Открывать поддерживаемые ссылки» в настройках Android</string>
+     <string name="settings_about_feedback">Отправить отзыв или сообщить об ошибке</string>
+     <string name="settings_about_feedback_summary">Готовит отчёт, который вы читаете и отправляете сами</string>
+     <string name="settings_licenses_loading">Загрузка лицензий</string>
+@@ -485,7 +485,7 @@
+         <item quantity="other">%1$s библиотек</item>
+     </plurals>
+     <string name="settings_licenses_library_summary">%1$s · %2$s</string>
+-    <string name="settings_licenses_intro">Pingogram создан с использованием этих библиотек, шрифтов и значков с открытым исходным кодом. Нажмите на любой из них, чтобы прочитать лицензию.</string>
++    <string name="settings_licenses_intro">yeчат создан с использованием этих библиотек, шрифтов и значков с открытым исходным кодом. Нажмите на любой из них, чтобы прочитать лицензию.</string>
+     <string name="settings_license_loading">Загрузка лицензии</string>
+     <string name="settings_license_version">Версия</string>
+     <string name="settings_license_artifact">Артефакт</string>
+@@ -525,7 +525,7 @@
+     <string name="settings_profile_username_available">\@%1$s свободно.</string>
+     <string name="settings_profile_username_taken">Это имя пользователя уже занято.</string>
+     <string name="settings_profile_username_for_sale">Это имя пользователя продаётся на Fragment.</string>
+-    <string name="settings_profile_username_invalid">Telegram не принимает это имя пользователя.</string>
++    <string name="settings_profile_username_invalid">Недопустимое имя пользователя.</string>
+     <string name="settings_profile_username_unavailable">Это имя пользователя использовать нельзя.</string>
+     <string name="settings_profile_username_check_failed">Не удалось проверить это имя пользователя. Вы всё равно можете его сохранить.</string>
+     <string name="settings_profile_username_removed">Ваше имя пользователя будет удалено.</string>
+@@ -556,7 +556,7 @@
+     <string name="settings_discard_profile_dialog_confirm">Отменить</string>
+     <string name="settings_notifications_loading">Загрузка настроек уведомлений</string>
+     <string name="settings_notifications_off">Уведомления выключены</string>
+-    <string name="settings_notifications_off_banner">Pingogram не может сообщать вам о новых сообщениях.</string>
++    <string name="settings_notifications_off_banner">yeчат не может сообщать вам о новых сообщениях.</string>
+     <string name="settings_notifications_turn_on">Включить</string>
+     <string name="settings_notifications_show_for">Показать настройки для</string>
+     <string name="settings_notifications_scope_private">Личные</string>
+@@ -641,7 +641,7 @@
+     <string name="settings_passcode_lock_off">Выключен</string>
+     <string name="settings_passcode_lock_loading">Загрузка настроек кода-пароля</string>
+     <string name="settings_passcode_turn_on">Включить код-пароль</string>
+-    <string name="settings_passcode_off_footer">Запрашивайте код-пароль при каждом возвращении в Pingogram, чтобы никто другой, кто пользуется этим устройством, не мог читать ваши чаты. Если вы его забудете, придётся выйти и войти снова, а секретные чаты будут потеряны.</string>
++    <string name="settings_passcode_off_footer">Запрашивайте код-пароль при каждом возвращении в yeчат, чтобы никто другой, кто пользуется этим устройством, не мог читать ваши чаты. Если вы его забудете, придётся выйти и войти снова, а секретные чаты будут потеряны.</string>
+     <string name="settings_passcode_section_passcode">Код-пароль</string>
+     <string name="settings_passcode_change">Изменить код-пароль</string>
+     <string name="settings_passcode_turn_off">Выключить код-пароль</string>
+@@ -651,17 +651,17 @@
+     <string name="settings_passcode_auto_lock_one_minute">Через 1 минуту</string>
+     <string name="settings_passcode_auto_lock_five_minutes">Через 5 минут</string>
+     <string name="settings_passcode_auto_lock_one_hour">Через 1 час</string>
+-    <string name="settings_passcode_auto_lock_footer">Как долго Pingogram может оставаться в фоне, прежде чем снова запросит код-пароль. После перезапуска он запрашивает его всегда.</string>
++    <string name="settings_passcode_auto_lock_footer">Как долго yeчат может оставаться в фоне, прежде чем снова запросит код-пароль. После перезапуска он запрашивает его всегда.</string>
+     <string name="settings_passcode_section_unlock">Разблокировка и конфиденциальность</string>
+     <string name="settings_passcode_biometric">Разблокировка по отпечатку пальца или лицу</string>
+     <string name="settings_passcode_biometric_summary">Использовать биометрию, настроенную на этом устройстве, вместо кода-пароля</string>
+     <string name="settings_passcode_screen_lock">Разблокировка блокировкой экрана</string>
+     <string name="settings_passcode_screen_lock_summary">PIN-код, графический ключ или пароль вашего телефона тоже открывают Pingogram. Любой, кто их знает, может открыть ваши чаты.</string>
+     <string name="settings_passcode_hide_content">Скрывать содержимое в списке недавних приложений</string>
+-    <string name="settings_passcode_hide_content_summary">В списке недавних приложений Pingogram показывается без ваших чатов</string>
+-    <string name="settings_passcode_hide_content_summary_secure">В списке недавних приложений Pingogram показывается без ваших чатов. Это также блокирует скриншоты в Pingogram.</string>
++    <string name="settings_passcode_hide_content_summary">В списке недавних приложений yeчат показывается без ваших чатов</string>
++    <string name="settings_passcode_hide_content_summary_secure">В списке недавних приложений yeчат показывается без ваших чатов. Это также блокирует скриншоты в Pingogram.</string>
+     <string name="settings_passcode_turn_off_dialog_title">Выключить код-пароль?</string>
+-    <string name="settings_passcode_turn_off_dialog_text">Любой, кто пользуется этим устройством, сможет открыть Pingogram и читать ваши чаты.</string>
++    <string name="settings_passcode_turn_off_dialog_text">Любой, кто пользуется этим устройством, сможет открыть yeчат и читать ваши чаты.</string>
+     <string name="settings_passcode_turn_off_dialog_confirm">Выключить</string>
+     <string name="settings_passcode_set_title">Задать код-пароль</string>
+     <string name="settings_passcode_create_pin">Выберите PIN-код</string>
+@@ -691,7 +691,7 @@
+     </plurals>
+     <string name="settings_passcode_no_digits">Цифры не введены</string>
+     <string name="settings_passcode_delete">Удалить</string>
+-    <string name="lock_title">Pingogram заблокирован</string>
++    <string name="lock_title">yeчат заблокирован</string>
+     <string name="lock_hint_pin">Введите PIN-код</string>
+     <string name="lock_hint_password">Введите пароль</string>
+     <string name="lock_unlock">Разблокировать</string>
+@@ -716,10 +716,10 @@
+     <string name="lock_forgot">Забыли код-пароль?</string>
+     <string name="lock_biometric">Разблокировка по отпечатку пальца или лицу</string>
+     <string name="lock_screen_lock">Разблокировка блокировкой экрана</string>
+-    <string name="lock_biometric_prompt_title">Разблокировать Pingogram</string>
++    <string name="lock_biometric_prompt_title">Разблокировать yeчат</string>
+     <string name="lock_biometric_prompt_cancel">Ввести код-пароль</string>
+     <string name="lock_forgot_dialog_title">Выйти, чтобы удалить код-пароль?</string>
+-    <string name="lock_forgot_dialog_text">Забытый код-пароль восстановить нельзя. Выход удаляет его и стирает данные этого аккаунта с устройства, включая секретные чаты, которые существуют только здесь. Остальные чаты останутся в вашем аккаунте Telegram, и вы сможете войти снова.</string>
++    <string name="lock_forgot_dialog_text">Восстановить код приложения нельзя. Выход из аккаунта сбросит код на этом устройстве.</string>
+     <string name="lock_forgot_dialog_confirm">Выйти</string>
+     <string name="lock_logging_out">Выход из аккаунта</string>
+     <string name="settings_link_device">Подключить компьютер</string>
+@@ -1008,7 +1008,7 @@
+     </plurals>
+     <string name="settings_emoji_section_yours">Ваши наборы эмодзи</string>
+     <string name="settings_emoji_none">У вас нет наборов эмодзи. Добавьте их из раздела «Популярные эмодзи».</string>
+-    <string name="settings_emoji_footer">Ваши наборы эмодзи сохраняют этот порядок на всех ваших устройствах. Перетащите набор, чтобы переместить его. Pingogram показывает пользовательские эмодзи в сообщениях, но пока не предлагает их для отправки.</string>
++    <string name="settings_emoji_footer">Ваши наборы эмодзи сохраняют этот порядок на всех ваших устройствах. Перетащите набор, чтобы переместить его. yeчат показывает пользовательские эмодзи в сообщениях, но пока не предлагает их для отправки.</string>
+     <string name="settings_emoji_show">Показывать эмодзи</string>
+     <string name="settings_emoji_remove_text">Набор исчезнет из ваших наборов эмодзи на всех устройствах. Его можно добавить снова по ссылке.</string>
+     <string name="settings_emoji_added_done">«%1$s» добавлен в ваши эмодзи</string>
+@@ -1043,7 +1043,7 @@
+     <string name="settings_proxy_use_summary">Подключаться к Telegram через прокси-сервер</string>
+     <string name="settings_proxy_add">Добавить прокси</string>
+     <string name="settings_proxy_section">Ваши прокси</string>
+-    <string name="settings_proxy_footer">Pingogram подключается к Telegram через выбранный вами прокси. Владелец прокси видит, что вы пользуетесь Telegram, и с какого адреса, но не видит ваших сообщений.</string>
++    <string name="settings_proxy_footer">yeчат подключается к Telegram через выбранный вами прокси. Владелец прокси видит, что вы пользуетесь Telegram, и с какого адреса, но не видит ваших сообщений.</string>
+     <string name="settings_proxy_kind_socks5">SOCKS5</string>
+     <string name="settings_proxy_kind_http">HTTP</string>
+     <string name="settings_proxy_kind_mtproto">MTProto</string>
+@@ -1057,7 +1057,7 @@
+     <string name="settings_proxy_edit">Изменить</string>
+     <string name="settings_proxy_delete">Удалить</string>
+     <string name="settings_proxy_delete_title">Удалить этот прокси?</string>
+-    <string name="settings_proxy_delete_text">%1$s будет удалён из Pingogram. Если вы используете его сейчас, Pingogram будет подключаться напрямую.</string>
++    <string name="settings_proxy_delete_text">%1$s будет удалён из Pingogram. Если вы используете его сейчас, yeчат будет подключаться напрямую.</string>
+     <string name="settings_proxy_delete_confirm">Удалить</string>
+     <string name="settings_proxy_none_text">Добавьте прокси, если Telegram заблокирован или работает медленно там, где вы находитесь.</string>
+     <string name="settings_proxy_new">Новый прокси</string>
+@@ -1080,13 +1080,13 @@
+     <string name="settings_proxy_save_connect">Сохранить и подключиться</string>
+     <string name="settings_proxy_saving">Сохранение прокси</string>
+     <string name="settings_proxy_link_title">Подключиться через этот прокси?</string>
+-    <string name="settings_proxy_link_text">Pingogram будет подключаться к Telegram через этот сервер. Его владелец видит, что вы пользуетесь Telegram, и с какого адреса, но не видит ваших сообщений. Используйте только прокси, которым доверяете.</string>
++    <string name="settings_proxy_link_text">yeчат будет подключаться к Telegram через этот сервер. Его владелец видит, что вы пользуетесь Telegram, и с какого адреса, но не видит ваших сообщений. Используйте только прокси, которым доверяете.</string>
+     <string name="settings_proxy_link_in_use">Вы уже используете этот прокси.</string>
+     <string name="settings_proxy_link_connect">Подключиться</string>
+     <string name="settings_proxy_link_cancel">Отмена</string>
+     <string name="settings_proxy_link_connecting">Подключение через прокси</string>
+     <string name="settings_proxy_link_connected">Прокси включён</string>
+-    <string name="settings_proxy_link_connected_text">Теперь Pingogram подключается через этот прокси. Его можно выключить в разделе «Настройки» → «Данные и память» → «Прокси».</string>
++    <string name="settings_proxy_link_connected_text">Теперь yeчат подключается через этот прокси. Его можно выключить в разделе «Настройки» → «Данные и память» → «Прокси».</string>
+     <string name="settings_proxy_link_done">Готово</string>
+     <string name="settings_oauth_loading">Чтение запроса на вход</string>
+     <string name="settings_oauth_title">Войти в %1$s через Telegram?</string>
+@@ -1101,24 +1101,24 @@
+     <string name="settings_oauth_messages_bot">Разрешить %1$s писать мне</string>
+     <string name="settings_oauth_messages">Разрешить его боту писать мне</string>
+     <string name="settings_oauth_phone">Поделиться моим номером телефона</string>
+-    <string name="settings_oauth_ton">Также запрашивается ваш кошелёк TON, которым Pingogram не делится.</string>
++    <string name="settings_oauth_ton">Также запрашивается ваш кошелёк TON, которым yeчат не делится.</string>
+     <string name="settings_oauth_code_title">Какой код показывает %1$s?</string>
+     <string name="settings_oauth_code_text">Выберите код, который вы видите на сайте. Неверный код отменит вход.</string>
+     <string name="settings_oauth_allow">Разрешить</string>
+     <string name="settings_oauth_decline">Отклонить</string>
+     <string name="settings_oauth_working">Запрос к Telegram</string>
+     <string name="settings_oauth_done">Вы вошли в %1$s</string>
+-    <string name="settings_oauth_done_text">Pingogram открыл его в вашем браузере, чтобы продолжить. Он есть в разделе «Конфиденциальность и безопасность» → «Сайты», где можно выйти из него.</string>
++    <string name="settings_oauth_done_text">yeчат открыл его в вашем браузере, чтобы продолжить. Он есть в разделе «Конфиденциальность и безопасность» → «Сайты», где можно выйти из него.</string>
+     <string name="settings_oauth_failed">Не удалось войти</string>
+     <string name="settings_oauth_try_again">Повторить</string>
+     <string name="settings_oauth_close">Закрыть</string>
+     <string name="settings_network_usage">Использование сети</string>
+-    <string name="settings_network_usage_summary">Сколько данных отправил и получил Pingogram</string>
++    <string name="settings_network_usage_summary">Сколько данных отправил и получил yeчат</string>
+     <string name="settings_prefer_ipv6">Предпочитать IPv6</string>
+     <string name="settings_prefer_ipv6_summary">Подключаться по IPv6, где это поддерживают ваша сеть и Telegram</string>
+     <string name="settings_network_usage_loading">Загрузка данных об использовании сети</string>
+     <string name="settings_network_usage_since">С %1$s</string>
+-    <string name="settings_network_usage_footer">Считается на этом устройстве. Pingogram считает только собственный трафик, а не трафик других приложений.</string>
++    <string name="settings_network_usage_footer">Считается на этом устройстве. yeчат считает только собственный трафик, а не трафик других приложений.</string>
+     <string name="settings_network_usage_total">Всего</string>
+     <string name="settings_network_usage_amount">Отправлено: %1$s · Получено: %2$s</string>
+     <string name="settings_network_usage_messages">Сообщения и другие данные</string>
+@@ -1155,7 +1155,7 @@
+     <string name="settings_reactions_nobody">Никто</string>
+     <string name="settings_reactions_preview">Показывать реакцию</string>
+     <string name="settings_reactions_preview_summary">В уведомлениях указано, кто отреагировал и каким эмодзи</string>
+-    <string name="settings_reactions_footer">Эти настройки принадлежат вашему аккаунту Telegram, поэтому им следуют и ваши другие приложения. Pingogram пока не может показывать уведомления о реакциях: библиотека, на которой он построен, их не получает.</string>
++    <string name="settings_reactions_footer">Эти настройки принадлежат вашему аккаунту Telegram, поэтому им следуют и ваши другие приложения. yeчат пока не может показывать уведомления о реакциях: библиотека, на которой он построен, их не получает.</string>
+     <string name="settings_double_tap">Двойное касание для реакции</string>
+     <string name="settings_double_tap_summary">Ваша быстрая реакция и на каких сообщениях её добавляет двойное касание</string>
+     <string name="settings_double_tap_loading">Загрузка реакций</string>
+@@ -1216,7 +1216,7 @@
+     <string name="settings_passkey_dialog_text">Ключ доступа в %1$s больше не сможет входить в ваш аккаунт. Ваш менеджер паролей хранит его, пока вы не удалите его там.</string>
+     <string name="settings_passkey_added">Ключ доступа добавлен в %1$s</string>
+     <string name="settings_passkey_removed">Удалено: %1$s</string>
+-    <string name="settings_passkey_unavailable">Ключи доступа пока недоступны для Pingogram</string>
++    <string name="settings_passkey_unavailable">Ключи доступа пока недоступны для yeчат</string>
+     <string name="settings_passkey_failed">Не удалось добавить ключ доступа. Повторите попытку.</string>
+     <string name="settings_section_passkeys_also">Также защищает этот аккаунт</string>
+     <string name="settings_passkeys_two_step_on">Включена</string>
+@@ -1236,14 +1236,14 @@
+     <string name="settings_secret_chat_previews_summary">Превью создают серверы Telegram, поэтому они видят отправляемые вами ссылки</string>
+     <string name="settings_section_on_screen">На экране</string>
+     <string name="settings_hide_phone_numbers">Скрывать номера телефонов</string>
+-    <string name="settings_hide_phone_numbers_summary">Везде в Pingogram показывается только код страны или региона звонка, для демонстрации экрана или стриминга</string>
++    <string name="settings_hide_phone_numbers_summary">Везде в yeчат показывается только код страны или региона звонка, для демонстрации экрана или стриминга</string>
+     <string name="settings_show_ids">Показывать ID</string>
+     <string name="settings_show_ids_summary">В профилях и информации показывается ID, по которому боты и другие приложения знают человека или чат</string>
+     <string name="settings_direct_share">Чаты в меню «Поделиться»</string>
+-    <string name="settings_direct_share_summary">Меню «Поделиться» в Android показывает ваши недавние чаты с именами и фото. Если выключить, оно показывает только Pingogram, а чат вы выбираете здесь</string>
++    <string name="settings_direct_share_summary">Меню «Поделиться» в Android показывает ваши недавние чаты с именами и фото. Если выключить, оно показывает только yeчат, а чат вы выбираете здесь</string>
+     <string name="settings_section_chat_list">Список чатов</string>
+     <string name="settings_show_stories">Показывать истории</string>
+-    <string name="settings_show_stories_summary">Кольца историй над чатами. Если выключить, Pingogram не загружает там истории</string>
++    <string name="settings_show_stories_summary">Кольца историй над чатами. Если выключить, yeчат не загружает там истории</string>
+     <string name="settings_edit_folders_button">Кнопка изменения папок</string>
+     <string name="settings_edit_folders_button_summary">Показывает кнопку в конце вкладок папок</string>
+     <string name="settings_chat_type_icons">Значки типов чатов</string>
+@@ -1323,7 +1323,7 @@
+     <string name="settings_leave_demo">Выйти из демо</string>
+     <string name="settings_leave_demo_summary">Удаляет всё, что вы в нём сделали, и возвращает в начало</string>
+     <string name="settings_leave_demo_dialog_title">Выйти из демо?</string>
+-    <string name="settings_leave_demo_dialog_text">Всё, что вы сделали в демо, будет удалено, и Pingogram вернётся на первый экран.</string>
++    <string name="settings_leave_demo_dialog_text">Всё, что вы сделали в демо, будет удалено, и yeчат вернётся на первый экран.</string>
+     <string name="settings_leave_demo_dialog_confirm">Выйти</string>
+     <string name="settings_home_make_it_yours">Настройте под себя</string>
+     <string name="settings_home_alerts_privacy">Оповещения и конфиденциальность</string>
+@@ -1454,7 +1454,7 @@
+     <string name="settings_transcription_automatic">Расшифровывать автоматически</string>
+     <string name="settings_transcription_automatic_summary">Текст появляется под каждым полученным голосовым сообщением и видеосообщением</string>
+     <string name="settings_transcription_privacy_title">Использует собственное распознавание речи Android, на этом телефоне</string>
+-    <string name="settings_transcription_privacy">Pingogram не включает никаких моделей, не запрашивает новых разрешений и ничего никуда не отправляет. Работает без интернета.</string>
++    <string name="settings_transcription_privacy">yeчат не включает никаких моделей, не запрашивает новых разрешений и ничего никуда не отправляет. Работает без интернета.</string>
+     <string name="settings_transcription_section_languages">Языки на этом телефоне</string>
+     <string name="settings_transcription_language_ready">Готов</string>
+     <string name="settings_transcription_language_downloading">Загрузка</string>
+@@ -1567,7 +1567,7 @@
+     </plurals>
+     <string name="settings_keyword_alerts_matching">Ищет слова целиком, в любом регистре, с учётом диакритики или без неё. Числа — это совпадения за эту неделю, которые вы ещё не прочитали; они считаются на этом телефоне.</string>
+     <string name="settings_keyword_alerts_empty_title">Слов для оповещений пока нет</string>
+-    <string name="settings_keyword_alerts_empty_body">Добавьте слово, и Pingogram сообщит вам, когда кто-то его упомянет. Проверка выполняется на этом телефоне. Ваши слова никуда не отправляются.</string>
++    <string name="settings_keyword_alerts_empty_body">Добавьте слово, и yeчат сообщит вам, когда кто-то его упомянет. Проверка выполняется на этом телефоне. Ваши слова никуда не отправляются.</string>
+     <string name="settings_keyword_alerts_try">Попробуйте</string>
+     <string name="settings_keyword_alerts_suggest_urgent">срочно</string>
+     <string name="settings_keyword_alerts_suggest_meeting">встреча</string>
+@@ -1587,7 +1587,7 @@
+     <string name="settings_keyword_alerts_when_muted_summary">Для подходящих сообщений отключение уведомлений игнорируется</string>
+     <string name="settings_keyword_alerts_in_chat_list">Показывать «Оповещения по ключевым словам» в списке чатов</string>
+     <string name="settings_keyword_alerts_in_chat_list_summary">Вкладка только с чатами, где есть совпадение</string>
+-    <string name="settings_keyword_alerts_muted_note">Для чатов с отключёнными уведомлениями Telegram не присылает push, поэтому их оповещения приходят, пока Pingogram подключён. В остальных чатах вас оповещает собственное уведомление чата.</string>
++    <string name="settings_keyword_alerts_muted_note">Для чатов с отключёнными уведомлениями Telegram не присылает push, поэтому их оповещения приходят, пока yeчат подключён. В остальных чатах вас оповещает собственное уведомление чата.</string>
+     <string name="settings_keyword_alerts_folders_title">Искать в этих папках</string>
+     <string name="settings_backup">Резервное копирование и восстановление</string>
+     <string name="settings_backup_summary">Настройки, закладки и напоминания в файле</string>
+@@ -1612,7 +1612,7 @@
+     <string name="backup_footer">Настройки, а также закладки, напоминания, оповещения по ключевым словам и шаблоны каждого аккаунта. Сообщения и чаты вернутся из Telegram, когда вы войдёте.</string>
+     <string name="backup_done">Копия сохранена в %1$s</string>
+     <string name="backup_password_new">Задайте пароль копии</string>
+-    <string name="backup_password_new_body">Он понадобится для восстановления. Pingogram его не хранит и не может восстановить.</string>
++    <string name="backup_password_new_body">Он понадобится для восстановления. yeчат его не хранит и не может восстановить.</string>
+     <string name="backup_password">Пароль копии</string>
+     <string name="backup_password_field">Пароль</string>
+     <string name="backup_password_repeat">Повторите пароль</string>
+@@ -1657,7 +1657,7 @@
+     <string name="backup_restored">Восстановлено</string>
+     <string name="backup_restored_other_account">Восстановлено. Данные другого аккаунта остаются в копии.</string>
+     <string name="backup_restore_newer">Эта копия создана в более новой версии Pingogram. Обновите приложение, чтобы восстановить её.</string>
+-    <string name="backup_restore_not_backup">Этот файл не является копией Pingogram или повреждён.</string>
++    <string name="backup_restore_not_backup">Этот файл не является копией yeчат или повреждён.</string>
+     <plurals name="settings_privacy_checkup_what">
+         <item quantity="one">%1$d элемент, видимый всем в Telegram</item>
+         <item quantity="few">%1$d элемента, видимых всем в Telegram</item>
+diff --git a/feature/settings/src/main/res/values/strings.xml b/feature/settings/src/main/res/values/strings.xml
+index f1545eb..2bd88ef 100644
+--- a/feature/settings/src/main/res/values/strings.xml
++++ b/feature/settings/src/main/res/values/strings.xml
+@@ -35,7 +35,7 @@
+     <string name="settings_chats_summary">Sending, voice messages and swipes</string>
+     <string name="settings_section_voice_messages">Voice messages</string>
+     <string name="settings_language">Language</string>
+-    <string name="settings_language_summary">Pingogram\'s own language</string>
++    <string name="settings_language_summary">yeчат\'s own language</string>
+     <string name="settings_data_storage">Data and storage</string>
+     <string name="settings_data_storage_summary">Automatic download, storage usage</string>
+     <string name="settings_about">About</string>
+@@ -45,13 +45,13 @@
+     <string name="settings_notifications">Notifications</string>
+     <string name="settings_notifications_summary">Messages, groups, channels, exceptions</string>
+     <string name="settings_log_out">Log out</string>
+-    <string name="settings_log_out_summary">Remove this account from Pingogram on this device</string>
++    <string name="settings_log_out_summary">Remove this account from yeчат on this device</string>
+     <!-- Spoken by screen readers for the progress indicator while logging out. -->
+     <string name="settings_logging_out">Logging out</string>
+ 
+     <!-- Log out confirmation (FR-A8) -->
+     <string name="settings_log_out_dialog_title">Log out?</string>
+-    <string name="settings_log_out_dialog_text">Pingogram will delete this account\'s data from this device, including secret chats, which exist only here. Your other chats stay in your Telegram account, and you can log in again at any time.</string>
++    <string name="settings_log_out_dialog_text">You will sign out of yeчат on this device. Your other sessions will not be signed out.</string>
+     <string name="settings_log_out_dialog_confirm">Log out</string>
+ 
+     <!-- Appearance (FR-S2) -->
+@@ -163,7 +163,7 @@
+     <string name="settings_color_theme_chat_wallpaper">Chat wallpaper colors</string>
+     <!-- Under the wallpaper colors while the chat wallpaper's are chosen but it has none to give. -->
+     <string name="settings_color_theme_chat_wallpaper_none">Your chat wallpaper has no colors to take yet, so the last basic color shows.</string>
+-    <string name="settings_color_theme_pingogram" translatable="false">Pingogram</string>
++    <string name="settings_color_theme_pingogram" translatable="false">yeчат</string>
+     <string name="settings_color_theme_blue">Blue</string>
+     <string name="settings_color_theme_teal">Teal</string>
+     <string name="settings_color_theme_green">Green</string>
+@@ -201,7 +201,7 @@
+     <string name="settings_section_app_language">App language</string>
+     <!-- The choice that follows the device's language; the device's language, named in itself, shows below it. -->
+     <string name="settings_language_system">System default</string>
+-    <string name="settings_language_footer">Text that Pingogram has no translation for yet shows in English.</string>
++    <string name="settings_language_footer">Text that yeчат has no translation for yet shows in English.</string>
+     <!-- Android 13+: the heading above the row that opens Android's own app language settings. -->
+     <string name="settings_section_android">Android</string>
+     <string name="settings_language_android_settings">App language in Android settings</string>
+@@ -268,7 +268,7 @@
+     <string name="settings_auto_download_up_to">Up to %1$s</string>
+     <string name="settings_auto_download_footer">Stickers, profile photos and previews always download. Everything else downloads when you tap it.</string>
+     <string name="settings_auto_download_data_saver">Data Saver is on</string>
+-    <string name="settings_auto_download_data_saver_summary">Media downloads only when you tap it, until you turn Data Saver off or let Pingogram use data freely in Android\'s settings</string>
++    <string name="settings_auto_download_data_saver_summary">Media downloads only when you tap it, until you turn Data Saver off or let yeчат use data freely in Android\'s settings</string>
+ 
+     <!-- Data and storage → Sending -->
+     <string name="settings_section_sending">Sending</string>
+@@ -360,7 +360,7 @@
+     <!-- Privacy and security → Contacts: TDLib's option disable_top_chats. -->
+     <string name="settings_frequent_contacts">Suggest frequent contacts</string>
+     <string name="settings_frequent_contacts_summary">Search shows the people you write to most. Turning this off clears them.</string>
+-    <string name="settings_contact_sync_paused">Paused: Pingogram can no longer read your contacts. Allow it on the Contacts tab or in Android\'s settings</string>
++    <string name="settings_contact_sync_paused">Paused: yeчат can no longer read your contacts. Allow it on the Contacts tab or in Android\'s settings</string>
+     <string name="settings_privacy_phone_number">Phone number</string>
+     <string name="settings_privacy_last_seen">Last seen and online</string>
+     <string name="settings_privacy_profile_photo">Profile photos</string>
+@@ -594,20 +594,20 @@
+     </plurals>
+     <string name="settings_terminate_session_dialog_title">Terminate this session?</string>
+     <!-- %1$s is a device such as "Example Phone 8". -->
+-    <string name="settings_terminate_session_dialog_text">%1$s will be logged out of your Telegram account.</string>
++    <string name="settings_terminate_session_dialog_text">%1$s will be signed out of your account.</string>
+     <string name="settings_terminate_session_dialog_confirm">Terminate</string>
+     <string name="settings_terminate_all_dialog_title">Terminate all other sessions?</string>
+-    <string name="settings_terminate_all_dialog_text">Every device but this one will be logged out of your Telegram account.</string>
++    <string name="settings_terminate_all_dialog_text">All other devices will be signed out of your account.</string>
+     <string name="settings_terminate_all_dialog_confirm">Terminate all</string>
+     <string name="settings_session_terminated">Session terminated</string>
+     <string name="settings_other_sessions_terminated">All other sessions terminated</string>
+     <string name="settings_session_confirmed">Login confirmed</string>
+     <!-- Telegram refused (error 406), most likely because this device logged in recently. -->
+-    <string name="settings_terminate_refused">Telegram didn\'t allow this. A device that logged in recently may have to wait before it can terminate other sessions.</string>
++    <string name="settings_terminate_refused">The session could not be ended.</string>
+ 
+     <!-- About -->
+     <string name="settings_section_app">App</string>
+-    <string name="settings_about_app_name" translatable="false">Pingogram</string>
++    <string name="settings_about_app_name" translatable="false">yeчат</string>
+     <!-- %1$s is the version, such as "0.3.0". -->
+     <string name="settings_about_version">Version %1$s</string>
+     <string name="settings_about_source_code">Source code</string>
+@@ -615,16 +615,16 @@
+     <!-- Opens Pingogram's own privacy policy (its website) in the browser; Telegram's has its own on the first screen. -->
+     <string name="settings_about_privacy_policy">Privacy policy</string>
+     <!-- Under "Privacy policy" in About. -->
+-    <string name="settings_about_privacy_policy_summary">What Pingogram does with your data</string>
++    <string name="settings_about_privacy_policy_summary">What yeчат does with your data</string>
+     <string name="settings_about_license">License</string>
+     <string name="settings_about_license_summary">GNU General Public License v3.0 or later</string>
+-    <string name="settings_about_unofficial">Pingogram is an unofficial Telegram client built on TDLib. It is not affiliated with Telegram.</string>
++    <string name="settings_about_unofficial">yeчат is an unofficial Telegram client built on TDLib. It is not affiliated with Telegram.</string>
+     <string name="settings_about_licenses">Open-source licenses</string>
+     <string name="settings_about_licenses_summary">Libraries, fonts and icons</string>
+     <!-- Android 12+: opens Android's "Open by default" settings, where "Open supported links" lets Pingogram open
+          t.me links instead of the browser (docs/adr/0013-deep-links.md) -->
+     <string name="settings_about_open_links">Open Telegram links</string>
+-    <string name="settings_about_open_links_summary">Let Pingogram open t.me links: turn on \"Open supported links\" in Android\'s settings</string>
++    <string name="settings_about_open_links_summary">Let yeчат open t.me links: turn on \"Open supported links\" in Android\'s settings</string>
+     <string name="settings_about_feedback">Send feedback or report a bug</string>
+     <string name="settings_about_feedback_summary">Prepares a report that you read and share yourself</string>
+ 
+@@ -638,7 +638,7 @@
+     </plurals>
+     <!-- Below a library's name. %1$s is its version, such as "1.5.0", %2$s its licenses, such as "Apache License 2.0". -->
+     <string name="settings_licenses_library_summary">%1$s · %2$s</string>
+-    <string name="settings_licenses_intro">Pingogram is built with these open-source libraries, fonts and icons. Tap one to read its license.</string>
++    <string name="settings_licenses_intro">yeчат is built with these open-source libraries, fonts and icons. Tap one to read its license.</string>
+     <!-- Spoken by screen readers for the progress indicator while a library's page loads. -->
+     <string name="settings_license_loading">Loading license</string>
+     <string name="settings_license_version">Version</string>
+@@ -689,7 +689,7 @@
+     <string name="settings_profile_username_available">\@%1$s is available.</string>
+     <string name="settings_profile_username_taken">This username is already taken.</string>
+     <string name="settings_profile_username_for_sale">This username is for sale on Fragment.</string>
+-    <string name="settings_profile_username_invalid">Telegram doesn\'t accept this username.</string>
++    <string name="settings_profile_username_invalid">This username is not valid.</string>
+     <string name="settings_profile_username_unavailable">This username can\'t be used.</string>
+     <string name="settings_profile_username_check_failed">Couldn\'t check this username. You can still save it.</string>
+     <string name="settings_profile_username_removed">Your username will be removed.</string>
+@@ -723,7 +723,7 @@
+     <!-- A banner at the top when Android shows none of Pingogram's notifications (permission refused, or turned off). -->
+     <string name="settings_notifications_off">Notifications are off</string>
+     <!-- Experimental UI (docs/DESIGN_SYSTEM.md §13.10): the banner's text and button while notifications are off -->
+-    <string name="settings_notifications_off_banner">Pingogram can\'t tell you about new messages.</string>
++    <string name="settings_notifications_off_banner">yeчат can\'t tell you about new messages.</string>
+     <string name="settings_notifications_turn_on">Turn on</string>
+     <!-- Experimental UI: above the buttons that pick whose defaults the page shows -->
+     <string name="settings_notifications_show_for">Show settings for</string>
+@@ -772,23 +772,23 @@
+     <!-- UnifiedPush (foss builds only, docs/adr/0043-unifiedpush-for-foss.md): a push app wakes Pingogram for new
+          messages. "UnifiedPush" and "ntfy" are names, not translated. -->
+     <string name="settings_unified_push">Push through UnifiedPush</string>
+-    <string name="settings_unified_push_summary">A push app wakes Pingogram for new messages, without Google and with little battery</string>
++    <string name="settings_unified_push_summary">A push app wakes yeчат for new messages, without Google and with little battery</string>
+     <string name="settings_unified_push_through">Through %1$s</string>
+     <string name="settings_unified_push_needs_distributor">Needs a UnifiedPush distributor app, such as ntfy</string>
+     <string name="settings_unified_push_get_ntfy">Get ntfy on F-Droid</string>
+     <string name="settings_unified_push_daily_limit_title">About 250 a day on ntfy.sh</string>
+     <string name="settings_unified_push_daily_limit">ntfy.sh, the server your push app uses, passes on about 250 notifications a day for free; muted chats don\'t count. A self-hosted ntfy server, a paid ntfy.sh plan or Keep connected avoid the limit.</string>
+-    <string name="settings_unified_push_footer">Without Google\'s services, Pingogram needs a push app such as ntfy to hold the connection that wakes it for new messages. Install it once and keep its default server; nothing else to set up. Without one, use Keep connected instead. Its default server, ntfy.sh, passes on about 250 notifications a day for free.</string>
++    <string name="settings_unified_push_footer">Without Google\'s services, yeчат needs a push app such as ntfy to hold the connection that wakes it for new messages. Install it once and keep its default server; nothing else to set up. Without one, use Keep connected instead. Its default server, ntfy.sh, passes on about 250 notifications a day for free.</string>
+     <string name="settings_unified_push_test">Send test notification</string>
+-    <string name="settings_unified_push_test_summary">Sends one push to your push server and checks that it comes back. For this, Pingogram contacts that server itself.</string>
++    <string name="settings_unified_push_test_summary">Sends one push to your push server and checks that it comes back. For this, yeчат contacts that server itself.</string>
+     <string name="settings_unified_push_test_sending">Sending a test push…</string>
+     <string name="settings_unified_push_test_works_title">Notifications work</string>
+     <string name="settings_unified_push_test_works_text">The test push came back through your push app within 10 seconds.</string>
+     <string name="settings_unified_push_test_limit_title">Daily limit reached</string>
+-    <string name="settings_unified_push_test_limit_text">Your push server\'s daily limit is used up: new messages won\'t wake Pingogram until it resets, at %1$s. A self-hosted ntfy server, a paid ntfy.sh plan or Keep connected avoid the limit.</string>
+-    <string name="settings_unified_push_test_limit_text_unknown">Your push server\'s daily limit is used up: new messages won\'t wake Pingogram until it resets. A self-hosted ntfy server, a paid ntfy.sh plan or Keep connected avoid the limit.</string>
++    <string name="settings_unified_push_test_limit_text">Your push server\'s daily limit is used up: new messages won\'t wake yeчат until it resets, at %1$s. A self-hosted ntfy server, a paid ntfy.sh plan or Keep connected avoid the limit.</string>
++    <string name="settings_unified_push_test_limit_text_unknown">Your push server\'s daily limit is used up: new messages won\'t wake yeчат until it resets. A self-hosted ntfy server, a paid ntfy.sh plan or Keep connected avoid the limit.</string>
+     <string name="settings_unified_push_test_gone_title">Push needs setting up again</string>
+-    <string name="settings_unified_push_test_gone_text">Your push server no longer knows Pingogram\'s address. Set push up again to get a new one.</string>
++    <string name="settings_unified_push_test_gone_text">Your push server no longer knows yeчат\'s address. Set push up again to get a new one.</string>
+     <string name="settings_unified_push_test_failed_title">Your push app isn\'t delivering</string>
+     <string name="settings_unified_push_test_failed_text">The test push didn\'t come back within 10 seconds. Check that your push app is running and connected, or use Keep connected.</string>
+     <string name="settings_unified_push_test_network">This holds for the network the phone is on now; on another network the result can differ.</string>
+@@ -847,7 +847,7 @@
+     <string name="settings_passcode_lock_off">Off</string>
+     <string name="settings_passcode_lock_loading">Loading passcode lock settings</string>
+     <string name="settings_passcode_turn_on">Turn passcode on</string>
+-    <string name="settings_passcode_off_footer">Ask for a passcode whenever you come back to Pingogram, so nobody else who uses this device can read your chats. If you forget it, you\'ll have to log out and log in again, and secret chats will be lost.</string>
++    <string name="settings_passcode_off_footer">Ask for a passcode whenever you come back to yeчат, so nobody else who uses this device can read your chats. If you forget it, you\'ll have to log out and log in again, and secret chats will be lost.</string>
+     <string name="settings_passcode_section_passcode">Passcode</string>
+     <string name="settings_passcode_change">Change passcode</string>
+     <string name="settings_passcode_turn_off">Turn passcode off</string>
+@@ -857,18 +857,18 @@
+     <string name="settings_passcode_auto_lock_one_minute">After 1 minute</string>
+     <string name="settings_passcode_auto_lock_five_minutes">After 5 minutes</string>
+     <string name="settings_passcode_auto_lock_one_hour">After 1 hour</string>
+-    <string name="settings_passcode_auto_lock_footer">How long Pingogram can stay in the background before it asks for the passcode again. It always asks after a restart.</string>
++    <string name="settings_passcode_auto_lock_footer">How long yeчат can stay in the background before it asks for the passcode again. It always asks after a restart.</string>
+     <string name="settings_passcode_section_unlock">Unlock and privacy</string>
+     <string name="settings_passcode_biometric">Unlock with fingerprint or face</string>
+     <string name="settings_passcode_biometric_summary">Use the biometrics set up on this device instead of the passcode</string>
+     <!-- Unlocking Pingogram with the phone's own PIN, pattern or password (Android 11 and later). -->
+     <string name="settings_passcode_screen_lock">Unlock with screen lock</string>
+-    <string name="settings_passcode_screen_lock_summary">Your phone\'s PIN, pattern or password opens Pingogram too. Anyone who knows it can open your chats.</string>
++    <string name="settings_passcode_screen_lock_summary">Your phone\'s PIN, pattern or password opens yeчат too. Anyone who knows it can open your chats.</string>
+     <string name="settings_passcode_hide_content">Hide content in recent apps</string>
+-    <string name="settings_passcode_hide_content_summary">Recent apps show Pingogram without your chats</string>
+-    <string name="settings_passcode_hide_content_summary_secure">Recent apps show Pingogram without your chats. This also blocks screenshots in Pingogram.</string>
++    <string name="settings_passcode_hide_content_summary">Recent apps show yeчат without your chats</string>
++    <string name="settings_passcode_hide_content_summary_secure">Recent apps show yeчат without your chats. This also blocks screenshots in Pingogram.</string>
+     <string name="settings_passcode_turn_off_dialog_title">Turn passcode off?</string>
+-    <string name="settings_passcode_turn_off_dialog_text">Anyone who uses this device will be able to open Pingogram and read your chats.</string>
++    <string name="settings_passcode_turn_off_dialog_text">Anyone who uses this device will be able to open yeчат and read your chats.</string>
+     <string name="settings_passcode_turn_off_dialog_confirm">Turn off</string>
+     <string name="settings_passcode_set_title">Set passcode</string>
+     <string name="settings_passcode_create_pin">Choose a PIN</string>
+@@ -897,7 +897,7 @@
+     </plurals>
+     <string name="settings_passcode_no_digits">No digits entered</string>
+     <string name="settings_passcode_delete">Delete</string>
+-    <string name="lock_title">Pingogram is locked</string>
++    <string name="lock_title">yeчат is locked</string>
+     <string name="lock_hint_pin">Enter your PIN</string>
+     <string name="lock_hint_password">Enter your password</string>
+     <string name="lock_unlock">Unlock</string>
+@@ -923,10 +923,10 @@
+     <string name="lock_biometric">Unlock with fingerprint or face</string>
+     <!-- The lock screen's button where only the phone's own PIN, pattern or password unlocks (no biometrics). -->
+     <string name="lock_screen_lock">Unlock with your screen lock</string>
+-    <string name="lock_biometric_prompt_title">Unlock Pingogram</string>
++    <string name="lock_biometric_prompt_title">Unlock yeчат</string>
+     <string name="lock_biometric_prompt_cancel">Use passcode</string>
+     <string name="lock_forgot_dialog_title">Log out to remove the passcode?</string>
+-    <string name="lock_forgot_dialog_text">A forgotten passcode can\'t be recovered. Logging out removes it and deletes this account\'s data from this device, including secret chats, which exist only here. Your other chats stay in your Telegram account, and you can log in again.</string>
++    <string name="lock_forgot_dialog_text">The app code cannot be recovered. Signing out resets the app code on this device.</string>
+     <string name="lock_forgot_dialog_confirm">Log out</string>
+     <string name="lock_logging_out">Logging out</string>
+     <!-- Linking a desktop device by its QR code, and the user's own QR code (REQUIREMENTS.md FR-P5). -->
+@@ -1320,7 +1320,7 @@
+     <!-- Snackbar after "Paste proxies": "Added 2 proxies · 1 was already in your list". -->
+     <string name="settings_proxy_pasted_both">%1$s · %2$s</string>
+     <string name="settings_proxy_section">Your proxies</string>
+-    <string name="settings_proxy_footer">Pingogram connects to Telegram through the proxy you pick. The proxy’s owner can see that you use Telegram, and from which address, but not your messages.</string>
++    <string name="settings_proxy_footer">yeчат connects to Telegram through the proxy you pick. The proxy’s owner can see that you use Telegram, and from which address, but not your messages.</string>
+     <!-- A proxy's address and port, e.g. "proxy.example.org:1080". -->
+     <string name="settings_proxy_address" translatable="false">%1$s:%2$s</string>
+     <string name="settings_proxy_kind_socks5">SOCKS5</string>
+@@ -1344,7 +1344,7 @@
+     <string name="settings_proxy_delete">Delete</string>
+     <string name="settings_proxy_delete_title">Delete this proxy?</string>
+     <!-- %1$s is the proxy's name or address. -->
+-    <string name="settings_proxy_delete_text">%1$s will be removed from Pingogram. If you use it now, Pingogram connects directly.</string>
++    <string name="settings_proxy_delete_text">%1$s will be removed from Pingogram. If you use it now, yeчат connects directly.</string>
+     <string name="settings_proxy_delete_confirm">Delete</string>
+     <string name="settings_proxy_none_text">Add a proxy if Telegram is blocked or slow where you are.</string>
+     <!-- Adding or editing a proxy -->
+@@ -1370,14 +1370,14 @@
+     <string name="settings_proxy_saving">Saving the proxy</string>
+     <!-- The sheet a proxy link opens -->
+     <string name="settings_proxy_link_title">Connect through this proxy?</string>
+-    <string name="settings_proxy_link_text">Pingogram will connect to Telegram through this server. Its owner can see that you use Telegram, and from which address, but not your messages. Only use proxies you trust.</string>
++    <string name="settings_proxy_link_text">yeчат will connect to Telegram through this server. Its owner can see that you use Telegram, and from which address, but not your messages. Only use proxies you trust.</string>
+     <string name="settings_proxy_link_in_use">You already use this proxy.</string>
+     <string name="settings_proxy_link_connect">Connect</string>
+     <string name="settings_proxy_link_cancel">Cancel</string>
+     <!-- Spoken by screen readers for the progress indicator while the proxy is added. -->
+     <string name="settings_proxy_link_connecting">Connecting through the proxy</string>
+     <string name="settings_proxy_link_connected">Proxy turned on</string>
+-    <string name="settings_proxy_link_connected_text">Pingogram now connects through this proxy. You can turn it off in Settings → Data and storage → Proxy.</string>
++    <string name="settings_proxy_link_connected_text">yeчат now connects through this proxy. You can turn it off in Settings → Data and storage → Proxy.</string>
+     <string name="settings_proxy_link_done">Done</string>
+     <!-- Log in with Telegram: a website's or app's login request (docs/DESIGN_SYSTEM.md §6). -->
+     <string name="settings_oauth_loading">Reading the login request</string>
+@@ -1393,21 +1393,21 @@
+     <string name="settings_oauth_messages_bot">Let %1$s message me</string>
+     <string name="settings_oauth_messages">Let its bot message me</string>
+     <string name="settings_oauth_phone">Share my phone number</string>
+-    <string name="settings_oauth_ton">It also asks for your TON wallet, which Pingogram doesn\'t share.</string>
++    <string name="settings_oauth_ton">It also asks for your TON wallet, which yeчат doesn\'t share.</string>
+     <string name="settings_oauth_code_title">Which code does %1$s show?</string>
+     <string name="settings_oauth_code_text">Pick the code you see on the website. A wrong one cancels the login.</string>
+     <string name="settings_oauth_allow">Allow</string>
+     <string name="settings_oauth_decline">Decline</string>
+     <string name="settings_oauth_working">Asking Telegram</string>
+     <string name="settings_oauth_done">You\'re logged in to %1$s</string>
+-    <string name="settings_oauth_done_text">Pingogram opened it in your browser to go on. It\'s listed in Privacy and security, Websites, where you can log out of it.</string>
++    <string name="settings_oauth_done_text">yeчат opened it in your browser to go on. It\'s listed in Privacy and security, Websites, where you can log out of it.</string>
+     <string name="settings_oauth_failed">Couldn\'t log in</string>
+     <string name="settings_oauth_try_again">Try again</string>
+     <string name="settings_oauth_close">Close</string>
+ 
+     <!-- Data and storage → Network usage -->
+     <string name="settings_network_usage">Network usage</string>
+-    <string name="settings_network_usage_summary">How much data Pingogram sent and received</string>
++    <string name="settings_network_usage_summary">How much data yeчат sent and received</string>
+     <!-- Data and storage → Network: TDLib's option prefer_ipv6. -->
+     <string name="settings_prefer_ipv6">Prefer IPv6</string>
+     <string name="settings_prefer_ipv6_summary">Connect over IPv6 where your network and Telegram offer it</string>
+@@ -1415,7 +1415,7 @@
+     <string name="settings_network_usage_loading">Loading network usage</string>
+     <!-- A section header. %1$s is a date such as "Oct 1, 2026". -->
+     <string name="settings_network_usage_since">Since %1$s</string>
+-    <string name="settings_network_usage_footer">Counted on this device. Pingogram counts its own traffic only, not other apps’.</string>
++    <string name="settings_network_usage_footer">Counted on this device. yeчат counts its own traffic only, not other apps’.</string>
+     <string name="settings_network_usage_total">Total</string>
+     <!-- %1$s and %2$s are sizes such as "1.2 MB". -->
+     <string name="settings_network_usage_amount">Sent %1$s · Received %2$s</string>
+@@ -1455,7 +1455,7 @@
+     <string name="settings_reactions_nobody">Nobody</string>
+     <string name="settings_reactions_preview">Show the reaction</string>
+     <string name="settings_reactions_preview_summary">Notifications say who reacted and with which emoji</string>
+-    <string name="settings_reactions_footer">These settings belong to your Telegram account, so your other apps follow them. Pingogram can’t show reaction notifications yet: the library it’s built on doesn’t receive them.</string>
++    <string name="settings_reactions_footer">These settings belong to your Telegram account, so your other apps follow them. yeчат can’t show reaction notifications yet: the library it’s built on doesn’t receive them.</string>
+     <string name="settings_double_tap">Double-tap to react</string>
+     <string name="settings_double_tap_summary">Your quick reaction, and what a double tap on a message does</string>
+     <string name="settings_double_tap_loading">Loading reactions</string>
+@@ -1526,7 +1526,7 @@
+     <string name="settings_passkey_added">Passkey added to %1$s</string>
+     <!-- %1$s is a passkey's name, such as "Google Password Manager". -->
+     <string name="settings_passkey_removed">Removed %1$s</string>
+-    <string name="settings_passkey_unavailable">Passkeys aren’t available to Pingogram yet</string>
++    <string name="settings_passkey_unavailable">Passkeys aren’t available to yeчат yet</string>
+     <string name="settings_passkey_failed">Couldn’t add a passkey. Try again.</string>
+     <string name="settings_section_passkeys_also">Also protecting this account</string>
+     <string name="settings_passkeys_two_step_on">On</string>
+@@ -1549,7 +1549,7 @@
+     <string name="settings_privacy_screen_summary">Blurs message text and photos in chats until you tap one, for reading in public</string>
+     <string name="settings_hide_phone_numbers">Hide phone numbers</string>
+     <!-- "Calling code", the "+44" part, never "country code": some places are regions. -->
+-    <string name="settings_hide_phone_numbers_summary">Shows only their calling code everywhere in Pingogram, for sharing your screen or streaming</string>
++    <string name="settings_hide_phone_numbers_summary">Shows only their calling code everywhere in yeчат, for sharing your screen or streaming</string>
+     <string name="settings_share_phone_number">Share my phone number with new contacts</string>
+     <string name="settings_share_phone_number_summary">When you add someone, they can see your number. You can still change this on each contact’s form.</string>
+     <!-- Privacy and security → Contacts (FR-X18): whether the Contacts tab shows its Birthdays row. -->
+@@ -1564,7 +1564,7 @@
+     <string name="settings_show_ids">Show IDs</string>
+     <string name="settings_show_ids_summary">Profiles and info pages show the ID that bots and other apps know a person or chat by</string>
+     <string name="settings_direct_share">Chats in the share sheet</string>
+-    <string name="settings_direct_share_summary">Android\'s share sheet shows your recent chats, with their names and photos. Turned off, it shows only Pingogram, and you choose the chat here</string>
++    <string name="settings_direct_share_summary">Android\'s share sheet shows your recent chats, with their names and photos. Turned off, it shows only yeчат, and you choose the chat here</string>
+     <!-- Settings → Appearance → Chat list. -->
+     <string name="settings_section_chat_list">Chat list</string>
+     <string name="settings_drafts_button">Drafts button</string>
+@@ -1626,7 +1626,7 @@
+     <string name="settings_muted_words_switch_summary">In groups only. Never your own messages, ones that mention or reply to you, channels or ads</string>
+     <string name="settings_muted_words_matching">Matches whole words, in any letter case, with or without accents, and within the text in Chinese, Japanese, Thai and other scripts written without spaces. A tap on a collapsed message shows it. Only this phone keeps these words, and your backups.</string>
+     <string name="settings_show_stories">Show stories</string>
+-    <string name="settings_show_stories_summary">Story rings above your chats. Turned off, Pingogram loads no stories there</string>
++    <string name="settings_show_stories_summary">Story rings above your chats. Turned off, yeчат loads no stories there</string>
+     <string name="settings_edit_folders_button">Edit folders button</string>
+     <string name="settings_edit_folders_button_summary">Shows a button at the end of the folder tabs</string>
+     <string name="settings_folder_tab_counters">Unread counters</string>
+@@ -1713,7 +1713,7 @@
+     <string name="settings_leave_demo">Leave demo</string>
+     <string name="settings_leave_demo_summary">Deletes what you did in it and goes back to the start</string>
+     <string name="settings_leave_demo_dialog_title">Leave the demo?</string>
+-    <string name="settings_leave_demo_dialog_text">What you did in the demo is deleted, and Pingogram goes back to its first screen.</string>
++    <string name="settings_leave_demo_dialog_text">What you did in the demo is deleted, and yeчат goes back to its first screen.</string>
+     <string name="settings_leave_demo_dialog_confirm">Leave</string>
+     <!-- Settings home in the experimental look (docs/DESIGN_SYSTEM.md §13.9). -->
+     <string name="settings_home_make_it_yours">Make it yours</string>
+@@ -1845,7 +1845,7 @@
+     <string name="settings_transcription_automatic">Transcribe automatically</string>
+     <string name="settings_transcription_automatic_summary">Text appears under every voice and round video message you receive</string>
+     <string name="settings_transcription_privacy_title">Uses Android’s own speech recognition, on this phone</string>
+-    <string name="settings_transcription_privacy">Pingogram bundles no model, asks for no new permission and sends nothing anywhere. Works offline.</string>
++    <string name="settings_transcription_privacy">yeчат bundles no model, asks for no new permission and sends nothing anywhere. Works offline.</string>
+     <string name="settings_transcription_section_languages">Languages on this phone</string>
+     <string name="settings_transcription_language_ready">Ready</string>
+     <string name="settings_transcription_language_downloading">Downloading</string>
+@@ -1958,7 +1958,7 @@
+     <string name="settings_keyword_alerts_matching">Matches whole words, in any letter case, with or without accents. The numbers are this week\'s matches you haven\'t read yet, counted on this phone.</string>
+     <!-- The empty state's sample word on its illustration -->
+     <string name="settings_keyword_alerts_empty_title">No alert words yet</string>
+-    <string name="settings_keyword_alerts_empty_body">Add a word and Pingogram will tell you when someone mentions it. Checked on this phone. Your words aren\'t sent anywhere.</string>
++    <string name="settings_keyword_alerts_empty_body">Add a word and yeчат will tell you when someone mentions it. Checked on this phone. Your words aren\'t sent anywhere.</string>
+     <string name="settings_keyword_alerts_try">Try</string>
+     <!-- Common words the empty page suggests, one tap adding each -->
+     <string name="settings_keyword_alerts_suggest_urgent">urgent</string>
+@@ -1980,7 +1980,7 @@
+     <string name="settings_keyword_alerts_when_muted_summary">Ignores mute for matching messages</string>
+     <string name="settings_keyword_alerts_in_chat_list">Show “Keyword alerts” in the chat list</string>
+     <string name="settings_keyword_alerts_in_chat_list_summary">A tab of only the chats with a match</string>
+-    <string name="settings_keyword_alerts_muted_note">Muted chats get no push from Telegram, so their alerts come while Pingogram is connected. In other chats, the chat\'s own notification alerts you.</string>
++    <string name="settings_keyword_alerts_muted_note">Muted chats get no push from Telegram, so their alerts come while yeчат is connected. In other chats, the chat\'s own notification alerts you.</string>
+     <string name="settings_keyword_alerts_folders_title">Look in these folders</string>
+     <!-- Backup & restore (docs/adr/0039-local-backup-and-restore.md), Settings → On this phone. -->
+     <string name="settings_backup">Backup &amp; restore</string>
+@@ -2009,7 +2009,7 @@
+     <!-- A snackbar once a backup is written: %1$s is the folder's name. -->
+     <string name="backup_done">Backed up to %1$s</string>
+     <string name="backup_password_new">Set a backup password</string>
+-    <string name="backup_password_new_body">You\'ll need it to restore. Pingogram doesn\'t keep it and can\'t recover it.</string>
++    <string name="backup_password_new_body">You\'ll need it to restore. yeчат doesn\'t keep it and can\'t recover it.</string>
+     <string name="backup_password">Backup password</string>
+     <string name="backup_password_field">Password</string>
+     <string name="backup_password_repeat">Repeat password</string>
+@@ -2049,5 +2049,5 @@
+     <string name="backup_restored">Restored</string>
+     <string name="backup_restored_other_account">Restored. Another account\'s data stays in the backup.</string>
+     <string name="backup_restore_newer">This backup is from a newer Pingogram. Update the app to restore it.</string>
+-    <string name="backup_restore_not_backup">This file isn\'t a Pingogram backup, or it\'s damaged.</string>
++    <string name="backup_restore_not_backup">This file isn\'t a yeчат backup, or it\'s damaged.</string>
+ </resources>
+diff --git a/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/ActiveSessionsScreenTest.kt b/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/ActiveSessionsScreenTest.kt
+index a98cd38..5c4c4e2 100644
+--- a/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/ActiveSessionsScreenTest.kt
++++ b/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/ActiveSessionsScreenTest.kt
+@@ -2,6 +2,7 @@ package dev.kyralabs.pingogram.feature.settings.ui
+ 
+ import androidx.activity.ComponentActivity
+ import androidx.annotation.StringRes
++import androidx.compose.runtime.CompositionLocalProvider
+ import androidx.compose.ui.test.assertHasClickAction
+ import androidx.compose.ui.test.assertHasNoClickAction
+ import androidx.compose.ui.test.assertIsNotEnabled
+@@ -16,6 +17,7 @@ import androidx.compose.ui.test.performScrollTo
+ import androidx.compose.ui.test.performTouchInput
+ import androidx.compose.ui.test.swipeLeft
+ import dev.kyralabs.pingogram.core.common.result.DomainError
++import dev.kyralabs.pingogram.core.ui.component.LocalPrivateChatBackend
+ import dev.kyralabs.pingogram.core.ui.text.UiText
+ import dev.kyralabs.pingogram.core.ui.text.bidiIsolated
+ import dev.kyralabs.pingogram.core.ui.theme.PingogramTheme
+@@ -47,10 +49,15 @@ class ActiveSessionsScreenTest {
+ 
+     private val sessions = SettingsPreviewData.sessions.sessions as SessionsState.Loaded
+ 
+-    private fun setScreen(state: ActiveSessionsUiState = SettingsPreviewData.sessions) {
++    private fun setScreen(
++        state: ActiveSessionsUiState = SettingsPreviewData.sessions,
++        privateBackend: Boolean = false,
++    ) {
+         composeRule.setContent {
+             PingogramTheme(dynamicColor = false) {
+-                ActiveSessionsScreen(state = state, onEvent = { events += it }, onBack = {})
++                CompositionLocalProvider(LocalPrivateChatBackend provides privateBackend) {
++                    ActiveSessionsScreen(state = state, onEvent = { events += it }, onBack = {})
++                }
+             }
+         }
+     }
+@@ -102,6 +109,15 @@ class ActiveSessionsScreenTest {
+         assertEquals(listOf(ActiveSessionsEvent.SetInactiveSessionTtl(365)), events)
+     }
+ 
++    @Test
++    fun `private backend keeps sessions without desktop linking or inactive ttl`() {
++        setScreen(SettingsPreviewData.onlyThisDevice, privateBackend = true)
++
++        composeRule.onNodeWithText(string(R.string.settings_link_device)).assertDoesNotExist()
++        composeRule.onNodeWithText(string(R.string.settings_sessions_ttl_section)).assertDoesNotExist()
++        composeRule.onNodeWithText(string(R.string.settings_section_this_device)).assertExists()
++    }
++
+     @Test
+     fun `this device cannot be terminated from its row`() {
+         setScreen()
