@@ -42,9 +42,9 @@ jobs:
           digest=$(sha256sum dist/main-server | cut -d ' ' -f1)
           sed -E "s/(digest = \x22)[0-9a-f]{64}(\x22)/\1${digest}\2/" run.py > dist/run.py
           cp requirements.txt routes.json README.md dist/
-          (cd dist && zip -q yechat-0.4.0-server-linux-amd64.zip run.py x.xz requirements.txt routes.json README.md)
+          (cd dist && zip -q yechat-0.4.1-server-linux-amd64.zip run.py x.xz requirements.txt routes.json README.md)
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-0.4.0-server-linux-amd64
-          path: dist/yechat-0.4.0-server-linux-amd64.zip
+          name: yechat-0.4.1-server-linux-amd64
+          path: dist/yechat-0.4.1-server-linux-amd64.zip
           if-no-files-found: error

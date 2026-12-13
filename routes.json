@@ -125,6 +125,11 @@
     "path": "/v1/c64f"
   },
   {
+    "method": "POST",
+    "operation": "/v1/messages/batch",
+    "path": "/v1/8a7f"
+  },
+  {
     "method": "GET",
     "operation": "/v1/messages",
     "path": "/v1/c64f"
@@ -153,6 +158,16 @@
     "method": "PUT",
     "operation": "/v1/chats/{username}/read",
     "path": "/v1/8397/{username}"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/chats/{username}/unread",
+    "path": "/v1/df87/{username}"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/chats/{username}/typing",
+    "path": "/v1/1093/{username}"
   },
   {
     "method": "PUT",

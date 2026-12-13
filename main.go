@@ -88,6 +88,15 @@ CREATE TABLE IF NOT EXISTS chat_reads (
  owner INTEGER NOT NULL REFERENCES profiles(id), peer INTEGER NOT NULL REFERENCES profiles(id),
  seq INTEGER NOT NULL, PRIMARY KEY(owner,peer)
 );
+CREATE TABLE IF NOT EXISTS chat_unread (
+ owner INTEGER NOT NULL REFERENCES profiles(id), peer INTEGER NOT NULL REFERENCES profiles(id),
+ PRIMARY KEY(owner,peer)
+);
+CREATE TABLE IF NOT EXISTS chat_typing (
+ owner INTEGER NOT NULL REFERENCES profiles(id), peer INTEGER NOT NULL REFERENCES profiles(id),
+ expires INTEGER NOT NULL, PRIMARY KEY(owner,peer)
+);
+CREATE INDEX IF NOT EXISTS chat_typing_expiry ON chat_typing(expires);
 CREATE INDEX IF NOT EXISTS chat_reads_peer ON chat_reads(peer,owner);
 CREATE TABLE IF NOT EXISTS chat_pins (
  owner INTEGER NOT NULL REFERENCES profiles(id), peer INTEGER NOT NULL REFERENCES profiles(id),
@@ -311,7 +320,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.4.0"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.4.1"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -337,12 +346,15 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 	route("PUT /v1/keys", s.authorize(s.putKeys))
 	route("POST /v1/keys/{username}/claim", s.authorize(s.claimKeys))
 	route("POST /v1/messages", s.authorize(s.sendMessage))
+	route("POST /v1/messages/batch", s.authorize(s.sendMessageBatch))
 	route("GET /v1/messages", s.authorize(s.messages))
 	route("GET /v1/chats/state", s.authorize(s.chatState))
 	route("GET /v1/me/chat-folders", s.authorize(s.getChatFolders))
 	route("PUT /v1/me/chat-folders", s.authorize(s.putChatFolders))
 	route("PUT /v1/me/chat-reads", s.authorize(s.markManyChatsRead))
 	route("PUT /v1/chats/{username}/read", s.authorize(s.markChatRead))
+	route("PUT /v1/chats/{username}/unread", s.authorize(s.setChatUnread))
+	route("PUT /v1/chats/{username}/typing", s.authorize(s.setChatTyping))
 	route("PUT /v1/chats/{username}/mute", s.authorize(s.setChatMute))
 	route("GET /v1/me/hidden-messages", s.authorize(s.hiddenMessages))
 	route("DELETE /v1/me/messages/{seq}", s.authorize(s.hideMessage))
@@ -1305,7 +1317,12 @@ func (s *service) chatState(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	write(w, 200, map[string]any{"reads": reads, "reactions": reactions, "pinned": pinned, "chat_folders": folders, "chat_peer_ids": peerIDs, "chat_mutes": mutes})
+	unread, typing, err := s.chatActivity(ctx, owner, peer)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, map[string]any{"reads": reads, "reactions": reactions, "pinned": pinned, "chat_folders": folders, "chat_peer_ids": peerIDs, "chat_mutes": mutes, "chat_unread": unread, "typing": typing})
 }
 
 type chatFolder struct {
@@ -1594,23 +1611,30 @@ func (s *service) changeChatMessageState(w http.ResponseWriter, r *http.Request,
 	w.WriteHeader(204)
 }
 
+type outgoingMessage struct {
+	Recipient  string `json:"recipient"`
+	ClientID   string `json:"client_id"`
+	Ciphertext []byte `json:"ciphertext"`
+	Attachment string `json:"attachment_id"`
+	ReplyTo    int64  `json:"reply_to"`
+}
+
+func (in outgoingMessage) valid(sender string) bool {
+	return usernamePattern.MatchString(in.Recipient) && sender != in.Recipient && messageIDPattern.MatchString(in.ClientID) &&
+		len(in.Ciphertext) >= 16 && len(in.Ciphertext) <= 64<<10 && in.ReplyTo >= 0 &&
+		(in.Attachment == "" || fileIDPattern.MatchString(in.Attachment))
+}
+
 func (s *service) sendMessage(w http.ResponseWriter, r *http.Request) {
 	sender := active(r).owner
 	if !s.limit(w, r, "messages:"+sender, 240, 60) {
 		return
 	}
-	var in struct {
-		Recipient  string `json:"recipient"`
-		ClientID   string `json:"client_id"`
-		Ciphertext []byte `json:"ciphertext"`
-		Attachment string `json:"attachment_id"`
-		ReplyTo    int64  `json:"reply_to"`
-	}
+	var in outgoingMessage
 	if !readJSON(w, r, 100<<10, &in) {
 		return
 	}
-	if !usernamePattern.MatchString(in.Recipient) || sender == in.Recipient || !messageIDPattern.MatchString(in.ClientID) ||
-		len(in.Ciphertext) < 16 || len(in.Ciphertext) > 64<<10 || in.ReplyTo < 0 || (in.Attachment != "" && !fileIDPattern.MatchString(in.Attachment)) {
+	if !in.valid(sender) {
 		reject(w, 400, "invalid_message")
 		return
 	}
@@ -1621,6 +1645,25 @@ func (s *service) sendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+	item, created, ok := s.saveOutgoing(w, ctx, tx, sender, in)
+	if !ok {
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		internal(w, err)
+		return
+	}
+	if created {
+		s.notify(sender)
+		s.notify(in.Recipient)
+		write(w, 201, item)
+	} else {
+		write(w, 200, item)
+	}
+}
+
+func (s *service) saveOutgoing(w http.ResponseWriter, ctx context.Context, tx *sql.Tx, sender string, in outgoingMessage) (message, bool, bool) {
+	var err error
 	var prior message
 	err = tx.QueryRowContext(ctx, `SELECT `+messageColumns+`,coalesce((SELECT target FROM message_replies WHERE seq=messages.seq),0)
 		FROM messages WHERE sender=? AND client_id=?`, sender, in.ClientID).
@@ -1628,35 +1671,34 @@ func (s *service) sendMessage(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		if prior.Recipient != in.Recipient || prior.Attachment != in.Attachment || prior.ReplyTo != in.ReplyTo || !bytes.Equal(prior.Ciphertext, in.Ciphertext) {
 			reject(w, 409, "message_id_conflict")
-			return
+			return message{}, false, false
 		}
-		write(w, 200, prior)
-		return
+		return prior, false, true
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		internal(w, err)
-		return
+		return message{}, false, false
 	}
 	var exists int
 	err = tx.QueryRowContext(ctx, `SELECT 1 FROM accounts WHERE name=?`, in.Recipient).Scan(&exists)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "recipient_unavailable")
-		return
+		return message{}, false, false
 	}
 	if err != nil {
 		internal(w, err)
-		return
+		return message{}, false, false
 	}
 	if in.Attachment != "" {
 		err = tx.QueryRowContext(ctx, `SELECT 1 FROM files f WHERE f.id=? AND f.owner=? AND f.recipient=? AND f.ready=1 AND f.expires>?
   AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.attachment=f.id)`, in.Attachment, sender, in.Recipient, s.stamp()).Scan(&exists)
 		if errors.Is(err, sql.ErrNoRows) {
 			reject(w, 404, "attachment_unavailable")
-			return
+			return message{}, false, false
 		}
 		if err != nil {
 			internal(w, err)
-			return
+			return message{}, false, false
 		}
 	}
 	if in.ReplyTo > 0 {
@@ -1665,33 +1707,28 @@ func (s *service) sendMessage(w http.ResponseWriter, r *http.Request) {
 			AND coalesce(v.deleted,0)=0`, in.ReplyTo, sender, in.Recipient, in.Recipient, sender).Scan(&exists)
 		if errors.Is(err, sql.ErrNoRows) {
 			reject(w, 404, "message_unavailable")
-			return
+			return message{}, false, false
 		}
 		if err != nil {
 			internal(w, err)
-			return
+			return message{}, false, false
 		}
 	}
 	created := s.stamp()
 	result, err := tx.ExecContext(ctx, `INSERT INTO messages(sender,recipient,client_id,body,attachment,created) VALUES(?,?,?,?,?,?)`, sender, in.Recipient, in.ClientID, in.Ciphertext, in.Attachment, created)
 	if err != nil {
 		internal(w, err)
-		return
+		return message{}, false, false
 	}
 	seq, err := result.LastInsertId()
 	if err == nil && in.ReplyTo > 0 {
 		_, err = tx.ExecContext(ctx, `INSERT INTO message_replies(seq,target) VALUES(?,?)`, seq, in.ReplyTo)
 	}
-	if err == nil {
-		err = tx.Commit()
-	}
 	if err != nil {
 		internal(w, err)
-		return
+		return message{}, false, false
 	}
-	s.notify(sender)
-	s.notify(in.Recipient)
-	write(w, 201, message{Seq: seq, Sender: sender, Recipient: in.Recipient, ClientID: in.ClientID, Ciphertext: in.Ciphertext, Attachment: in.Attachment, Created: created, ReplyTo: in.ReplyTo})
+	return message{Seq: seq, Sender: sender, Recipient: in.Recipient, ClientID: in.ClientID, Ciphertext: in.Ciphertext, Attachment: in.Attachment, Created: created, ReplyTo: in.ReplyTo}, true, true
 }
 
 func (s *service) messages(w http.ResponseWriter, r *http.Request) {
@@ -1975,7 +2012,7 @@ func (s *service) removeFiles(ctx context.Context, ids []string) error {
 
 func (s *service) sweep(ctx context.Context, startup bool) error {
 	now := s.stamp()
-	_, err := s.db.ExecContext(ctx, `DELETE FROM enrollments WHERE expires<=?; DELETE FROM sessions WHERE expires<=?; DELETE FROM limits WHERE expires<=?; DELETE FROM presence_sessions WHERE expires<=?; DELETE FROM login_steps WHERE expires<=?`, now, now, now, now, now)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM enrollments WHERE expires<=?; DELETE FROM sessions WHERE expires<=?; DELETE FROM limits WHERE expires<=?; DELETE FROM presence_sessions WHERE expires<=?; DELETE FROM login_steps WHERE expires<=?; DELETE FROM chat_typing WHERE expires<=?`, now, now, now, now, now, now)
 	if err != nil {
 		return err
 	}
