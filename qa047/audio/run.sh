@@ -84,7 +84,7 @@ get kotlinx org/jetbrains/kotlinx/kotlinx-coroutines-core-jvm/1.8.0/kotlinx-coro
 get annotations org/jetbrains/annotations/13.0/annotations-13.0.jar
 get okhttp com/squareup/okhttp3/okhttp/4.12.0/okhttp-4.12.0.jar
 get okio com/squareup/okio/okio-jvm/3.6.0/okio-jvm-3.6.0.jar
-mapfile -t engine < <(find "$src" -maxdepth 1 -type f \( -name 'YeChat*Audio*.kt' -o -name 'YeChatPcm*.kt' -o -name 'YeChatCallReconnect.kt' \) | sort)
+mapfile -t engine < <(find "$src" -maxdepth 1 -type f \( -name 'YeChat*Audio*.kt' -o -name 'YeChatPcm*.kt' -o -name 'YeChatCallReconnect.kt' -o -name 'YeChatEchoGuard.kt' \) | sort)
 java -cp 'compiler.jar:stdlib.jar:script.jar:daemon.jar:reflect.jar:kotlinx.jar:annotations.jar' org.jetbrains.kotlin.cli.jvm.K2JVMCompiler \
     -jvm-target 17 -no-reflect -no-stdlib -classpath "$platform:stdlib.jar:okhttp.jar:okio.jar:annotations.jar" \
     -d compiled.jar "${engine[@]}" "$smoke/NativeAudioSmoke.kt"
