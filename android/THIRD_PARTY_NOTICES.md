@@ -13,7 +13,8 @@ Telegram-specific slots. No affiliation with Pingogram or Telegram is implied.
 The copies under `dev/kyralabs/pingogram` retain the original package names.
 `PingogramComponents.kt` identifies the individual upstream functions it
 contains. The MAIN bindings are in `PingogramAdapters.kt`, `MainActivity.kt`,
-`Chat.kt` and `Components.kt`.
+`Chat.kt` and `Components.kt`. `PingogramMessageMenuLayout.kt` contains the
+upstream floating menu positioning algorithm.
 
 The original Google Sans Flex font is fetched by the build at the pinned
 upstream commit and verified by SHA-256. It is under the SIL Open Font

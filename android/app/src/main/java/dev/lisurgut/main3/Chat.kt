@@ -21,6 +21,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.asImageBitmap
@@ -28,7 +30,10 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
@@ -85,7 +90,7 @@ internal fun ConversationScreen(
     val list = rememberLazyListState(initialFirstVisibleItemIndex = history.lastIndex.coerceAtLeast(0))
     val scope = rememberCoroutineScope()
     var panel by rememberSaveable { mutableStateOf("") }
-    var menu by remember { mutableStateOf<Message?>(null) }
+    var menu by remember { mutableStateOf<LiftedMessage?>(null) }
     var selected by remember { mutableStateOf(setOf<String>()) }
     var searching by rememberSaveable { mutableStateOf(false) }
     var query by rememberSaveable { mutableStateOf("") }
@@ -112,8 +117,9 @@ internal fun ConversationScreen(
         }
     }
 
-    BackHandler(enabled = panel.isNotEmpty() || selected.isNotEmpty() || searching) {
+    BackHandler(enabled = menu != null || panel.isNotEmpty() || selected.isNotEmpty() || searching) {
         when {
+            menu != null -> menu = null
             panel.isNotEmpty() -> panel = ""
             selected.isNotEmpty() -> selected = emptySet()
             else -> { searching = false; query = "" }
@@ -131,7 +137,8 @@ internal fun ConversationScreen(
         keyboard?.show()
     }
 
-    Column(Modifier.fillMaxSize().background(colors.surface).imePadding()) {
+    Box(Modifier.fillMaxSize()) {
+    Column(Modifier.fillMaxSize().then(if(menu!=null)Modifier.blur(9.dp)else Modifier).background(colors.surface).imePadding()) {
         val selectedMessages = history.filter { it.id in selected }
         if (selected.isNotEmpty()) {
             SelectionHeader(selectedMessages.size, { selected = emptySet() },
@@ -185,7 +192,11 @@ internal fun ConversationScreen(
                             groupedBelow = next != null && next.mine == m.mine && next.time - m.time < 300 && messageDay(next.time) == day,
                             thumbnail = thumbnail, preview = preview, jump = ::jump,
                             click = { if (selected.isNotEmpty()) selected = if (m.id in selected) selected - m.id else selected + m.id },
-                            long = { menu = m },
+                            long = { anchor ->
+                                menu = LiftedMessage(m, anchor,
+                                    !firstOfDay && previous != null && previous.mine == m.mine && m.time - previous.time < 300,
+                                    next != null && next.mine == m.mine && next.time - m.time < 300 && messageDay(next.time) == day)
+                            },
                             react = { emoji -> if (!busy && stateAvailable) react(m, emoji) },
                         )
                     }
@@ -239,11 +250,12 @@ internal fun ConversationScreen(
             .windowInsetsBottomHeight(WindowInsets.navigationBars))
     }
 
-    menu?.let { m ->
+    menu?.let { lifted ->
+        val m=lifted.message
         val canAct = !busy && stateAvailable && m.seq > 0
         val pinned = details?.pin == m.seq
         MessageMenu(
-            m = m, dismiss = { menu = null },
+            m = m, bounds=lifted.bounds, dismiss = { menu = null },
             react = if (canAct) ({ emoji -> react(m, emoji); menu = null }) else null,
             reply = if (canAct) ({ menu = null; answer(m) }) else null,
             copy = { (context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
@@ -252,7 +264,12 @@ internal fun ConversationScreen(
             pin = if (canAct) ({ pin(m, !pinned); menu = null }) else null,
             pinned = pinned, edit = { edit(m); menu = null },
             delete = { remove(m); menu = null }, select = { selected = setOf(m.id); menu = null },
-        )
+        ){
+            MessageLine(m, false, pinned, details?.reactions?.get(m.seq).orEmpty(), readByPeer,
+                bySequence[m.replyTo], lifted.joinsBefore,lifted.joinsAfter,
+                thumbnail, {menu=null;preview(it)}, {menu=null;jump(it)}, {}, {}, {emoji->menu=null;react(m,emoji)})
+        }
+    }
     }
 }
 
@@ -290,7 +307,7 @@ private fun SelectionHeader(count: Int, close: () -> Unit, delete: () -> Unit, c
 private fun MessageLine(
     m: Message, selected: Boolean, pinned: Boolean, reactions: List<Reaction>, readByPeer: Long,
     original: Message?, groupedAbove: Boolean, groupedBelow: Boolean, thumbnail: suspend (Message) -> Bitmap?,
-    preview: (Message) -> Unit, jump: (Long) -> Unit, click: () -> Unit, long: () -> Unit, react: (String) -> Unit,
+    preview: (Message) -> Unit, jump: (Long) -> Unit, click: () -> Unit, long: (Rect) -> Unit, react: (String) -> Unit,
 ) {
     val c = MaterialTheme.colorScheme
     val shape = MaterialTheme.shapes.messageBubble(m.mine, groupedAbove, groupedBelow)
@@ -305,6 +322,7 @@ private fun MessageLine(
     val subtle = if (m.mine || selected) foreground else c.onSurfaceVariant
     val sizes = MaterialTheme.sizes
     val textLayout = remember { TextLayoutHolder() }
+    var bounds by remember { mutableStateOf(Rect.Zero) }
     val media = m.media
     val showText = m.text.isNotBlank() && m.text != "Медиа"
     val header: @Composable () -> Unit = {
@@ -339,7 +357,8 @@ private fun MessageLine(
                 .coerceAtLeast(constraints.minWidth)
             val placeable = measurable.measure(constraints.copy(maxWidth = maxWidth))
             layout(placeable.width, placeable.height) { placeable.placeRelative(0, 0) }
-        }.clip(shape).background(fill).combinedClickable(onClick = click, onLongClick = long)
+        }.onGloballyPositioned { bounds=it.boundsInWindow() }
+            .clip(shape).background(fill).combinedClickable(onClick = click, onLongClick = { if(bounds.width>0)long(bounds) })
         CompositionLocalProvider(LocalContentColor provides foreground) {
             if (media != null && media.optString("mime").startsWith("image/")) {
                 Layout(
@@ -390,54 +409,85 @@ private fun MessageLine(
 }
 @Composable private fun FileCard(name:String,mime:String,open:()->Unit){Surface(onClick=open,shape=RoundedCornerShape(14.dp),color=MaterialTheme.colorScheme.surfaceContainer){Row(Modifier.padding(10.dp),verticalAlignment=Alignment.CenterVertically){Icon(Icons.AutoMirrored.Filled.InsertDriveFile,null,tint=MaterialTheme.colorScheme.primary);Spacer(Modifier.width(8.dp));Column(Modifier.weight(1f)){Text(name,maxLines=2,overflow=TextOverflow.Ellipsis);Text(mime,style=MaterialTheme.typography.labelSmall)}}}}
 
+private data class LiftedMessage(val message: Message, val bounds: Rect, val joinsBefore: Boolean, val joinsAfter: Boolean)
+private data class MessageMenuAction(val label: String, val icon: ImageVector, val click: () -> Unit)
+
 @Composable
 private fun MessageMenu(
-    m: Message, dismiss: () -> Unit, react: ((String) -> Unit)?, reply: (() -> Unit)?,
+    m: Message, bounds: Rect, dismiss: () -> Unit, react: ((String) -> Unit)?, reply: (() -> Unit)?,
     copy: () -> Unit, forward: () -> Unit, pin: (() -> Unit)?, pinned: Boolean,
     edit: () -> Unit, delete: () -> Unit, select: () -> Unit,
+    message: @Composable () -> Unit,
 ) {
     var expanded by remember { mutableStateOf(false) }
-    Dialog(onDismissRequest = dismiss) {
-        Column(Modifier.widthIn(max = 320.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (react != null) {
-                Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHighest) {
-                    Column(Modifier.padding(4.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            listOf("❤️", "👍", "🔥", "😂", "😮").forEach { emoji ->
-                                IconButton({ react(emoji) }) { Text(emoji, fontSize = 23.sp) }
+    val motion = MaterialTheme.motionScheme
+    val move = remember { androidx.compose.animation.core.Animatable(0f) }
+    val visible = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(Unit) {
+        launch { visible.animateTo(1f, motion.defaultEffectsSpec()) }
+        launch { move.animateTo(1f, motion.defaultSpatialSpec()) }
+    }
+    val spacing = MaterialTheme.spacing
+    val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+    val ordinary = buildList {
+        reply?.let { add(MessageMenuAction("Ответить", Icons.AutoMirrored.Filled.Reply, it)) }
+        if (m.text.isNotBlank()) add(MessageMenuAction("Копировать", Icons.Default.ContentCopy, copy))
+        if (m.text.isNotBlank() && m.media == null && !m.pending)
+            add(MessageMenuAction("Переслать", Icons.AutoMirrored.Filled.Forward, forward))
+        pin?.let { add(MessageMenuAction(if (pinned) "Открепить" else "Закрепить", Icons.Default.PushPin, it)) }
+        if (m.mine && m.seq > 0 && m.media == null) add(MessageMenuAction("Редактировать", Icons.Default.Edit, edit))
+        add(MessageMenuAction("Выбрать несколько", Icons.Default.CheckBox, select))
+    }
+    val destructive = if (m.mine && m.seq > 0) listOf(MessageMenuAction("Удалить", Icons.Default.Delete, delete)) else emptyList()
+    val groups = listOf(ordinary, destructive).filter { it.isNotEmpty() }
+
+    Box(Modifier.fillMaxSize()) {
+        Scrim(contentDescription = "Закрыть меню", onClick = dismiss, alpha = { visible.value })
+        MenuLayout(anchor = bounds, alignRight = m.mine != isRtl, move = { move.value }, onFit = {},
+            modifier = Modifier.fillMaxSize().imePadding().padding(spacing.small)) {
+            Box {
+                if (react != null) {
+                    Surface(shape = CircleShape, color = MenuDefaults.groupStandardContainerColor,
+                        shadowElevation = MenuDefaults.ShadowElevation) {
+                        Row(Modifier.padding(spacing.extraSmall), horizontalArrangement = Arrangement.spacedBy(spacing.extraSmall)) {
+                            Row(
+                                Modifier.weight(1f, fill = false).horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(spacing.extraSmall),
+                            ) {
+                                val emoji = if (expanded) listOf("👎", "😢", "🎉", "🤔", "👏") else listOf("❤️", "👍", "🔥", "😂", "😮")
+                                emoji.forEach { value -> IconButton({ react(value) }, shapes = IconButtonDefaults.shapes()) { Text(value, fontSize = 23.sp) } }
                             }
-                            IconButton({ expanded = !expanded }) {
+                            IconButton({ expanded = !expanded }, shapes = IconButtonDefaults.shapes()) {
                                 Icon(if (expanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore, "Другие реакции")
-                            }
-                        }
-                        AnimatedVisibility(expanded) {
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
-                                listOf("👎", "😢", "🎉", "🤔", "👏").forEach { emoji ->
-                                    IconButton({ react(emoji) }) { Text(emoji, fontSize = 23.sp) }
-                                }
                             }
                         }
                     }
                 }
             }
-            Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, tonalElevation = 4.dp) {
-                Column(Modifier.padding(vertical = 5.dp)) {
-                    reply?.let { CompactMenuRow("Ответить", Icons.AutoMirrored.Filled.Reply, it) }
-                    if (m.text.isNotBlank()) CompactMenuRow("Копировать", Icons.Default.ContentCopy, copy)
-                    if (m.text.isNotBlank() && m.media == null && !m.pending) CompactMenuRow("Переслать", Icons.AutoMirrored.Filled.Forward, forward)
-                    pin?.let { CompactMenuRow(if (pinned) "Открепить" else "Закрепить", Icons.Default.PushPin, it) }
-                    if (m.mine && m.seq > 0 && m.media == null) CompactMenuRow("Редактировать", Icons.Default.Edit, edit)
-                    CompactMenuRow("Выбрать несколько", Icons.Default.CheckBox, select)
-                    if (m.mine && m.seq > 0) {
-                        HorizontalDivider(Modifier.padding(horizontal = 12.dp, vertical = 4.dp))
-                        CompactMenuRow("Удалить", Icons.Default.Delete, delete, true)
+            Column(Modifier.verticalScroll(rememberScrollState())) { message() }
+            Column(
+                Modifier.width(IntrinsicSize.Max).verticalScroll(rememberScrollState()).padding(bottom = spacing.small),
+                verticalArrangement = Arrangement.spacedBy(MenuDefaults.GroupSpacing),
+            ) {
+                groups.forEachIndexed { index, group ->
+                    DropdownMenuGroup(shapes = MenuDefaults.groupShape(index, groups.size)) {
+                        group.forEachIndexed { position, action ->
+                            val danger = action in destructive
+                            val error = MaterialTheme.colorScheme.error
+                            DropdownMenuItem(
+                                text = { Text(action.label) }, onClick = action.click,
+                                shape = MenuDefaults.itemShape(position, group.size).shape,
+                                modifier = Modifier.fillMaxWidth(),
+                                leadingIcon = { Icon(action.icon, null) },
+                                colors = if (danger) MenuDefaults.itemColors(textColor = error, leadingIconColor = error) else MenuDefaults.itemColors(),
+                            )
+                        }
                     }
                 }
             }
         }
     }
 }
-@Composable private fun CompactMenuRow(text:String,icon:ImageVector,click:()->Unit,danger:Boolean=false){val fg=if(danger)MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurface;val bg=if(danger)MaterialTheme.colorScheme.errorContainer else Color.Transparent;Surface(onClick=click,color=bg,contentColor=fg,shape=RoundedCornerShape(14.dp),modifier=Modifier.padding(horizontal=6.dp).fillMaxWidth()){Row(Modifier.height(52.dp).padding(horizontal=14.dp),verticalAlignment=Alignment.CenterVertically){Icon(icon,null,Modifier.size(23.dp));Spacer(Modifier.width(14.dp));Text(text,style=MaterialTheme.typography.bodyLarge)}}}
 
 @Composable private fun AttachmentDraft(uri:Uri,remove:()->Unit){val context=LocalContext.current;val bmp by produceState<Bitmap?>(null,uri){value=withContext(Dispatchers.IO){runCatching{context.contentResolver.openInputStream(uri)?.use{BitmapFactory.decodeStream(it)}}.getOrNull()}};Surface(Modifier.fillMaxWidth().padding(horizontal=10.dp,vertical=4.dp),RoundedCornerShape(22.dp),MaterialTheme.colorScheme.surfaceContainerHigh){Row(Modifier.padding(8.dp),verticalAlignment=Alignment.CenterVertically){if(bmp!=null)Image(bmp!!.asImageBitmap(),null,Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)),contentScale=ContentScale.Crop)else Icon(Icons.AutoMirrored.Filled.InsertDriveFile,null,Modifier.size(48.dp));Spacer(Modifier.width(10.dp));Text(uri.lastPathSegment?:"Вложение",Modifier.weight(1f),maxLines=2,overflow=TextOverflow.Ellipsis);IconButton(remove){Icon(Icons.Default.Close,"Убрать")}}}}
 

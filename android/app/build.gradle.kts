@@ -70,12 +70,12 @@ val preparePingogramFont by tasks.registering {
         destination.writeBytes(bytes)
     }
 }
-android.sourceSets.named("main") { res.srcDir(upstreamFontRoot) }
+android.sourceSets.named("main") { res.srcDir(upstreamFontRoot.get().asFile) }
 val upstreamNotices = layout.buildDirectory.dir("generated/pingogramNotices/assets")
-val preparePingogramNotices by tasks.registering(Copy::class) {
+val preparePingogramNotices = tasks.register<Copy>("preparePingogramNotices") {
     from(rootProject.file("LICENSE"), rootProject.file("THIRD_PARTY_NOTICES.md"))
     into(upstreamNotices.map { it.dir("licenses") })
 }
-android.sourceSets.named("main") { assets.srcDir(upstreamNotices) }
+android.sourceSets.named("main") { assets.srcDir(upstreamNotices.get().asFile) }
 tasks.named("preBuild") { dependsOn(preparePingogramFont, preparePingogramNotices) }
 
