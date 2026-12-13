@@ -41,6 +41,18 @@ jobs:
             git apply "$patch"
           done
           set -o pipefail
+          cat >> tools/ci/maven-central-mirror.gradle <<'GRADLE'
+          // This implementation exists on the Gradle Plugin Portal, not Maven Central.
+          beforeSettings { selectedSettings ->
+              def repos = selectedSettings.dependencyResolutionManagement.repositories
+              repos.exclusiveContent {
+                  forRepository {
+                      repos.gradlePluginPortal { name = 'KtlintGradlePluginPortal' }
+                  }
+                  filter { includeGroup 'org.jlleitschuh.gradle' }
+              }
+          }
+          GRADLE
           base64 -d ../overlay/*/fork/ru-zzzzzzz-yechat-048.patch.gz.b64 | gzip -d | git apply
           printf 'TELEGRAM_API_ID=0\nTELEGRAM_API_HASH=00000000000000000000000000000000\n' > secrets.properties
       - name: Confirm the 0.4.8 patch was applied
