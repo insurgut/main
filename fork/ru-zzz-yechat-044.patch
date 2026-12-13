@@ -200,7 +200,7 @@ index 0000000000000000000000000000000000000000..882c1cd6ed8f8c1c490309e3b8c714a3
 +    }
 +}
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
-index de47fd3b4c45a6341dd2635265c680e8a03aa1e9..5ff220281015f6cfdbb411ea6778f143d6dd8f49 100644
+index de47fd3b4c45a6341dd2635265c680e8a03aa1e9..1b2bc4e98a520b240cfc2582df0e26eb3b8636a3 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
 @@ -2,10 +2,21 @@ package dev.kyralabs.pingogram.navigation
@@ -573,7 +573,7 @@ index de47fd3b4c45a6341dd2635265c680e8a03aa1e9..5ff220281015f6cfdbb411ea6778f143
 +                    sound?.play()
 +                } else {
 +                    ringback = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 45)
-+                    ringback?.startTone(ToneGenerator.TONE_SUP_RINGTONE, 45_000)
++                    ringback.startTone(ToneGenerator.TONE_SUP_RINGTONE, 45_000)
 +                }
 +            }
 +        }
@@ -1710,3 +1710,25 @@ index e4d016a1c007af38cdfa5bcd9ee5a0f37fefa18a..c79ef221e023d7871d80a3a5853e4787
      <string name="recent_calls_start">Начать звонок</string>
      <string name="start_call_title">Начать звонок</string>
      <string name="start_call_new_group">Новый групповой звонок</string>
+diff --git a/tools/ci/maven-central-mirror.gradle b/tools/ci/maven-central-mirror.gradle
+index b6dc7ed69ba715e5dee6d8728909af6cdfea33d2..4be0d9b405e5682c575c7e96b8cae3f389dd0651 100644
+--- a/tools/ci/maven-central-mirror.gradle
++++ b/tools/ci/maven-central-mirror.gradle
+@@ -14,6 +14,17 @@ def notFromMavenCentral = { content ->
+     content.excludeGroup 'org.drinkless'
+ }
+ def configure = { repos ->
++    // Unified Test Platform is hosted by Google, not Maven Central/the plugin portal.
++    // Avoid a central rate limit on AGP's transitive core-proto before reaching Google.
++    repos.exclusiveContent {
++        forRepository {
++            repos.maven {
++                name = 'GoogleAndroidTestPlatform'
++                url = 'https://dl.google.com/dl/android/maven2/'
++            }
++        }
++        filter { includeGroup 'com.google.testing.platform' }
++    }
+     repos.maven {
+         name = 'MavenCentralMirror'
+         url = mirror
