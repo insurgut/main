@@ -1,0 +1,115 @@
+diff --git a/feature/auth/src/main/res/values-ru/yechat_translation.xml b/feature/auth/src/main/res/values-ru/yechat_translation.xml
+new file mode 100644
+index 0000000..8dc943d
+--- /dev/null
++++ b/feature/auth/src/main/res/values-ru/yechat_translation.xml
+@@ -0,0 +1,109 @@
++<?xml version='1.0' encoding='UTF-8'?>
++<resources>
++    <string name="auth_back">Назад</string>
++    <string name="auth_next">Следующий</string>
++    <string name="auth_loading">загрузка</string>
++    <string name="auth_logging_out">Вылезая наружу...</string>
++    <string name="auth_connection_waiting_for_network">В ожидании сети...</string>
++    <string name="auth_connection_connecting_to_proxy">Подключение к прокси...</string>
++    <string name="auth_connection_connecting">Подключение…</string>
++    <string name="auth_connection_updating">Обновление...</string>
++    <string name="auth_offline_banner">Ты не в сети. yeчат Это произойдет, как только вы вернетесь в интернет.</string>
++    <string name="auth_flood_wait">Слишком много попыток. %1$s.</string>
++    <string name="auth_terms_of_service">Условия обслуживания</string>
++    <string name="auth_privacy_policy">Политика конфиденциальности</string>
++    <string name="auth_pingogram_privacy_policy">yeчатПолитика конфиденциальности</string>
++    <string name="auth_welcome_tagline">Твой Telegram В материале 3 Expressive.</string>
++    <string name="auth_welcome_disclaimer">Неофициальный клиент, не созданный Telegram.</string>
++    <string name="auth_app_language">Язык приложения: %1$s</string>
++    <string name="auth_start_messaging">Начать обмен сообщениями</string>
++    <string name="auth_welcome_agreement">Продолжая, вы соглашаетесь TelegramУсловия обслуживания и Политика конфиденциальности.</string>
++    <string name="auth_phone_title">Ваш номер телефона</string>
++    <plurals name="auth_phone_too_short">
++        <item quantity="one">Слишком короткий для %1$s числа, которые имеют %2$d Проверь это, или нажми \"Далее\" и Telegram Решит сам.</item>
++        <item quantity="other">Слишком короткий для %1$s числа, которые имеют %2$d Проверь это или нажми \"Далее\" и Telegram Решит сам.</item>
++    </plurals>
++    <string name="auth_phone_change_title">Изменить номер телефона</string>
++    <string name="auth_phone_description">Мы отправим логин код на Telegram на других устройствах или с помощью SMS.</string>
++    <string name="auth_qr_login">Войдите в QR-код</string>
++    <string name="auth_or">или</string>
++    <string name="auth_passkey_sign_in">Вход с помощью Passkey</string>
++    <string name="auth_passkey_note">Использует пароль, который вы добавили в Конфиденциальность и безопасность.</string>
++    <string name="auth_passkey_not_found">Никакого ключа для этой учетной записи не было найдено. Добавьте один в конфиденциальность и безопасность, как только вы вошли.</string>
++    <string name="auth_passkey_unavailable">Пассейки не доступны yeчат еще</string>
++    <string name="auth_passkey_failed">Не смог войти с ключом. Попробуй еще раз.</string>
++    <string name="auth_code_title">Введите код</string>
++    <string name="auth_code_open_fragment">Открытый фрагмент</string>
++    <string name="auth_change_number">Неправильный номер?</string>
++    <string name="auth_code_help">Не получил код?</string>
++    <string name="auth_ok">Хорошо.</string>
++    <string name="auth_code_help_text">Проверь. %1$s Код может занять минуту, чтобы прийти, и вы можете попросить новый способ, как только обратный отсчет закончится.</string>
++    <string name="auth_password_title">Двухэтапная проверка</string>
++    <string name="auth_password_description">У вашего аккаунта есть дополнительный пароль, введите его, чтобы закончить вход.</string>
++    <string name="auth_password_label">Пароль</string>
++    <string name="auth_checking">Проверяем...</string>
++    <string name="auth_password_show">Покажи пароль</string>
++    <string name="auth_password_hint">Подсказка: %1$s</string>
++    <string name="auth_forgot_password">Забыли пароль?</string>
++    <string name="auth_password_no_recovery_email">У этой учетной записи нет электронной почты восстановления, поэтому пароль не может быть сброшен здесь. Постарайтесь запомнить его; подсказка может помочь. yeчат не предлагает сбросить счет.</string>
++    <string name="auth_recovery_title">Восстановление пароля</string>
++    <string name="auth_recovery_description">Мы отправили код восстановления на %1$s.</string>
++    <string name="auth_recovery_description_unknown">Мы отправили код восстановления на ваш адрес восстановления.</string>
++    <string name="auth_recovery_code_label">Код восстановления</string>
++    <string name="auth_new_password_title">Новый пароль</string>
++    <string name="auth_new_password_description">Код правильный. Выберите новый пароль для своей учетной записи.</string>
++    <string name="auth_new_password_label">Новый пароль</string>
++    <string name="auth_new_password_confirmation_label">Повторите новый пароль</string>
++    <string name="auth_new_password_mismatch">Пароли не совпадают</string>
++    <string name="auth_new_password_hint_label">Подсказка (факультативно)</string>
++    <string name="auth_new_password_submit">Сохранить и войти</string>
++    <string name="auth_registration_title">Создайте свой профиль</string>
++    <string name="auth_registration_description">Этого номера нет. Telegram Добавьте свое имя, чтобы создать свой аккаунт.</string>
++    <string name="auth_first_name">Имя имя</string>
++    <string name="auth_last_name">Фамилия (необязательно)</string>
++    <string name="auth_signup_terms_notice">Подписываясь, вы соглашаетесь с %1$s.</string>
++    <string name="auth_terms_read_full">Читать полностью Условия</string>
++    <string name="auth_create_account">Создать аккаунт</string>
++    <plurals name="auth_terms_min_age">
++        <item quantity="one">Вы должны быть по крайней мере %d Годы использования Telegram.</item>
++        <item quantity="other">Вы должны быть по крайней мере %d Годы использования Telegram.</item>
++    </plurals>
++    <string name="auth_terms_accept">принимать</string>
++    <string name="auth_terms_decline">снижение</string>
++    <string name="auth_qr_title">Войдите в QR-код</string>
++    <string name="auth_qr_step_open">Открыть Telegram на вашем телефоне</string>
++    <string name="auth_qr_step_settings">Перейти к Настройки › Устройства › Устройство рабочего стола Link</string>
++    <string name="auth_qr_step_confirm">Наведите телефон на этот экран</string>
++    <string name="auth_qr_code_description">QR-код для входа. Сканируйте его Telegram на телефоне.</string>
++    <string name="auth_qr_use_phone">Используйте номер телефона вместо</string>
++    <string name="auth_qr_description">Сканируйте это с Telegram По телефону, где вы уже подписаны.</string>
++    <string name="auth_email_title">Добавить login email</string>
++    <string name="auth_email_change_title">Изменить адрес электронной почты</string>
++    <string name="auth_email_description">Telegram Запрашивает электронное письмо, чтобы он мог отправлять вам логины, когда SMS недоступно.</string>
++    <string name="auth_email_label">Электронная почта</string>
++    <string name="auth_email_supporting">Используется только для логинов, не отображается в вашем профиле.</string>
++    <string name="auth_email_code_title">Проверьте свою электронную почту</string>
++    <plurals name="auth_email_code_description_digits">
++        <item quantity="one">Мы послали %1$d- цифровой код для %2$s.</item>
++        <item quantity="other">Мы послали %1$d- цифровой код для %2$s.</item>
++    </plurals>
++    <string name="auth_email_code_description">Мы отправили код на %1$s.</string>
++    <string name="auth_email_resend">Отправить код</string>
++    <string name="auth_email_change">Изменить e-mail</string>
++    <string name="auth_email_open_app">Открытое приложение Email</string>
++    <string name="auth_email_reset">Сбросить адрес электронной почты</string>
++    <string name="auth_email_reset_available">Не можете открыть это письмо? Сбросьте его, чтобы получить код по SMS.</string>
++    <string name="auth_email_reset_wait">Вы не можете открыть это письмо? Вы можете сбросить его; это требует %1$s.</string>
++    <string name="auth_email_reset_pending">Ваш адрес электронной почты будет сброшен в %1$s.</string>
++    <string name="auth_email_reset_check">Проверить еще раз</string>
++    <string name="auth_premium_title">Telegram Требуется Premium</string>
++    <string name="auth_premium_description">Telegram позволяет войти в учетную запись только после покупки Telegram Премиум.</string>
++    <string name="auth_premium_not_offered">yeчат не продает подписки. Вы можете купить Telegram Премиум в одном из TelegramСобственные приложения, затем войдите сюда.</string>
++    <string name="auth_premium_support">Вопросы о покупке? Напишите Telegram Поддержка в %1$s.</string>
++    <string name="auth_premium_contact_support">Контактная поддержка</string>
++    <string name="auth_premium_change_number">Используйте другой номер</string>
++    <string name="auth_demo_title">Откройте демо?</string>
++    <string name="auth_demo_text">Он показывает образцы чатов, хранящиеся на этом телефоне, без каких-либо Telegram счет.</string>
++    <string name="auth_demo_cancel">Отмена</string>
++    <string name="auth_demo_open">Открыть</string>
++</resources>

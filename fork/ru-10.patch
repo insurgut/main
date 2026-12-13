@@ -1,0 +1,53 @@
+diff --git a/feature/miniapp/src/main/res/values-ru/yechat_translation.xml b/feature/miniapp/src/main/res/values-ru/yechat_translation.xml
+new file mode 100644
+index 0000000..01691ea
+--- /dev/null
++++ b/feature/miniapp/src/main/res/values-ru/yechat_translation.xml
+@@ -0,0 +1,47 @@
++<?xml version='1.0' encoding='UTF-8'?>
++<resources>
++    <string name="miniapp_close">Закрыть</string>
++    <string name="miniapp_more_options">Больше вариантов</string>
++    <string name="miniapp_reload">Перезагрузить</string>
++    <string name="miniapp_settings">Настройки</string>
++    <string name="miniapp_location">Местоположение</string>
++    <string name="miniapp_failed_title">Не удалось открыть приложение</string>
++    <string name="miniapp_failed_body">Проверьте свою связь и попробуйте еще раз.</string>
++    <string name="miniapp_try_again">Повторить</string>
++    <string name="miniapp_insecure_title">Не безопасная страница</string>
++    <string name="miniapp_insecure_body">Адрес этого приложения не является безопасным (HTTPS), поэтому yeчат не открывает его.</string>
++    <string name="miniapp_popup_ok">Хорошо.</string>
++    <string name="miniapp_popup_close">Закрыть</string>
++    <string name="miniapp_popup_cancel">Отмена</string>
++    <string name="miniapp_close_title">Закрыть %1$s?</string>
++    <string name="miniapp_close_body">Изменения, которые вы внесли в него, могут не быть сохранены.</string>
++    <string name="miniapp_close_confirm">Закрыть</string>
++    <string name="miniapp_close_keep">Отмена</string>
++    <string name="miniapp_write_access_title">Разрешить %1$s Чтобы донести тебе?</string>
++    <string name="miniapp_write_access_body">%1$s Вы сможете отправлять сообщения в чате, вы можете заблокировать его там в любое время.</string>
++    <string name="miniapp_allow">Разрешить</string>
++    <string name="miniapp_phone_title">Поделитесь своим номером телефона %1$s?</string>
++    <string name="miniapp_phone_body">%1$s Вы получите свой номер и имя в качестве сообщения в чате.</string>
++    <string name="miniapp_share_phone">Доля</string>
++    <string name="miniapp_cancel">Отмена</string>
++    <string name="miniapp_no_inline_mode">У этого бота нет встроенного режима, поэтому в чат ничего не добавили.</string>
++    <string name="miniapp_prepared_message_unsupported">yeчат Пока не могу показать это сообщение, поэтому оно не было отправлено.</string>
++    <string name="miniapp_location_title">Позволь %1$s Вы знаете свое местоположение?</string>
++    <string name="miniapp_location_body">%1$sMini App будет получать ваше местоположение каждый раз, когда оно запрашивает, пока оно открыто.</string>
++    <string name="miniapp_dont_allow">Не позволяй</string>
++    <string name="miniapp_location_off">Местонахождение вашего устройства отключено, поэтому приложение Mini не получило его.</string>
++    <string name="miniapp_no_location_fix">yeчат Не удалось найти ваше местоположение, поэтому приложение Mini не получило его.</string>
++    <string name="miniapp_no_payments">yeчат не принимает платежей, поэтому этот платеж был отменен.</string>
++    <string name="miniapp_link_unavailable">yeчат Не могу открыть эту ссылку.</string>
++    <string name="miniapp_no_privacy_policy">Этот бот не имеет политики конфиденциальности. Отправьте / конфиденциальность боту, чтобы прочитать, как он использует ваши данные.</string>
++    <string name="miniapp_consent_title">Открыть %1$s?</string>
++    <string name="miniapp_consent_site">Открывается %1$sСайт бота, созданный его разработчиком, а не Telegram или yeчат.</string>
++    <string name="miniapp_consent_data">Telegram дает ему свое имя, имя пользователя, фотографию, язык и Telegram Идентификатор. Что он делает с ними, зависит от бота и его политики конфиденциальности.</string>
++    <string name="miniapp_consent_data_no_policy">Telegram дает ему свое имя, имя пользователя, фотографию, язык и Telegram Идентификатор. Что он делает с ними, зависит от бота: отправьте / конфиденциальность боту, чтобы прочитать, как он их использует.</string>
++    <string name="miniapp_consent_attachment_menu">Открыть его также можно %1$s к твоему Telegram меню вложения, которое TelegramДругие приложения показывают, и означает, что вы принимаете условия Мини-приложений.</string>
++    <string name="miniapp_consent_policy">Политика конфиденциальности</string>
++    <string name="miniapp_consent_terms">Условия Mini Apps</string>
++    <string name="miniapp_consent_write_access">Разрешить %1$s Отправляйте мне сообщения</string>
++    <string name="miniapp_consent_cancel">Отмена</string>
++    <string name="miniapp_consent_open">Открыть</string>
++</resources>

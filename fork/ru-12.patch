@@ -1,0 +1,36 @@
+diff --git a/feature/scanner/src/main/res/values-ru/yechat_translation.xml b/feature/scanner/src/main/res/values-ru/yechat_translation.xml
+new file mode 100644
+index 0000000..f0924d6
+--- /dev/null
++++ b/feature/scanner/src/main/res/values-ru/yechat_translation.xml
+@@ -0,0 +1,30 @@
++<?xml version='1.0' encoding='UTF-8'?>
++<resources>
++    <string name="scanner_title">Сканирование QR-кода</string>
++    <string name="scanner_close">Закрыть</string>
++    <string name="scanner_torch">Фонарик</string>
++    <string name="scanner_from_image">Сканировать с изображения</string>
++    <string name="scanner_hint_any">Поставьте камеру в точку Telegram QR-код</string>
++    <string name="scanner_hint_device">Поставьте камеру на QR-код Telegram Показать на вашем компьютере</string>
++    <string name="scanner_rationale_title">Сканировать QR-коды</string>
++    <string name="scanner_rationale_body">yeчат Использует камеру только для чтения QR-кодов. Ничто из того, что видит камера, не покидает ваш телефон.</string>
++    <string name="scanner_denied_body">Чтобы сканировать с помощью камеры, позвольте yeчат чтобы использовать его в настройках приложения. Также можно сканировать QR-код с изображения.</string>
++    <string name="scanner_continue">Продолжать</string>
++    <string name="scanner_open_settings">Открытые настройки</string>
++    <string name="scanner_no_camera_title">Нет камеры</string>
++    <string name="scanner_no_camera_body">У этого устройства нет камеры yeчат Можно сканировать QR-код с изображения.</string>
++    <string name="scanner_resolving">Открытие ссылки...</string>
++    <string name="scanner_not_telegram">QR-код не является Telegram ссылка</string>
++    <string name="scanner_not_login">Это не логин код</string>
++    <string name="scanner_not_login_body">На компьютере, откройте Telegram Выберите QR-код, а затем сканируйте код, который он показывает.</string>
++    <string name="scanner_login_code">Это логиновый код</string>
++    <string name="scanner_login_code_body">Никогда не делитесь этим: кто-то может попытаться войти в ваш аккаунт.</string>
++    <string name="scanner_not_found">Эта ссылка ведет в никуда, где вы можете видеть</string>
++    <string name="scanner_unsupported">yeчат Пока не могу открыть такую ссылку</string>
++    <string name="scanner_no_code">QR-код не найден</string>
++    <string name="scanner_no_code_body">Выберите изображение, где QR-код является четким и заполняет большую часть изображения.</string>
++    <string name="scanner_image_unreadable">Не смог прочитать этот снимок</string>
++    <string name="scanner_failed">Не удалось открыть эту ссылку</string>
++    <string name="scanner_copy">Копия</string>
++    <string name="scanner_scan_again">Сканировать снова</string>
++</resources>

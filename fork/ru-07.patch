@@ -1,0 +1,141 @@
+diff --git a/feature/contacts/src/main/res/values-ru/yechat_translation.xml b/feature/contacts/src/main/res/values-ru/yechat_translation.xml
+new file mode 100644
+index 0000000..df59b5d
+--- /dev/null
++++ b/feature/contacts/src/main/res/values-ru/yechat_translation.xml
+@@ -0,0 +1,135 @@
++<?xml version='1.0' encoding='UTF-8'?>
++<resources>
++    <string name="contacts_title">Контакты</string>
++    <string name="contacts_search">Поиск контактов</string>
++    <string name="contacts_search_clear">Четкий поиск</string>
++    <string name="contacts_add">Добавить контакт</string>
++    <string name="contacts_loading">Загрузка контактов</string>
++    <string name="contacts_no_results">Никакие контакты не соответствуют вашему поиску</string>
++    <string name="contacts_empty_title">Никаких контактов пока нет</string>
++    <string name="contacts_empty_body">Добавьте людей по их номеру телефона или имени пользователя, чтобы найти их здесь и начать чат.</string>
++    <string name="contacts_error_title">Не смог загрузить контакты</string>
++    <string name="contacts_retry">Повторить</string>
++    <string name="contacts_index">Алфавитный индекс</string>
++    <string name="contacts_row_menu">Редактировать или удалять</string>
++    <string name="contacts_edit">Изменить</string>
++    <string name="contacts_delete">Удалить</string>
++    <string name="contacts_delete_title">Удалить контакт?</string>
++    <string name="contacts_delete_text">%1$s будет удалена из вашего Telegram Контакты на всех ваших устройствах, ваш чат с ними остается.</string>
++    <string name="contacts_delete_confirm">Удалить</string>
++    <string name="contacts_dialog_cancel">Отмена</string>
++    <string name="contacts_deleted">%1$s Вы были удалены из ваших контактов</string>
++    <string name="contacts_status_online">онлайн</string>
++    <string name="contacts_status_just_now">Последний раз видел только сейчас</string>
++    <plurals name="contacts_status_minutes">
++        <item quantity="one">Последний раз видел %d минуту назад</item>
++        <item quantity="other">Последний раз видел %d Несколько минут назад</item>
++    </plurals>
++    <string name="contacts_status_today">Последний раз сегодня видели в %1$s</string>
++    <string name="contacts_status_yesterday">Последний раз вчера видел %1$s</string>
++    <string name="contacts_status_date">Последний раз видел %1$s</string>
++    <string name="contacts_status_recently">Последний раз видели недавно</string>
++    <string name="contacts_status_week">Последний раз видели в течение недели</string>
++    <string name="contacts_status_month">Последний раз видели в течение месяца</string>
++    <string name="contacts_status_long_ago">Последний раз видел давным-давно</string>
++    <string name="contacts_status_bot">бот</string>
++    <string name="contacts_invite_title">Пригласить Telegram</string>
++    <string name="contacts_invite_text">Я на связи. TelegramПрисоединяйтесь ко мне, чтобы мы могли общаться: %1$s</string>
++    <string name="contacts_back">Назад</string>
++    <string name="contacts_method_phone">Телефонный номер</string>
++    <string name="contacts_method_username">Имя пользователя</string>
++    <string name="contacts_first_name">Имя имя</string>
++    <string name="contacts_first_name_optional">Имя (факультативно)</string>
++    <string name="contacts_last_name_optional">Фамилия (необязательно)</string>
++    <string name="contacts_note">Замечание</string>
++    <string name="contacts_note_private">Только вы видите эту записку, она остается с вашими контактами на всех ваших устройствах.</string>
++    <string name="contacts_note_counter">%1$d / %2$d</string>
++    <plurals name="contacts_note_counter_description">
++        <item quantity="one">%1$d из %2$d характер</item>
++        <item quantity="other">%1$d из %2$d персонажи</item>
++    </plurals>
++    <string name="contacts_phone_number">Телефонный номер</string>
++    <string name="contacts_phone_number_note">С кодом вызова, как +44 7911 123456</string>
++    <string name="contacts_username">Имя пользователя</string>
++    <string name="contacts_username_note">Без имен контакт сохраняет выбранное имя.</string>
++    <string name="contacts_add_action">Добавить</string>
++    <string name="contacts_save">Спасти</string>
++    <string name="contacts_error_first_name">Введите имя первого</string>
++    <string name="contacts_error_phone_number">Введите весь номер, с его кодом вызова</string>
++    <string name="contacts_error_username">Никто не в курсе. Telegram имеет имя пользователя</string>
++    <string name="contacts_flood_wait">Слишком много попыток. %1$s.</string>
++    <string name="contacts_not_on_telegram_title">%1$s не включено Telegram еще</string>
++    <string name="contacts_not_on_telegram_body">Пригласить их к TelegramКак только они присоединятся, вы можете добавить их и начать чат.</string>
++    <string name="contacts_change_number">Изменение номера</string>
++    <string name="contacts_invite_action">приглашать</string>
++    <string name="contacts_edit_title">Редактировать контакт</string>
++    <string name="contacts_add_to_contacts">Добавить в контакты</string>
++    <string name="contacts_edit_loading">Загрузка контакт</string>
++    <string name="contacts_edit_error_title">Не мог загрузить этого человека</string>
++    <string name="contacts_share_phone_number">Поделитесь своим номером телефона</string>
++    <string name="contacts_share_phone_number_summary">%1$s Вы можете увидеть свой номер</string>
++    <string name="contacts_share_phone_number_summary_unnamed">Вы можете видеть свой номер</string>
++    <string name="contacts_delete_contact">Удалить контакт</string>
++    <string name="contacts_sync_offer_title">Найдите контакты вашего телефона на Telegram</string>
++    <string name="contacts_sync_offer_body">Включите синхронизацию контактов, чтобы узнать, кто из людей в вашем телефоне использует Telegram.</string>
++    <string name="contacts_sync_not_now">Не сейчас</string>
++    <string name="contacts_sync_turn_on">Включай.</string>
++    <string name="contacts_sync_paused_title">Синхронизация контактов приостановлена</string>
++    <string name="contacts_sync_paused_body">yeчат Не могу больше читать контакты вашего телефона. Позволить ему снова продолжать синхронизацию или выключить синхронизацию.</string>
++    <string name="contacts_sync_turn_off">выключать</string>
++    <string name="contacts_sync_allow">Разрешить</string>
++    <string name="contacts_sync_open_settings">Открытые настройки</string>
++    <string name="contacts_sync_on_title">Синхронизирован с контактами вашего телефона</string>
++    <string name="contacts_sync_syncing">Синхронизация...</string>
++    <string name="contacts_sync_failed">Не удалось синхронизировать. %1$s</string>
++    <string name="contacts_sync_never">еще не синхронизирован</string>
++    <string name="contacts_sync_now">Синхронизация сейчас</string>
++    <string name="contacts_sync_last_just_now">Последний синхронизированный только сейчас</string>
++    <plurals name="contacts_sync_last_minutes">
++        <item quantity="one">Последний синхронизированный %d минуту назад</item>
++        <item quantity="other">Последний синхронизированный %d Несколько минут назад</item>
++    </plurals>
++    <string name="contacts_sync_last_today">Последний раз синхронизировался сегодня в %1$s</string>
++    <string name="contacts_sync_last_date">Последний синхронизированный %1$s</string>
++    <string name="contacts_from_phone">в контактах вашего телефона</string>
++    <string name="contacts_invite_section">Пригласить Telegram</string>
++    <string name="contacts_invite_person">приглашать %1$s то Telegram</string>
++    <string name="contacts_recent_calls">Последние звонки</string>
++    <plurals name="contacts_count">
++        <item quantity="one">%1$d на Telegram</item>
++        <item quantity="other">%1$d на Telegram</item>
++    </plurals>
++    <string name="contacts_status_separator">" · "</string>
++    <plurals name="contacts_online_count">
++        <item quantity="one">%1$d онлайн</item>
++        <item quantity="other">%1$d онлайн</item>
++    </plurals>
++    <string name="contacts_actions">Контактные действия</string>
++    <string name="contacts_action_invite">приглашать</string>
++    <string name="contacts_action_my_qr">Мой QR</string>
++    <string name="contacts_action_scan">сканировать</string>
++    <string name="contacts_online_now">Онлайн сейчас</string>
++    <string name="contacts_online_person">%1$sонлайн</string>
++    <string name="birthdays_title">Дни рождения</string>
++    <string name="birthdays_back">Назад</string>
++    <string name="birthdays_loading">Загрузка дней рождения</string>
++    <string name="birthdays_today">Сегодня</string>
++    <string name="birthdays_upcoming">Встать</string>
++    <string name="birthdays_past">Недавно</string>
++    <plurals name="birthdays_date_turns">
++        <item quantity="one">%1$s · повороты %2$d</item>
++        <item quantity="other">%1$s · повороты %2$d</item>
++    </plurals>
++    <string name="birthdays_remind_me">Напомни мне о %1$sДень рождения</string>
++    <string name="birthdays_add_to_calendar">Добавить %1$sДень рождения в календаре</string>
++    <string name="birthdays_calendar_event">%1$sДень рождения</string>
++    <string name="birthdays_no_calendar">Нет приложения календаря, чтобы добавить его</string>
++    <string name="birthdays_reminder_failed">Не смог сохранить напоминание: %1$s</string>
++    <string name="birthdays_empty_title">Скоро не будет Дней Рождения</string>
++    <string name="birthdays_empty_body">Когда приближается день рождения контактного лица, он показывается здесь.</string>
++    <string name="birthdays_row_two">%1$s и %2$s</string>
++    <plurals name="birthdays_row_more">
++        <item quantity="one">%1$s, %2$s и %3$d больше</item>
++        <item quantity="other">%1$s, %2$s и %3$d больше</item>
++    </plurals>
++</resources>

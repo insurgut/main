@@ -1,0 +1,39 @@
+diff --git a/feature/feedback/src/main/res/values-ru/yechat_translation.xml b/feature/feedback/src/main/res/values-ru/yechat_translation.xml
+new file mode 100644
+index 0000000..09adb09
+--- /dev/null
++++ b/feature/feedback/src/main/res/values-ru/yechat_translation.xml
+@@ -0,0 +1,33 @@
++<?xml version='1.0' encoding='UTF-8'?>
++<resources>
++    <string name="feedback_title">Отправить отзыв</string>
++    <string name="feedback_back">Назад</string>
++    <string name="feedback_intro">Расскажите, что произошло, а затем поделитесь отчетом с приложением, которое вы выбрали, или откройте проблему на GitHub. yeчат Ничего не отправляет самостоятельно, и вы можете прочитать весь отчет в первую очередь.</string>
++    <string name="feedback_description">Что случилось?</string>
++    <string name="feedback_description_hint">Что вы сделали, что вы ожидали и что произошло вместо этого</string>
++    <string name="feedback_section_report">В докладе</string>
++    <string name="feedback_app">приложение</string>
++    <string name="feedback_device">Устройство</string>
++    <string name="feedback_crash">Последний раз</string>
++    <string name="feedback_crash_time">%1$sНа нити %2$s</string>
++    <string name="feedback_no_crash">Ни один не сохранился на этом устройстве</string>
++    <string name="feedback_log">Лог подключения</string>
++    <plurals name="feedback_log_lines">
++        <item quantity="one">%d линия ошибок</item>
++        <item quantity="other">%d строки ошибок</item>
++    </plurals>
++    <string name="feedback_log_empty">пустой</string>
++    <string name="feedback_redacted">Сообщения, имена, номера телефонов, процитированный текст и токены вынимаются из крушения и журнала. Прочитайте отчет, прежде чем поделиться им.</string>
++    <string name="feedback_show_report">Показать отчет</string>
++    <string name="feedback_hide_report">Скрыть доклад</string>
++    <string name="feedback_copy">Копия</string>
++    <string name="feedback_copy_label">Отчет о обратной связи</string>
++    <string name="feedback_copied">скопированный отчет</string>
++    <string name="feedback_delete_crash">Исключить сообщение о крушении</string>
++    <string name="feedback_crash_deleted">Crash Report удален</string>
++    <string name="feedback_open_issue">Открытый GitHub вопрос</string>
++    <string name="feedback_share">Отчет о доле</string>
++    <string name="feedback_share_title">Поделиться отчетом о обратной связи</string>
++    <string name="feedback_no_browser">Ни одно приложение не может открыть страницу проблемы</string>
++    <string name="feedback_issue_note">Страница вопроса содержит столько журнала, сколько позволяет веб-адрес; приложите общий отчет для всего этого.</string>
++</resources>

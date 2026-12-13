@@ -1,0 +1,166 @@
+diff --git a/feature/settings/src/main/res/values-ru/yechat_translation.xml b/feature/settings/src/main/res/values-ru/yechat_translation.xml
+new file mode 100644
+index 0000000..2b7ecc7
+--- /dev/null
++++ b/feature/settings/src/main/res/values-ru/yechat_translation.xml
+@@ -0,0 +1,160 @@
++<?xml version='1.0' encoding='UTF-8'?>
++<resources>
++    <string name="settings_chat_wallpaper_row">Обои для чата</string>
++    <string name="settings_shouts">Крики</string>
++    <string name="settings_shouts_summary">Короткое слово в капителях в группе показывает большой, без пузыря</string>
++    <string name="settings_shouts_sample">Да!</string>
++    <string name="settings_color_theme_status">" · %1$s"</string>
++    <string name="settings_group_bubbles_default">по умолчанию</string>
++    <string name="settings_group_bubbles_default_summary">Те же пузыри, что и в частных чатах, названия в цвете</string>
++    <string name="settings_chat_header">Заголовок чата</string>
++    <string name="settings_chat_header_compact">компактный</string>
++    <string name="settings_chat_header_compact_summary">Название чата в начале, его действия под большим количеством опций</string>
++    <string name="settings_chat_header_detailed">Подробно</string>
++    <string name="settings_chat_header_detailed_summary">Более высокий заголовок с людьми группы и кнопками чата</string>
++    <string name="settings_color_theme_chat_wallpaper">Цвета обоев в чате</string>
++    <string name="settings_color_theme_chat_wallpaper_none">Ваши обои для чата еще не имеют цветов, поэтому последний основной цвет показывает.</string>
++    <string name="settings_section_downloads">Скачать</string>
++    <string name="settings_downloads_page">Скачать</string>
++    <string name="settings_downloads_counts">%1$s · %2$s</string>
++    <plurals name="settings_downloads_downloading">
++        <item quantity="one">%d скачать</item>
++        <item quantity="other">%d скачать</item>
++    </plurals>
++    <plurals name="settings_downloads_downloaded">
++        <item quantity="one">%d скачанный</item>
++        <item quantity="other">%d скачанный</item>
++    </plurals>
++    <string name="settings_downloads_none">Пока нет скачиваний</string>
++    <string name="settings_downloads_folder">Скачать Save to Downloads</string>
++    <string name="settings_downloads_folder_unreachable">Не могу достать эту папку</string>
++    <string name="settings_downloads_use_default">Скачать / Use Downloadyeчат</string>
++    <string name="settings_downloads_keep_out_of_gallery">Держитесь подальше от галереи</string>
++    <string name="settings_downloads_keep_out_of_gallery_summary">Фотографии и видео, сохраненные в этой папке, не отображаются в приложениях галереи.</string>
++    <string name="settings_downloads_choose_folder_first">Выберите папку первым</string>
++    <string name="settings_keep_connected_not_needed">Не требуется при проталкивании через UnifiedPush</string>
++    <string name="settings_unified_push">Пройти через UnifiedPush</string>
++    <string name="settings_unified_push_summary">Пробуждение Push App yeчат Для новых сообщений без Google и с небольшим количеством батареи</string>
++    <string name="settings_unified_push_through">через %1$s</string>
++    <string name="settings_unified_push_needs_distributor">Нужен дистрибутор UnifiedPush, например ntfy</string>
++    <string name="settings_unified_push_get_ntfy">Найдите ntfy на F-Droid</string>
++    <string name="settings_unified_push_daily_limit_title">250 в день на сайте ntfy.sh</string>
++    <string name="settings_unified_push_daily_limit">ntfy.sh, сервер, который использует ваше приложение push, бесплатно передает около 250 уведомлений в день; приглушенные чаты не учитываются. Самостоятельный ntfy-сервер, платный план ntfy.sh или Keep connected избегайте лимита.</string>
++    <string name="settings_unified_push_footer">Без сервисов Google yeчат Для хранения соединения, которое будит его для новых сообщений, нужно приложение push, такое как ntfy. Установите его один раз и сохраните сервер по умолчанию; больше ничего не нужно настраивать. Без него используйте Keep connected. Его сервер по умолчанию, ntfy.sh, бесплатно передает около 250 уведомлений в день.</string>
++    <string name="settings_unified_push_test">Отправить уведомление об испытании</string>
++    <string name="settings_unified_push_test_summary">Отправляет один толчок на ваш сервер и проверяет, что он возвращается. yeчат Свяжитесь с самим сервером.</string>
++    <string name="settings_unified_push_test_sending">Отправка тестового толчка...</string>
++    <string name="settings_unified_push_test_works_title">Работа с уведомлениями</string>
++    <string name="settings_unified_push_test_works_text">Тестовый толчок вернулся через ваше приложение в течение 10 секунд.</string>
++    <string name="settings_unified_push_test_limit_title">Дневной лимит достигнут</string>
++    <string name="settings_unified_push_test_limit_text">Ежедневный лимит вашего push-сервера исчерпан: новые сообщения не проснутся yeчат Пока не перезагрузится, в %1$sСамостоятельный сервер ntfy, платный план ntfy.sh или Keep connected — избегайте ограничений.</string>
++    <string name="settings_unified_push_test_limit_text_unknown">Ежедневный лимит вашего push-сервера исчерпан: новые сообщения не проснутся yeчат Самостоятельный сервер ntfy, платный план ntfy.sh или Keep connect - избегайте ограничений.</string>
++    <string name="settings_unified_push_test_gone_title">Push снова нуждается в настройке</string>
++    <string name="settings_unified_push_test_gone_text">Ваш сервер больше не знает yeчатНастройте толчок, чтобы получить новый.</string>
++    <string name="settings_unified_push_test_failed_title">Ваше push-приложение не доставляет</string>
++    <string name="settings_unified_push_test_failed_text">Тестовый толчок не вернулся в течение 10 секунд. Проверьте, что ваше приложение работает и подключено, или используйте Keep Connected.</string>
++    <string name="settings_unified_push_test_network">Это удерживает сеть, в которой телефон находится сейчас; в другой сети результат может отличаться.</string>
++    <string name="settings_unified_push_test_set_up_again">Настройка снова</string>
++    <string name="settings_unified_push_test_done">Хорошо.</string>
++    <string name="settings_unified_push_choose">Выберите push-приложение</string>
++    <string name="settings_unified_push_choose_cancel">Отмена</string>
++    <string name="settings_stickers_open_packs">Открытые пакеты emoji из сообщений</string>
++    <string name="settings_stickers_open_packs_summary">Нажмите на пользовательский смайлик в сообщении, чтобы увидеть его пакет</string>
++    <string name="sticker_set_copy_link">Ссылка на копирование</string>
++    <string name="sticker_set_link_copied">Ссылка скопирована</string>
++    <string name="sticker_set_link_label">Наклейка установленная ссылка</string>
++    <string name="settings_send_silently">Отправить молча по умолчанию</string>
++    <string name="settings_send_silently_summary">Сообщения приходят без звука, касаются и удерживают посылку со звуком.</string>
++    <string name="settings_confirm_bot_commands">Подтверждаем команды ботов</string>
++    <string name="settings_confirm_bot_commands_summary">Задает вопросы перед отправкой команды, выбранной из меню бота</string>
++    <string name="settings_mini_apps">Мини-приложения</string>
++    <string name="settings_mini_apps_summary">Собственные сайты ботов открываются с помощью кнопок и ссылок, после того как вы впервые задали вопрос о каждом боте.</string>
++    <string name="settings_undo_redo">Ундо и редо</string>
++    <string name="settings_undo_redo_summary">В меню ящика сообщений, в то время как есть что отменить или переделать</string>
++    <string name="settings_listen">Слушайте сообщения</string>
++    <string name="settings_listen_summary">Читает сообщение или непрочитанные сообщения канала вслух с голосом на этом телефоне.</string>
++    <string name="settings_proxy_paste">Вставить прокси</string>
++    <string name="settings_proxy_paste_summary">Добавьте каждую ссылку прокси, которую вы скопировали</string>
++    <string name="settings_proxy_paste_none">Никаких прокси-ссылок в буфере обмена</string>
++    <plurals name="settings_proxy_pasted">
++        <item quantity="one">Добавлено %1$d прокси</item>
++        <item quantity="other">Добавлено %1$d доверенные лица</item>
++    </plurals>
++    <plurals name="settings_proxy_pasted_known">
++        <item quantity="one">%1$d Уже в вашем списке</item>
++        <item quantity="other">%1$d Уже в вашем списке</item>
++    </plurals>
++    <string name="settings_proxy_pasted_both">%1$s · %2$s</string>
++    <string name="settings_proxy_test_all">Тестировать все</string>
++    <string name="settings_proxy_auto_switch">Переключитесь на рабочий прокси</string>
++    <string name="settings_proxy_auto_switch_summary">Когда используемый прокси перестает подключаться, используйте самый быстрый из других прокси-серверов на каждом аккаунте.</string>
++    <string name="settings_double_tap_react">реагировать</string>
++    <string name="settings_double_tap_reply">Ответить</string>
++    <string name="settings_double_tap_nothing">Ничего.</string>
++    <string name="settings_privacy_screen">Конфиденциальный экран</string>
++    <string name="settings_privacy_screen_summary">Блюры сообщения и фотографии в чате, пока вы не нажмете один, для чтения публично</string>
++    <string name="settings_share_phone_number">Поделитесь своим номером телефона с новыми контактами</string>
++    <string name="settings_share_phone_number_summary">Когда вы добавляете кого-то, они могут видеть ваш номер. Вы все равно можете изменить это в форме каждого контакта.</string>
++    <string name="settings_birthdays_row">Дни рождения</string>
++    <string name="settings_birthdays_row_summary">В этот день в верхней части списка контактов показывают дни рождения ваших контактов.</string>
++    <string name="settings_clean_links">Удалить отслеживание из ссылок</string>
++    <string name="settings_clean_links_summary">Ссылки, которые вы отправляете и открываете, теряют части, которые сообщают только о сайтах, откуда вы пришли, например utm_source.</string>
++    <string name="settings_send_typing_status">Отправить сообщение Typing Status</string>
++    <string name="settings_send_typing_status_summary">Другие в чате видят, когда вы печатаете, записываете голосовое или круглое видеосообщение или отправляете фотографию или файл.</string>
++    <string name="settings_incognito_keyboard">Клавиатура инкогнито</string>
++    <string name="settings_incognito_keyboard_summary">Попросите клавиатуру не учиться у того, что вы вводите yeчатТайные чаты всегда спрашивают.</string>
++    <string name="settings_drafts_button">Кнопка черновика</string>
++    <string name="settings_drafts_button_summary">Показывает кнопку для ваших неотправленных сообщений в верхней части чатов</string>
++    <string name="settings_catch_up">Догнать</string>
++    <string name="settings_catch_up_summary">Предложения для просмотра ваших непрочитанных чатов по одному за раз, в верхней части чатов</string>
++    <string name="settings_unanswered_button">Кнопка без ответа</string>
++    <string name="settings_cleanup">Предложения по уборке</string>
++    <string name="settings_cleanup_summary">Чаты, которые вы не открывали какое-то время, по одному за раз</string>
++    <string name="settings_cleanup_switch">Предлагаю чат для очистки</string>
++    <string name="settings_cleanup_switch_summary">Чаты, которые ты не открывал на этом телефоне какое-то время, чтобы отключить, архивировать или оставить.</string>
++    <string name="settings_cleanup_months">Не открыт для</string>
++    <plurals name="settings_cleanup_months_choice">
++        <item quantity="one">%d месяц</item>
++        <item quantity="other">%d месяцы</item>
++    </plurals>
++    <string name="settings_cleanup_suggestion">Предлагаемый</string>
++    <string name="settings_cleanup_last_opened">Последний раз открывали %1$s</string>
++    <string name="settings_cleanup_not_opened_since">Не открыли с тех пор %1$s</string>
++    <plurals name="settings_cleanup_remaining">
++        <item quantity="one">%d Больше после этого</item>
++        <item quantity="other">%d Больше после этого</item>
++    </plurals>
++    <string name="settings_cleanup_mute">Отключить звук</string>
++    <string name="settings_cleanup_archive">Архив</string>
++    <string name="settings_cleanup_leave">Оставить</string>
++    <string name="settings_cleanup_not_now">Не сейчас</string>
++    <string name="settings_cleanup_leave_title">Оставить %1$s?</string>
++    <string name="settings_cleanup_leave_group">Вы покинете группу, и она оставит ваш список чатов.</string>
++    <string name="settings_cleanup_leave_channel">Вы покинете канал, и он оставит ваш список чатов.</string>
++    <string name="settings_cleanup_muted">приглушенный</string>
++    <string name="settings_cleanup_archived">Архивировано</string>
++    <string name="settings_cleanup_left">Левый</string>
++    <string name="settings_cleanup_none">Нечего убирать</string>
++    <string name="settings_cleanup_none_body">Чаты показывают здесь, как только вы не открыли их на этом телефоне в течение выбранного времени.</string>
++    <string name="settings_daily_digest">Ежедневный дайджест</string>
++    <string name="settings_daily_digest_summary">Каждое утро вы получаете одно тихое уведомление с непрочитанными сообщениями, упоминаниями и напоминаниями о дне.</string>
++    <string name="settings_daily_digest_time">Время</string>
++    <string name="settings_unanswered_button_summary">Показывает кнопку в верхней части чата для людей, которые все еще ждут вашего ответа</string>
++    <string name="settings_unanswered_after">Неотвеченный после</string>
++    <string name="settings_unanswered_after_summary">Как долго частный чат ждет вашего ответа, прежде чем он появится</string>
++    <plurals name="settings_unanswered_days">
++        <item quantity="one">%d день</item>
++        <item quantity="other">%d дни</item>
++    </plurals>
++    <string name="settings_compact_chat_list">Компактный список чатов</string>
++    <string name="settings_compact_chat_list_summary">Меньшие картинки и нижние ряды, поэтому больше чатов подходят</string>
++    <string name="settings_notes_and_names">Заметки и имена на этом телефоне</string>
++    <string name="settings_notes_and_names_summary">Ваши собственные имена и личные заметки для групп, каналов, ботов и людей, которые не являются вашими контактами. Telegram Никогда не видел их</string>
++    <string name="settings_muted_words">Затуманенные слова</string>
++    <string name="settings_muted_words_summary">Сообщения группы Collapse со словами, которые вы выбираете</string>
++    <string name="settings_muted_words_switch">Сообщения с коллапсом с приглушенными словами</string>
++    <string name="settings_muted_words_switch_summary">Никогда не отправляйте свои сообщения, те, которые упоминают или отвечают вам, каналы или рекламу.</string>
++    <string name="settings_muted_words_matching">Сопоставляет целые слова, в любом случае письма, с акцентами или без них, а также в тексте на китайском, японском, тайском и других сценариях, написанных без пробелов. Нажатие на обвалившееся сообщение показывает его. Только этот телефон сохраняет эти слова и ваши резервные копии.</string>
++    <string name="settings_folder_tab_counters">Непрочитанные счетчики</string>
++    <string name="settings_folder_tab_counters_summary">Показывает, сколько чатов не прочитано на каждой вкладке папки</string>
++</resources>
