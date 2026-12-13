@@ -413,10 +413,10 @@ index 8943013..239a0cf 100644
      fun parametersProvider(provider: AndroidTdlibParametersProvider): TdlibParametersProvider
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
 new file mode 100644
-index 0000000..e754ce7
+index 0000000..3d07f43
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
-@@ -0,0 +1,854 @@
+@@ -0,0 +1,864 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -912,6 +912,16 @@ index 0000000..e754ce7
 +        return person
 +    }
 +
++    @Synchronized fun usernameIsAvailable(username: String): Boolean {
++        require(handlePattern.matches(username))
++        return try {
++            authorized("GET", "/v1/users/$username")
++            false
++        } catch (error: Failure) {
++            if (error.status == 404) true else throw error
++        }
++    }
++
 +    private fun rememberRecent(username: String) {
 +        val old = account.items("recent")
 +        val next = JSONArray().put(username)
@@ -1378,10 +1388,10 @@ index 0000000..4c25c6e
 +}.orEmpty()
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
 new file mode 100644
-index 0000000..9cf1118
+index 0000000..8c68e61
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
-@@ -0,0 +1,455 @@
+@@ -0,0 +1,486 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -1432,6 +1442,7 @@ index 0000000..9cf1118
 +        scope.launch {
 +            lock.withLock {
 +                snapshot = runCatching { relay.restore() }.getOrNull()
++                snapshot?.let { emitIdentity(it.me) }
 +                setAuth(if (snapshot == null) TdApi.AuthorizationStateWaitPhoneNumber() else TdApi.AuthorizationStateReady())
 +            }
 +            while (isActive) {
@@ -1503,6 +1514,7 @@ index 0000000..9cf1118
 +    private suspend fun publish(view: AccountView) {
 +        val old = snapshot
 +        snapshot = view
++        if (old?.me != view.me) emitIdentity(view.me)
 +        val before = old?.chats.orEmpty().associateBy { it.profileId }
 +        for (chat in view.chats.filter { it.profileId > 0 }) {
 +            val id = chat.profileId.toLong()
@@ -1543,9 +1555,16 @@ index 0000000..9cf1118
 +        }
 +    }
 +
++    private suspend fun emitIdentity(person: Person) {
++        val id = person.id.toLong()
++        if (id <= 0L) return
++        events.emit(TdApi.UpdateOption("my_id", TdApi.OptionValueInteger(id)))
++        events.emit(TdApi.UpdateUser(userFor(id, person.username, person, media)))
++    }
++
 +    private suspend fun emitChat(view: AccountView, id: Long, handle: String, chat: Conversation?) {
 +        val person = view.people[handle]
-+        events.emit(TdApi.UpdateUser(userFor(id, handle, person)))
++        events.emit(TdApi.UpdateUser(userFor(id, handle, person, media)))
 +        events.emit(TdApi.UpdateNewChat(view.chatFor(id, handle, chat, media)))
 +    }
 +
@@ -1581,8 +1600,30 @@ index 0000000..9cf1118
 +        }
 +        if (view == null) return TdApi.Error(401, "MAIN sign-in required")
 +        return when (function) {
-+            is TdApi.GetMe -> userFor(view.me.id.toLong(),view.me.username,view.me)
-+            is TdApi.GetUser -> view.userFor(function.userId)
++            is TdApi.GetMe -> userFor(view.me.id.toLong(),view.me.username,view.me,media)
++            is TdApi.GetOption -> if (function.name == "my_id") {
++                TdApi.OptionValueInteger(view.me.id.toLong())
++            } else {
++                TdApi.OptionValueEmpty()
++            }
++            is TdApi.SetName -> {
++                publish(relay.nickname(listOf(function.firstName, function.lastName).filter(String::isNotBlank).joinToString(" ")))
++                TdApi.Ok()
++            }
++            is TdApi.SetUsername -> {
++                val username = normalize(function.username)
++                if (!handlePattern.matches(username)) return TdApi.Error(400, "Invalid username")
++                publish(relay.username(username))
++                TdApi.Ok()
++            }
++            is TdApi.CheckChatUsername -> {
++                val username = normalize(function.username)
++                if (!handlePattern.matches(username)) return TdApi.CheckChatUsernameResultUsernameInvalid()
++                if (username == view.me.username) return TdApi.CheckChatUsernameResultOk()
++                if (relay.usernameIsAvailable(username)) TdApi.CheckChatUsernameResultOk()
++                else TdApi.CheckChatUsernameResultUsernameOccupied()
++            }
++            is TdApi.GetUser -> view.userFor(function.userId, media)
 +            is TdApi.GetUserFullInfo -> {
 +                if (view.handleFor(function.userId) == null) return TdApi.Error(404, "User unavailable")
 +                TdApi.UserFullInfo()
@@ -1839,13 +1880,14 @@ index 0000000..9cf1118
 +}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt
 new file mode 100644
-index 0000000..81f6977
+index 0000000..6861d52
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt
-@@ -0,0 +1,81 @@
+@@ -0,0 +1,116 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
++import android.graphics.Bitmap
 +import java.io.File
 +import org.drinkless.tdlib.TdApi
 +
@@ -1854,6 +1896,8 @@ index 0000000..81f6977
 +    private val cache = File(context.cacheDir, "main-media-$slot")
 +    private val files = mutableMapOf<Int, Attachment>()
 +    private val ids = mutableMapOf<String, Int>()
++    private val avatarIds = mutableMapOf<String, Int>()
++    private val avatars = mutableMapOf<Int, String>()
 +    private var nextId = 1
 +
 +    fun content(message: Message, caption: TdApi.FormattedText): TdApi.MessageContent? {
@@ -1878,20 +1922,37 @@ index 0000000..81f6977
 +        return TdApi.MessageDocument(TdApi.Document(name, mime, null, null, file), caption)
 +    }
 +
-+    fun file(id: Int): TdApi.File? = files[id]?.let { describe(id, it) }
++    fun avatar(username: String): TdApi.File {
++        require(handlePattern.matches(username))
++        val id = avatarIds.getOrPut(username) {
++            val created = nextId++
++            avatars[created] = username
++            created
++        }
++        return describe(id, "avatar-$username.png", 0)
++    }
++
++    fun file(id: Int): TdApi.File? = files[id]?.let { describe(id, it) } ?: avatars[id]?.let(::avatar)
 +
 +    fun fetch(id: Int): TdApi.File? {
++        avatars[id]?.let { username ->
++            val target = File(cache, "avatar-$username.png")
++            if (!target.isFile) {
++                val bitmap = loadAvatar(username) ?: return null
++                try {
++                    cacheFile(target) { file ->
++                        file.outputStream().use { output -> check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)) }
++                    }
++                } finally {
++                    bitmap.recycle()
++                }
++            }
++            return avatar(username)
++        }
 +        val attachment = files[id] ?: return null
 +        val destination = cached(attachment)
 +        if (!destination.isFile) {
-+            check(cache.isDirectory || cache.mkdirs())
-+            val incomplete = File.createTempFile("download-", ".tmp", cache)
-+            try {
-+                relay.openMedia(attachment.message, incomplete)
-+                check(incomplete.renameTo(destination)) { "Не удалось сохранить вложение." }
-+            } finally {
-+                incomplete.delete()
-+            }
++            cacheFile(destination) { relay.openMedia(attachment.message, it) }
 +        }
 +        return describe(id, attachment)
 +    }
@@ -1899,21 +1960,36 @@ index 0000000..81f6977
 +    fun reset() {
 +        files.clear()
 +        ids.clear()
++        avatars.clear()
++        avatarIds.clear()
 +        cache.deleteRecursively()
++    }
++
++    private fun cacheFile(destination: File, write: (File) -> Unit) {
++        check(cache.isDirectory || cache.mkdirs())
++        val incomplete = File.createTempFile("download-", ".tmp", cache)
++        try {
++            write(incomplete)
++            check(incomplete.renameTo(destination)) { "Не удалось сохранить файл." }
++        } finally {
++            incomplete.delete()
++        }
 +    }
 +
 +    private fun cached(attachment: Attachment) = File(cache, attachment.key)
 +
-+    private fun describe(id: Int, attachment: Attachment): TdApi.File {
-+        val local = cached(attachment)
++    private fun describe(id: Int, attachment: Attachment): TdApi.File =
++        describe(id, attachment.key, attachment.message.media?.optLong("size") ?: 0L)
++
++    private fun describe(id: Int, key: String, declared: Long): TdApi.File {
++        val local = File(cache, key)
 +        val done = local.isFile
-+        val declared = attachment.message.media?.optLong("size") ?: 0L
 +        val available = if (done) local.length() else 0L
 +        val path = if (done) local.absolutePath else ""
 +        return TdApi.File(
 +            id, declared, declared,
 +            TdApi.LocalFile(path, true, done, false, done, 0, available, available),
-+            TdApi.RemoteFile(attachment.key, attachment.key, false, true, declared),
++            TdApi.RemoteFile(key, key, false, true, declared),
 +        )
 +    }
 +
@@ -1926,15 +2002,15 @@ index 0000000..81f6977
 +}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
 new file mode 100644
-index 0000000..e9f0142
+index 0000000..13e685b
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
-@@ -0,0 +1,131 @@
+@@ -0,0 +1,139 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import org.drinkless.tdlib.TdApi
 +
-+internal fun userFor(id: Long, handle: String, person: Person?): TdApi.User = TdApi.User().apply {
++internal fun userFor(id: Long, handle: String, person: Person?, media: MainRelayMedia): TdApi.User = TdApi.User().apply {
 +    this.id = id
 +    firstName = person?.title ?: "@$handle"
 +    lastName = ""
@@ -1949,6 +2025,10 @@ index 0000000..e9f0142
 +    type = TdApi.UserTypeRegular()
 +    languageCode = ""
 +    profileAccentColorId = -1
++    profilePhoto = person?.takeIf { it.avatar }?.let {
++        val file = media.avatar(it.username)
++        TdApi.ProfilePhoto(file.id.toLong(), file, file, null, false, false)
++    }
 +}
 +
 +internal fun AccountView.handleFor(id: Long): String? =
@@ -1956,8 +2036,8 @@ index 0000000..e9f0142
 +        ?: people.values.firstOrNull { it.id.toLong() == id }?.username
 +        ?: me.username.takeIf { me.id.toLong() == id }
 +
-+internal fun AccountView.userFor(id: Long): TdApi.Object = handleFor(id)?.let {
-+    userFor(id,it,people[it] ?: me.takeIf { person -> person.id.toLong() == id })
++internal fun AccountView.userFor(id: Long, media: MainRelayMedia): TdApi.Object = handleFor(id)?.let {
++    userFor(id,it,people[it] ?: me.takeIf { person -> person.id.toLong() == id },media)
 +} ?: TdApi.Error(404,"User unavailable")
 +
 +internal fun AccountView.getChat(id: Long, media: MainRelayMedia): TdApi.Object = handleFor(id)?.let { handle ->
@@ -1968,6 +2048,10 @@ index 0000000..e9f0142
 +    this.id = id
 +    type = TdApi.ChatTypePrivate(id)
 +    title = people[handle]?.title ?: "@$handle"
++    photo = people[handle]?.takeIf { it.avatar }?.let {
++        val file = media.avatar(it.username)
++        TdApi.ChatPhotoInfo(file, file, null, false, false)
++    }
 +    notificationSettings = TdApi.ChatNotificationSettings()
 +    permissions = TdApi.ChatPermissions().apply {
 +        canSendBasicMessages = true
