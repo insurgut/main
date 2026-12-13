@@ -24,9 +24,10 @@ func TestChatActivityIsPrivateAndExpires(t *testing.T) {
 	alice, _ := f.signup("alice", "")
 	bob, _ := f.signup("bob", "")
 	eve, _ := f.signup("evelyn", "")
+	var sent message
 	f.request("POST", "/v1/messages", alice, outgoingMessage{
 		Recipient: "bob", ClientID: "2753779a-df80-4c24-9eaf-f53cf963b4ce", Ciphertext: []byte("encrypted fixture"),
-	}, http.StatusCreated, nil)
+	}, http.StatusCreated, &sent)
 	f.request("PUT", "/v1/chats/alice/typing", eve, map[string]bool{"active": true}, http.StatusNotFound, nil)
 	f.request("PUT", "/v1/chats/alice/unread", bob, map[string]bool{"active": true}, http.StatusNoContent, nil)
 	f.request("PUT", "/v1/chats/bob/typing", alice, map[string]bool{"active": true}, http.StatusNoContent, nil)
@@ -40,6 +41,11 @@ func TestChatActivityIsPrivateAndExpires(t *testing.T) {
 	if !recipient.Typing || len(recipient.Unread) != 1 || recipient.Unread[0] != "alice" ||
 		sender.Typing || len(sender.Unread) != 0 {
 		t.Fatalf("recipient=%+v sender=%+v", recipient, sender)
+	}
+	f.request("PUT", "/v1/chats/alice/read", bob, map[string]int64{"seq": sent.Seq}, http.StatusNoContent, nil)
+	f.request("GET", "/v1/chats/state?peer=alice", bob, nil, 200, &recipient)
+	if len(recipient.Unread) != 0 {
+		t.Fatalf("marking read did not clear unread: %+v", recipient)
 	}
 	f.tick.Add(10)
 	f.request("PUT", "/v1/chats/alice/unread", bob, map[string]bool{"active": false}, http.StatusNoContent, nil)

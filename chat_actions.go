@@ -142,5 +142,7 @@ func (s *service) setChatActivity(w http.ResponseWriter, r *http.Request, activi
 		internal(w, err)
 		return
 	}
+	s.notify(owner)
+	s.notify(peer)
 	w.WriteHeader(http.StatusNoContent)
 }

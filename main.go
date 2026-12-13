@@ -955,7 +955,7 @@ type keyBundle struct {
 }
 
 func validKey(key publicKey, signed bool) bool {
-	if key.ID < 0 || key.ID > 2147483647 || len(key.Key) < 16 || len(key.Key) > 4096 {
+	if key.ID <= 0 || key.ID > 2147483647 || len(key.Key) < 16 || len(key.Key) > 4096 {
 		return false
 	}
 	if signed {
@@ -978,13 +978,15 @@ func (s *service) putKeys(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400, "invalid_bundle")
 		return
 	}
-	seen := make(map[int64]bool)
+	seen, seenPQ := make(map[int64]bool), make(map[int64]bool)
 	for _, pair := range bundle.OneTime {
-		if !validKey(pair.Curve, false) || !validKey(pair.PQ, true) || pair.PQ.ID == bundle.LastResort.ID || seen[pair.Curve.ID] {
+		if !validKey(pair.Curve, false) || !validKey(pair.PQ, true) || pair.PQ.ID == bundle.LastResort.ID ||
+			seen[pair.Curve.ID] || seenPQ[pair.PQ.ID] {
 			reject(w, 400, "invalid_prekey")
 			return
 		}
 		seen[pair.Curve.ID] = true
+		seenPQ[pair.PQ.ID] = true
 	}
 	pending := bundle.OneTime
 	bundle.OneTime = nil
@@ -1396,16 +1398,34 @@ func (s *service) markManyChatsRead(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	_, err = s.db.ExecContext(r.Context(), `INSERT INTO chat_reads(owner,peer,seq)
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(r.Context(), `INSERT INTO chat_reads(owner,peer,seq)
 		SELECT receiver.id,sender.id,max(m.seq) FROM messages m
 		JOIN profiles receiver ON receiver.owner=m.recipient JOIN profiles sender ON sender.owner=m.sender
 		WHERE m.recipient=? AND m.seq IN (SELECT value FROM json_each(?))
 		GROUP BY receiver.id,sender.id
 		ON CONFLICT(owner,peer) DO UPDATE SET seq=max(seq,excluded.seq)`, owner, string(data))
+	if err == nil {
+		_, err = tx.ExecContext(r.Context(), `DELETE FROM chat_unread
+			WHERE owner=(SELECT id FROM profiles WHERE owner=?)
+			AND peer IN (
+				SELECT sender.id FROM messages m JOIN profiles sender ON sender.owner=m.sender
+				WHERE m.recipient=? AND m.seq IN (SELECT value FROM json_each(?))
+			)`, owner, owner, string(data))
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
 	if err != nil {
 		internal(w, err)
 		return
 	}
+	s.notify(owner)
 	w.WriteHeader(204)
 }
 
@@ -1503,7 +1523,13 @@ func (s *service) markChatRead(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400, "invalid_read_marker")
 		return
 	}
-	result, err := s.db.ExecContext(r.Context(), `
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(r.Context(), `
 		INSERT INTO chat_reads(owner,peer,seq)
 		SELECT receiver.id,sender.id,m.seq FROM messages m
 		JOIN profiles receiver ON receiver.owner=m.recipient JOIN profiles sender ON sender.owner=m.sender
@@ -1517,6 +1543,18 @@ func (s *service) markChatRead(w http.ResponseWriter, r *http.Request) {
 		reject(w, 404, "message_unavailable")
 		return
 	}
+	if _, err = tx.ExecContext(r.Context(), `DELETE FROM chat_unread
+		WHERE owner=(SELECT id FROM profiles WHERE owner=?)
+		AND peer=(SELECT id FROM profiles WHERE owner=?)
+	`, owner, peer); err != nil {
+		internal(w, err)
+		return
+	}
+	if err = tx.Commit(); err != nil {
+		internal(w, err)
+		return
+	}
+	s.notify(owner)
 	w.WriteHeader(204)
 }
 
@@ -2609,7 +2647,17 @@ func (s *service) setProfileStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	in.Emoji = strings.TrimSpace(in.Emoji)
-	if (in.Mode != "auto" && in.Mode != "dnd" && in.Mode != "emoji") || (in.Mode == "emoji" && (in.Emoji == "" || len([]rune(in.Emoji)) > 4)) {
+	if in.Mode != "auto" && in.Mode != "dnd" && in.Mode != "emoji" {
+		reject(w, 400, "invalid_status")
+		return
+	}
+	if strings.ContainsFunc(in.Emoji, func(c rune) bool { return unicode.IsControl(c) || unicode.In(c, unicode.Cf) }) {
+		reject(w, 400, "invalid_status")
+		return
+	}
+	if in.Mode != "emoji" {
+		in.Emoji = ""
+	} else if in.Emoji == "" || len([]rune(in.Emoji)) > 4 {
 		reject(w, 400, "invalid_status")
 		return
 	}
@@ -2658,7 +2706,7 @@ func (s *service) setUsername(w http.ResponseWriter, r *http.Request) {
 		reject(w, 409, "username_unavailable")
 		return
 	}
-	updates := []string{"UPDATE profiles SET owner=? WHERE owner=?", "UPDATE enrollments SET name=? WHERE name=?", "UPDATE sessions SET owner=? WHERE owner=?", "UPDATE android_keys SET owner=? WHERE owner=?", "UPDATE login_steps SET owner=? WHERE owner=?", "UPDATE profile_details SET owner=? WHERE owner=?", "UPDATE profile_appearance SET owner=? WHERE owner=?", "UPDATE profile_layout SET owner=? WHERE owner=?", "UPDATE profile_status SET owner=? WHERE owner=?", "UPDATE android_keys_v3 SET owner=? WHERE owner=?", "UPDATE bundles SET owner=? WHERE owner=?", "UPDATE prekeys SET owner=? WHERE owner=?", "UPDATE files SET owner=? WHERE owner=?", "UPDATE files SET recipient=? WHERE recipient=?", "UPDATE messages SET sender=? WHERE sender=?", "UPDATE messages SET recipient=? WHERE recipient=?"}
+	updates := []string{"UPDATE profiles SET owner=? WHERE owner=?", "UPDATE enrollments SET name=? WHERE name=?", "UPDATE sessions SET owner=? WHERE owner=?", "UPDATE android_keys SET owner=? WHERE owner=?", "UPDATE login_steps SET owner=? WHERE owner=?", "UPDATE profile_details SET owner=? WHERE owner=?", "UPDATE profile_appearance SET owner=? WHERE owner=?", "UPDATE profile_layout SET owner=? WHERE owner=?", "UPDATE profile_status SET owner=? WHERE owner=?", "UPDATE android_keys_v3 SET owner=? WHERE owner=?", "UPDATE bundles SET owner=? WHERE owner=?", "UPDATE prekeys SET owner=? WHERE owner=?", "UPDATE files SET owner=? WHERE owner=?", "UPDATE files SET recipient=? WHERE recipient=?", "UPDATE messages SET sender=? WHERE sender=?", "UPDATE messages SET recipient=? WHERE recipient=?", "UPDATE message_changes SET sender=? WHERE sender=?", "UPDATE message_changes SET recipient=? WHERE recipient=?"}
 	for _, q := range updates {
 		if _, err = tx.ExecContext(r.Context(), q, next, old); err != nil {
 			internal(w, err)
