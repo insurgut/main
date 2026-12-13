@@ -38,6 +38,9 @@ type rtcCall struct {
 	created, changed          int64
 	callerSeen, recipientSeen int64
 	offer, answer             bool
+	audioRelay                bool
+	audioPeers                map[int64]*callAudioPipe
+	audioDone                 chan struct{}
 	signals                   []rtcCallSignal
 }
 type rtcCallView struct {
@@ -61,6 +64,7 @@ func (s *service) bindCallRoutes(route func(string, http.HandlerFunc)) {
 	route("GET /v1/calls", s.authorize(s.handleCallPoll))
 	route("POST /v1/calls", s.authorize(s.handleCallStart))
 	route("POST /v1/calls/{id}", s.authorize(s.handleCallAction))
+	route("GET /v1/calls/{id}/audio", s.authorize(s.handleCallAudio))
 }
 func (s *service) rtcAccount(r *http.Request) (callAccount, error) {
 	sess := active(r)
@@ -71,6 +75,7 @@ func (s *service) rtcAccount(r *http.Request) (callAccount, error) {
 }
 
 func (c *rtcCall) finish(now int64) {
+	c.stopAudio()
 	c.state, c.changed, c.signals = "ended", now, nil
 }
 func (b *callBroker) finish(c *rtcCall, now int64) {
@@ -320,13 +325,14 @@ func (s *service) handleCallAction(w http.ResponseWriter, r *http.Request) {
 			b.reap(now)
 		}
 	case "signal":
+		audioType := in.Type == "audio_offer" || in.Type == "audio_answer"
 		if c.state != "active" || len(c.signals) >= maxCallSignals {
 			reject(w, 409, "call_state")
 			return
 		}
 		switch in.Type {
-		case "offer":
-			if p.ID != c.caller.ID || len(in.Data) > 24<<10 || !strings.HasPrefix(in.Data, "v=0") {
+		case "offer", "audio_offer":
+			if p.ID != c.caller.ID || len(in.Data) > 24<<10 || (!audioType && !strings.HasPrefix(in.Data, "v=0")) || (audioType && !validAudioKeyPacket(in.Data)) {
 				reject(w, 400, "invalid_signal")
 				return
 			}
@@ -339,8 +345,9 @@ func (s *service) handleCallAction(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			c.offer = true
-		case "answer":
-			if p.ID != c.recipient.ID || !c.offer || len(in.Data) > 24<<10 || !strings.HasPrefix(in.Data, "v=0") {
+			c.audioRelay = audioType
+		case "answer", "audio_answer":
+			if p.ID != c.recipient.ID || !c.offer || c.audioRelay != audioType || len(in.Data) > 24<<10 || (!audioType && !strings.HasPrefix(in.Data, "v=0")) || (audioType && !validAudioKeyPacket(in.Data)) {
 				reject(w, 400, "invalid_signal")
 				return
 			}
@@ -354,7 +361,7 @@ func (s *service) handleCallAction(w http.ResponseWriter, r *http.Request) {
 			}
 			c.answer = true
 		case "ice":
-			if len(in.Data) == 0 || len(in.Data) > 2048 {
+			if c.audioRelay || len(in.Data) == 0 || len(in.Data) > 2048 {
 				reject(w, 400, "invalid_signal")
 				return
 			}

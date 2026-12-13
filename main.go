@@ -331,7 +331,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.4.2"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.4.3"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -1518,6 +1518,7 @@ func (s *service) putChatFolders(w http.ResponseWriter, r *http.Request) {
 		reject(w, 409, "folder_revision_conflict")
 		return
 	}
+	s.notify(owner)
 	write(w, 200, settings)
 }
 
@@ -1568,6 +1569,7 @@ func (s *service) markChatRead(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.notify(owner)
+	s.notify(peer)
 	w.WriteHeader(204)
 }
 
@@ -1588,7 +1590,7 @@ func (s *service) setReaction(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400, "invalid_reaction")
 		return
 	}
-	s.changeChatMessageState(w, r, func(ctx context.Context, tx *sql.Tx, owner, _ int64, seq int64) error {
+	s.changeChatMessageState(w, r, true, func(ctx context.Context, tx *sql.Tx, owner, _ int64, seq int64) error {
 		var err error
 		if *in.Emoji == "" {
 			_, err = tx.ExecContext(ctx, `DELETE FROM chat_reactions WHERE seq=? AND owner=?`, seq, owner)
@@ -1611,7 +1613,7 @@ func (s *service) setMessagePin(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400, "invalid_pin")
 		return
 	}
-	s.changeChatMessageState(w, r, func(ctx context.Context, tx *sql.Tx, owner, peer, seq int64) error {
+	s.changeChatMessageState(w, r, false, func(ctx context.Context, tx *sql.Tx, owner, peer, seq int64) error {
 		var err error
 		if *in.Pinned {
 			_, err = tx.ExecContext(ctx, `INSERT INTO chat_pins(owner,peer,seq) VALUES(?,?,?)
@@ -1623,7 +1625,7 @@ func (s *service) setMessagePin(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *service) changeChatMessageState(w http.ResponseWriter, r *http.Request, change func(context.Context, *sql.Tx, int64, int64, int64) error) {
+func (s *service) changeChatMessageState(w http.ResponseWriter, r *http.Request, shared bool, change func(context.Context, *sql.Tx, int64, int64, int64) error) {
 	ctx, owner := r.Context(), active(r).owner
 	if !s.limit(w, r, "chat-state:"+owner, 240, 60) {
 		return
@@ -1640,11 +1642,12 @@ func (s *service) changeChatMessageState(w http.ResponseWriter, r *http.Request,
 	}
 	defer tx.Rollback()
 	var ownerID, peerID int64
+	var peer string
 	err = tx.QueryRowContext(ctx, `
-		SELECT p.id, other.id FROM messages m JOIN profiles p ON p.owner=?
+		SELECT p.id, other.id, other.owner FROM messages m JOIN profiles p ON p.owner=?
 		JOIN profiles other ON other.owner=CASE WHEN m.sender=p.owner THEN m.recipient ELSE m.sender END
 		LEFT JOIN message_versions v ON v.seq=m.seq
-		WHERE m.seq=? AND (m.sender=p.owner OR m.recipient=p.owner) AND coalesce(v.deleted,0)=0`, owner, seq).Scan(&ownerID, &peerID)
+		WHERE m.seq=? AND (m.sender=p.owner OR m.recipient=p.owner) AND coalesce(v.deleted,0)=0`, owner, seq).Scan(&ownerID, &peerID, &peer)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "message_unavailable")
 		return
@@ -1658,6 +1661,10 @@ func (s *service) changeChatMessageState(w http.ResponseWriter, r *http.Request,
 	if err != nil {
 		internal(w, err)
 		return
+	}
+	s.notify(owner)
+	if shared {
+		s.notify(peer)
 	}
 	w.WriteHeader(204)
 }
