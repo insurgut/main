@@ -6,6 +6,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -269,13 +270,6 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         }
     }
 
-    val picker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if(uri!=null) run { view=withContext(Dispatchers.IO){client.avatar(uri)}; avatarStamp++ }
-    }
-    val backgroundPicker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        if(uri!=null) run { view=withContext(Dispatchers.IO){client.profileBackground(uri)}; backgroundStamp++ }
-    }
-
     var mediaTarget by rememberSaveable { mutableStateOf("") }
     var mediaPreview by remember { mutableStateOf<Message?>(null) }
     var pendingMedia by remember { mutableStateOf<Uri?>(null) }
@@ -439,17 +433,25 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                 currentPage=="profile" -> {
                     val person=if(peer==view?.me?.username)view?.me else view?.people?.get(peer)
                     if(person!=null) UserProfile(
-                        person=person, avatar=visibleAvatar(person.username,avatarStamp), background=visibleBackground(person.username,backgroundStamp),
+                        person=person, avatar=visibleAvatar(person.username,avatarStamp), savedBackground=visibleBackground(person.username,backgroundStamp),
                         own=person.username==view?.me?.username, busy=busy, back=::returnBack,
                         message=if(person.username==view?.me?.username)null else { {openChat(person.username)} },
-                        pickAvatar={picker.launch("image/*")}, pickBackground={backgroundPicker.launch("image/*")},
-                        removeBackground={run{view=withContext(Dispatchers.IO){client.profileBackground(null)};backgroundStamp++}},
-                        saveProfile={name,handle,ax,ay,nx,ny,ux,uy->run{
-                            var updated=view
-                            if(name.trim()!=person.nickname)updated=withContext(Dispatchers.IO){client.nickname(name)}
-                            if(normalize(handle)!=person.username)updated=withContext(Dispatchers.IO){client.username(handle)}
-                            updated=withContext(Dispatchers.IO){client.profileLayout(ax,ay,nx,ny,ux,uy)}
-                            view=updated;peer=updated.me.username
+                        saveProfile={name,handle,ax,ay,nx,ny,ux,uy,newAvatar,backgroundChanged,newBackground,onSaved->run{
+                            if(normalize(handle)!=person.username){
+                                view=withContext(Dispatchers.IO){client.username(handle)}
+                                peer=view?.me?.username ?: peer
+                            }
+                            if(name.trim()!=person.nickname) view=withContext(Dispatchers.IO){client.nickname(name)}
+                            view=withContext(Dispatchers.IO){client.profileLayout(ax,ay,nx,ny,ux,uy)}
+                            if(newAvatar!=null){
+                                view=withContext(Dispatchers.IO){client.avatar(newAvatar)}
+                                avatarStamp++
+                            }
+                            if(backgroundChanged){
+                                view=withContext(Dispatchers.IO){client.profileBackground(newBackground)}
+                                backgroundStamp++
+                            }
+                            onSaved()
                         }},
                     )
                 }
@@ -809,10 +811,21 @@ private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boo
  Surface(onClick=open,shape=RoundedCornerShape(22.dp),color=MaterialTheme.colorScheme.surfaceContainer){ListItem(headlineContent={Text(person.title,maxLines=1,overflow=TextOverflow.Ellipsis)},supportingContent={Text(subtitle?:"@${person.username} · ID ${person.id}",maxLines=1,overflow=TextOverflow.Ellipsis)},leadingContent={Box(Modifier.size(48.dp)){RynetAvatar(person.username,avatar,48);if(recent)Surface(Modifier.size(20.dp).align(Alignment.BottomEnd),CircleShape,MaterialTheme.colorScheme.secondaryContainer){Box(contentAlignment=Alignment.Center){Icon(Icons.Default.History,null,Modifier.size(13.dp),tint=MaterialTheme.colorScheme.onSecondaryContainer)}}}},trailingContent={if(person.online==true)Icon(Icons.Default.Circle,"В сети",Modifier.size(10.dp),tint=MaterialTheme.colorScheme.primary)},colors=ListItemDefaults.colors(containerColor=Color.Transparent),modifier=Modifier.heightIn(min=76.dp))}
 }
 
+private fun profilePreview(context:Context,uri:Uri):Bitmap? {
+ val resolver=context.contentResolver
+ val bounds=BitmapFactory.Options().apply { inJustDecodeBounds=true }
+ resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,bounds) }
+ if(bounds.outWidth<=0||bounds.outHeight<=0) return null
+ var sample=1
+ while(maxOf(bounds.outWidth,bounds.outHeight)/sample>1600) sample*=2
+ val options=BitmapFactory.Options().apply { inSampleSize=sample }
+ return resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,options) }
+}
+
 @Composable private fun UserProfile(
- person:Person, avatar:Bitmap?, background:Bitmap?, own:Boolean, busy:Boolean, back:()->Unit,
- message:(()->Unit)?, pickAvatar:()->Unit, pickBackground:()->Unit, removeBackground:()->Unit,
- saveProfile:(String,String,Float,Float,Float,Float,Float,Float)->Unit,
+ person:Person, avatar:Bitmap?, savedBackground:Bitmap?, own:Boolean, busy:Boolean, back:()->Unit,
+ message:(()->Unit)?,
+ saveProfile:(String,String,Float,Float,Float,Float,Float,Float,Uri?,Boolean,Uri?,()->Unit)->Unit,
 ){
  val eject=remember(person.username){Animatable(0f)}
  val settle=remember(person.username){Animatable(0f)}
@@ -823,9 +836,55 @@ private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boo
  var ax by remember(person.username,person.avatarX){mutableFloatStateOf(person.avatarX)};var ay by remember(person.username,person.avatarY){mutableFloatStateOf(person.avatarY)}
  var nx by remember(person.username,person.nameX){mutableFloatStateOf(person.nameX)};var ny by remember(person.username,person.nameY){mutableFloatStateOf(person.nameY)}
  var ux by remember(person.username,person.usernameX){mutableFloatStateOf(person.usernameX)};var uy by remember(person.username,person.usernameY){mutableFloatStateOf(person.usernameY)}
- val accent=remember(avatar){avatar?.let{bmp->Color(bmp.getPixel(bmp.width/2,bmp.height/2))}}
+ val context=LocalContext.current
+ val scope=rememberCoroutineScope()
+ var draftAvatar by remember { mutableStateOf<Uri?>(null) }
+ var draftAvatarBitmap by remember { mutableStateOf<Bitmap?>(null) }
+ var draftBackground by remember { mutableStateOf<Uri?>(null) }
+ var draftBackgroundBitmap by remember { mutableStateOf<Bitmap?>(null) }
+ var backgroundChanged by remember { mutableStateOf(false) }
+ var previewLoading by remember { mutableStateOf(false) }
+ var previewError by remember { mutableStateOf(false) }
+
+ fun preview(uri:Uri, onLoaded:(Bitmap)->Unit){
+  previewLoading=true
+  previewError=false
+  scope.launch {
+   try {
+    val bitmap=withContext(Dispatchers.IO){profilePreview(context,uri)}
+    if(bitmap==null) previewError=true else onLoaded(bitmap)
+   } catch (cancelled:CancellationException) {
+    throw cancelled
+   } catch (_:Exception) {
+    previewError=true
+   } finally {
+    previewLoading=false
+   }
+  }
+ }
+
+ val avatarPicker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->
+  if(editing&&uri!=null) preview(uri){draftAvatar=uri;draftAvatarBitmap=it}
+ }
+ val backgroundPicker=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->
+  if(editing&&uri!=null) preview(uri){draftBackground=uri;draftBackgroundBitmap=it;backgroundChanged=true}
+ }
+ val background=if(editing&&backgroundChanged) draftBackgroundBitmap else savedBackground
+ val displayedAvatar=if(editing) draftAvatarBitmap?:avatar else avatar
+ val accent=remember(displayedAvatar){displayedAvatar?.let{bmp->Color(bmp.getPixel(bmp.width/2,bmp.height/2))}}
  val cardWidth=(LocalConfiguration.current.screenWidthDp.dp-24.dp)
- fun cancelEdit(){editing=false;draftName=person.nickname;draftHandle=person.username;ax=person.avatarX;ay=person.avatarY;nx=person.nameX;ny=person.nameY;ux=person.usernameX;uy=person.usernameY}
+ fun closeEdit(){
+  editing=false
+  draftAvatar=null;draftAvatarBitmap=null
+  draftBackground=null;draftBackgroundBitmap=null;backgroundChanged=false
+  previewError=false
+ }
+ fun cancelEdit(){
+  closeEdit()
+  draftName=person.nickname;draftHandle=person.username
+  ax=person.avatarX;ay=person.avatarY;nx=person.nameX;ny=person.nameY;ux=person.usernameX;uy=person.usernameY
+ }
+ BackHandler(enabled=editing){if(!busy&&!previewLoading)cancelEdit()}
  LaunchedEffect(person.username){
   eject.animateTo(1f,tween(210))
   settle.animateTo(1f,spring(dampingRatio=.68f,stiffness=260f))
@@ -839,18 +898,18 @@ private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boo
     }.clip(RoundedCornerShape(32.dp))
     .background(Brush.linearGradient(listOf(accent?:MaterialTheme.colorScheme.primaryContainer,(accent?:MaterialTheme.colorScheme.tertiaryContainer).copy(alpha=.72f))))
     .height(((if(background!=null)(cardWidth*(background.height.toFloat()/background.width)).coerceIn(310.dp,430.dp)else 360.dp)-(scroll.value/7f).dp).coerceAtLeast(250.dp))
-    .clickable(enabled=editing,onClick=pickBackground)
+    .clickable(enabled=editing&&!busy&&!previewLoading,onClickLabel="Выбрать фон"){backgroundPicker.launch("image/*")}
   ){
    if(background!=null) Image(background.asImageBitmap(),null,Modifier.fillMaxSize(),contentScale=ContentScale.Crop)
    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(alpha=.08f),Color.Transparent,Color.Black.copy(alpha=.7f)))))
-   IconButton(if(editing)::cancelEdit else back,Modifier.align(Alignment.TopStart).padding(10.dp).background(Color.Black.copy(alpha=.32f),CircleShape)){
+   IconButton(if(editing)::cancelEdit else back,Modifier.align(Alignment.TopStart).padding(10.dp).background(Color.Black.copy(alpha=.32f),CircleShape),enabled=!busy&&!previewLoading){
     Icon(if(editing)Icons.Default.Close else Icons.AutoMirrored.Filled.ArrowBack,if(editing)"Отменить" else "Назад",tint=Color.White)
    }
-   if(own) IconButton({if(editing){saveProfile(draftName,draftHandle,ax,ay,nx,ny,ux,uy);editing=false}else editing=true},Modifier.align(Alignment.TopEnd).padding(10.dp).background(Color.Black.copy(alpha=.32f),CircleShape),enabled=!busy&&(!editing||handlePattern.matches(normalize(draftHandle)))){
+   if(own) IconButton({if(editing){saveProfile(draftName,draftHandle,ax,ay,nx,ny,ux,uy,draftAvatar,backgroundChanged,draftBackground,::closeEdit)}else editing=true},Modifier.align(Alignment.TopEnd).padding(10.dp).background(Color.Black.copy(alpha=.32f),CircleShape),enabled=!busy&&!previewLoading&&(!editing||handlePattern.matches(normalize(draftHandle)))){
     Icon(if(editing)Icons.Default.Done else Icons.Default.Edit,if(editing)"Сохранить" else "Изменить профиль",tint=Color.White)
    }
    Box(Modifier.align(Alignment.TopCenter).offset{IntOffset(((ax-.5f)*constraints.maxWidth).roundToInt(),(ay*constraints.maxHeight-56.dp.toPx()).roundToInt())}.then(if(editing)Modifier.pointerInput(constraints.maxWidth,constraints.maxHeight){detectDragGestures{c,d->c.consume();ax=(ax+d.x/constraints.maxWidth).coerceIn(.12f,.88f);ay=(ay+d.y/constraints.maxHeight).coerceIn(.18f,.76f)}}else Modifier)){
-    RynetAvatar(person.username,avatar,112);ProfileStatusBadge(person,Modifier.align(Alignment.BottomEnd));if(editing)FilledTonalIconButton(pickAvatar,Modifier.align(Alignment.TopEnd).size(38.dp)){Icon(Icons.Default.PhotoCamera,"Аватар")}
+    RynetAvatar(person.username,displayedAvatar,112);ProfileStatusBadge(person,Modifier.align(Alignment.BottomEnd));if(editing)FilledTonalIconButton({avatarPicker.launch("image/*")},Modifier.align(Alignment.TopEnd).size(38.dp),enabled=!busy&&!previewLoading){Icon(Icons.Default.PhotoCamera,"Аватар")}
    }
    Text(if(editing)draftName.ifBlank{"@${normalize(draftHandle)}"}else person.title,style=MaterialTheme.typography.headlineMedium,color=Color.White,maxLines=1,modifier=Modifier.align(Alignment.TopCenter).offset{IntOffset(((nx-.5f)*constraints.maxWidth).roundToInt(),(ny*constraints.maxHeight-20.dp.toPx()).roundToInt())}.then(if(editing)Modifier.pointerInput(constraints.maxWidth,constraints.maxHeight){detectDragGestures{c,d->c.consume();nx=(nx+d.x/constraints.maxWidth).coerceIn(.08f,.92f);ny=(ny+d.y/constraints.maxHeight).coerceIn(.12f,.9f)}}else Modifier))
    Text("@${if(editing)normalize(draftHandle)else person.username}",style=MaterialTheme.typography.bodyLarge,color=Color.White.copy(alpha=.82f),modifier=Modifier.align(Alignment.TopCenter).offset{IntOffset(((ux-.5f)*constraints.maxWidth).roundToInt(),(uy*constraints.maxHeight-12.dp.toPx()).roundToInt())}.then(if(editing)Modifier.pointerInput(constraints.maxWidth,constraints.maxHeight){detectDragGestures{c,d->c.consume();ux=(ux+d.x/constraints.maxWidth).coerceIn(.08f,.92f);uy=(uy+d.y/constraints.maxHeight).coerceIn(.12f,.92f)}}else Modifier))
@@ -862,7 +921,11 @@ private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boo
     if(own&&editing)RynetField(draftHandle,{draftHandle=normalize(it).take(32)},"Юзернейм",Modifier.fillMaxWidth(),icon={Icon(Icons.Default.AlternateEmail,null)},supporting="От 3 до 32 символов: a–z, 0–9 и _")
     else RynetRow("Юзернейм","@${person.username}",leading={Icon(Icons.Default.AlternateEmail,null)})
     RynetRow("Статус",when(person.status){"online"->"В сети";"dnd"->"Не беспокоить";"custom"->person.statusEmoji;else->"Не в сети"},leading={Icon(Icons.Default.Bedtime,null)})
-    if(own&&editing&&person.background)RynetRow("Удалить фон",leading={Icon(Icons.Default.Delete,null,tint=MaterialTheme.colorScheme.error)},onClick=removeBackground)
+    if(own&&editing&&(if(backgroundChanged) draftBackground!=null else person.background))
+     RynetRow("Удалить фон",leading={Icon(Icons.Default.Delete,null,tint=MaterialTheme.colorScheme.error)},onClick={
+      if(!busy&&!previewLoading){draftBackground=null;draftBackgroundBitmap=null;backgroundChanged=true}
+     })
+    if(editing&&previewError) Text("Не удалось открыть изображение",color=MaterialTheme.colorScheme.error)
     RynetRow("ID",person.id.toString(),leading={Icon(Icons.Default.Badge,null)})
    }
    message?.let{Button(it,Modifier.fillMaxWidth().heightIn(min=48.dp)){Icon(Icons.Default.Chat,null);Spacer(Modifier.width(8.dp));Text("Написать")}}
