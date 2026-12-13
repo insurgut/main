@@ -69,7 +69,12 @@ src="$upstream/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main
 mkdir -p "$w/dex"
 cd "$w"
 central=https://repo.maven.apache.org/maven2
-get() { curl --fail --retry 3 -sSL "$central/$2" -o "$1.jar"; }
+get() {
+  for mirror in https://maven-central.storage-download.googleapis.com/maven2 "$central" https://repo1.maven.org/maven2; do
+    if curl --fail --retry 2 -sSL "$mirror/$2" -o "$1.jar"; then return 0; fi
+  done
+  return 1
+}
 get compiler org/jetbrains/kotlin/kotlin-compiler-embeddable/2.3.0/kotlin-compiler-embeddable-2.3.0.jar
 get stdlib org/jetbrains/kotlin/kotlin-stdlib/2.3.0/kotlin-stdlib-2.3.0.jar
 get script org/jetbrains/kotlin/kotlin-script-runtime/2.3.0/kotlin-script-runtime-2.3.0.jar
