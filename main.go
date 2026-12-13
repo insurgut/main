@@ -63,6 +63,11 @@ CREATE INDEX IF NOT EXISTS login_steps_expiration ON login_steps(expires);
 CREATE TABLE IF NOT EXISTS profile_details (owner TEXT PRIMARY KEY REFERENCES accounts(name), nickname TEXT NOT NULL DEFAULT '', avatar BLOB);
 CREATE TABLE IF NOT EXISTS profile_appearance (owner TEXT PRIMARY KEY REFERENCES accounts(name), background BLOB, text_x REAL NOT NULL DEFAULT 0.5 CHECK(text_x BETWEEN 0 AND 1), text_y REAL NOT NULL DEFAULT 0.72 CHECK(text_y BETWEEN 0 AND 1));
 CREATE TABLE IF NOT EXISTS profile_layout (owner TEXT PRIMARY KEY REFERENCES accounts(name), avatar_x REAL NOT NULL DEFAULT 0.5, avatar_y REAL NOT NULL DEFAULT 0.34, name_x REAL NOT NULL DEFAULT 0.5, name_y REAL NOT NULL DEFAULT 0.66, username_x REAL NOT NULL DEFAULT 0.5, username_y REAL NOT NULL DEFAULT 0.78);
+CREATE TABLE IF NOT EXISTS service_migrations (id TEXT PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS profile_privacy (
+ owner TEXT PRIMARY KEY REFERENCES accounts(name), presence TEXT NOT NULL, avatar TEXT NOT NULL, background TEXT NOT NULL,
+ status TEXT NOT NULL, bio TEXT NOT NULL, calls TEXT NOT NULL, about TEXT NOT NULL DEFAULT ''
+);
 CREATE TABLE IF NOT EXISTS profile_status (owner TEXT PRIMARY KEY REFERENCES accounts(name), mode TEXT NOT NULL DEFAULT 'auto', emoji TEXT NOT NULL DEFAULT '', last_active INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS android_keys_v3 (owner TEXT PRIMARY KEY REFERENCES accounts(name), encryption TEXT NOT NULL, signature TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS presence_sessions (token BLOB PRIMARY KEY REFERENCES sessions(token) ON DELETE CASCADE, expires INTEGER NOT NULL);
@@ -127,6 +132,7 @@ type service struct {
 	now       func() time.Time
 	mu        sync.Mutex
 	listeners map[string]map[chan struct{}]struct{}
+	calls     callBroker
 }
 
 type accountContext struct{}
@@ -245,12 +251,15 @@ func openService(root, domain, origin string) (*service, error) {
 		}
 	}()
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(schema); err != nil {
+	if _, err = db.Exec(schema + storySchema); err != nil {
 		return nil, err
 	}
 	if _, err = db.Exec(`INSERT INTO profiles(id,owner)
         SELECT (SELECT COALESCE(max(id),99) FROM profiles) + row_number() OVER (ORDER BY a.rowid), a.name
         FROM accounts a WHERE NOT EXISTS(SELECT 1 FROM profiles p WHERE p.owner=a.name)`); err != nil {
+		return nil, err
+	}
+	if err = migrateProfilePrivacy(context.Background(), db); err != nil {
 		return nil, err
 	}
 	if err = os.Chmod(dbPath, 0600); err != nil {
@@ -315,12 +324,14 @@ func internal(w http.ResponseWriter, err error) {
 }
 
 func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
+	s.bindStoryRoutes(route)
+	s.bindCallRoutes(route)
 	route("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.db.PingContext(r.Context()); err != nil {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.4.1"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.4.2"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -372,6 +383,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 	route("GET /v1/encryption-keys/{identifier}", s.authorize(s.androidKey))
 	route("GET /v1/users/{identifier}", s.authorize(s.userProfile))
 	route("GET /v1/users/id/{identifier}", s.authorize(s.userProfile))
+	route("GET /v1/me/privacy", s.authorize(s.profilePrivacySettings))
 	route("PUT /v1/me/privacy", s.authorize(s.setPrivacy))
 	route("POST /v1/me/presence", s.authorize(s.heartbeat))
 	route("POST /v1/files/{username}", s.authorize(s.upload))
@@ -430,6 +442,7 @@ func main() {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				s.calls.sweep(s.stamp())
 				if err := s.sweep(ctx, false); err != nil && ctx.Err() == nil {
 					log.Print("scheduled cleanup failed")
 				}
@@ -2050,6 +2063,9 @@ func (s *service) removeFiles(ctx context.Context, ids []string) error {
 
 func (s *service) sweep(ctx context.Context, startup bool) error {
 	now := s.stamp()
+	if err := s.sweepStories(ctx, now); err != nil {
+		return err
+	}
 	_, err := s.db.ExecContext(ctx, `DELETE FROM enrollments WHERE expires<=?; DELETE FROM sessions WHERE expires<=?; DELETE FROM limits WHERE expires<=?; DELETE FROM presence_sessions WHERE expires<=?; DELETE FROM login_steps WHERE expires<=?; DELETE FROM chat_typing WHERE expires<=?`, now, now, now, now, now, now)
 	if err != nil {
 		return err
@@ -2083,26 +2099,29 @@ func (s *service) sweep(ctx context.Context, startup bool) error {
 }
 
 type profileInfo struct {
-	ID            int      `json:"id"`
-	Username      string   `json:"username"`
-	Online        *bool    `json:"online"`
-	HasChat       bool     `json:"has_chat"`
-	KeysReady     bool     `json:"keys_ready"`
-	ShowOnline    *bool    `json:"show_online,omitempty"`
-	HasPassword   *bool    `json:"has_password,omitempty"`
-	Nickname      string   `json:"nickname,omitempty"`
-	AvatarURL     string   `json:"avatar_url,omitempty"`
-	BackgroundURL string   `json:"background_url,omitempty"`
-	ProfileTextX  *float64 `json:"profile_text_x,omitempty"`
-	ProfileTextY  *float64 `json:"profile_text_y,omitempty"`
-	AvatarX       *float64 `json:"avatar_x,omitempty"`
-	AvatarY       *float64 `json:"avatar_y,omitempty"`
-	NameX         *float64 `json:"name_x,omitempty"`
-	NameY         *float64 `json:"name_y,omitempty"`
-	UsernameX     *float64 `json:"username_x,omitempty"`
-	UsernameY     *float64 `json:"username_y,omitempty"`
-	Status        string   `json:"status,omitempty"`
-	StatusEmoji   string   `json:"status_emoji,omitempty"`
+	ID            int             `json:"id"`
+	Username      string          `json:"username"`
+	Online        *bool           `json:"online"`
+	HasChat       bool            `json:"has_chat"`
+	KeysReady     bool            `json:"keys_ready"`
+	ShowOnline    *bool           `json:"show_online,omitempty"`
+	HasPassword   *bool           `json:"has_password,omitempty"`
+	Nickname      string          `json:"nickname,omitempty"`
+	AvatarURL     string          `json:"avatar_url,omitempty"`
+	BackgroundURL string          `json:"background_url,omitempty"`
+	ProfileTextX  *float64        `json:"profile_text_x,omitempty"`
+	ProfileTextY  *float64        `json:"profile_text_y,omitempty"`
+	AvatarX       *float64        `json:"avatar_x,omitempty"`
+	AvatarY       *float64        `json:"avatar_y,omitempty"`
+	NameX         *float64        `json:"name_x,omitempty"`
+	NameY         *float64        `json:"name_y,omitempty"`
+	UsernameX     *float64        `json:"username_x,omitempty"`
+	UsernameY     *float64        `json:"username_y,omitempty"`
+	Status        string          `json:"status,omitempty"`
+	StatusEmoji   string          `json:"status_emoji,omitempty"`
+	LastSeen      int64           `json:"last_seen,omitempty"`
+	About         string          `json:"about,omitempty"`
+	Privacy       *profilePrivacy `json:"privacy,omitempty"`
 }
 
 const presenceLifetime = 45
@@ -2127,8 +2146,7 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
         COALESCE(d.nickname,''),d.avatar IS NOT NULL,a.password IS NOT NULL,
         pa.background IS NOT NULL,pa.owner IS NOT NULL,COALESCE(pa.text_x,0.5),COALESCE(pa.text_y,0.72),
         pl.owner IS NOT NULL,ps.owner IS NOT NULL,COALESCE(pl.avatar_x,0.5),COALESCE(pl.avatar_y,0.34),COALESCE(pl.name_x,0.5),COALESCE(pl.name_y,0.66),COALESCE(pl.username_x,0.5),COALESCE(pl.username_y,0.78),
-        COALESCE(ps.mode,'auto'),COALESCE(ps.emoji,''),COALESCE(ps.last_active,0),
-        COALESCE((SELECT MAX(created) FROM messages WHERE recipient=p.owner),0),COALESCE((SELECT MAX(created) FROM messages WHERE sender=p.owner),0)
+        COALESCE(ps.mode,'auto'),COALESCE(ps.emoji,''),COALESCE(ps.last_active,0)
         FROM profiles p JOIN accounts a ON a.name=p.owner LEFT JOIN profile_details d ON d.owner=p.owner
         LEFT JOIN profile_appearance pa ON pa.owner=p.owner LEFT JOIN profile_layout pl ON pl.owner=p.owner LEFT JOIN profile_status ps ON ps.owner=p.owner WHERE `
 	now := s.stamp()
@@ -2150,11 +2168,11 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 	var visible, online, avatar, password, background, appearance bool
 	var textX, textY float64
 	var mode string
-	var lastActive, latestIncoming, latestOutgoing int64
+	var lastActive int64
 	var layout, statusPresent bool
 	var avatarX, avatarY, nameX, nameY, usernameX, usernameY float64
 	err := row.Scan(&reply.ID, &reply.Username, &visible, &online, &reply.HasChat, &reply.KeysReady, &reply.Nickname, &avatar, &password, &background, &appearance, &textX, &textY,
-		&layout, &statusPresent, &avatarX, &avatarY, &nameX, &nameY, &usernameX, &usernameY, &mode, &reply.StatusEmoji, &lastActive, &latestIncoming, &latestOutgoing)
+		&layout, &statusPresent, &avatarX, &avatarY, &nameX, &nameY, &usernameX, &usernameY, &mode, &reply.StatusEmoji, &lastActive)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "user_unavailable")
 		return
@@ -2163,13 +2181,35 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	if visible {
-		reply.Online = &online
+	prefs, about, err := readPrivacyRow(r.Context(), s.db, reply.Username)
+	if err != nil {
+		internal(w, err)
+		return
 	}
-	if avatar {
+	ctx := r.Context()
+	allowed := map[string]bool{}
+	for _, audience := range []string{prefs.Presence, prefs.Avatar, prefs.Background, prefs.Status, prefs.Bio} {
+		if _, exists := allowed[audience]; exists {
+			continue
+		}
+		yes, err := s.profileAudienceAllows(ctx, reply.Username, owner, audience)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		allowed[audience] = yes
+	}
+	if visible && allowed[prefs.Presence] {
+		reply.Online = &online
+		reply.LastSeen = lastActive
+	}
+	if allowed[prefs.Bio] {
+		reply.About = about
+	}
+	if avatar && allowed[prefs.Avatar] {
 		reply.AvatarURL = s.origin + compactResource("/v1/avatars/{identifier}", reply.Username)
 	}
-	if background {
+	if background && allowed[prefs.Background] {
 		reply.BackgroundURL = s.origin + compactResource("/v1/profile-backgrounds/{identifier}", reply.Username)
 	}
 	if appearance {
@@ -2184,61 +2224,23 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		reply.UsernameX = &usernameX
 		reply.UsernameY = &usernameY
 	}
-	if statusPresent {
-		age := now - lastActive
-		reply.Status = "offline"
-		if mode == "dnd" || (lastActive > 0 && age > 60 && age <= 1200) || (latestIncoming > latestOutgoing && now-latestIncoming >= 300 && age <= 1200) {
-			reply.Status = "dnd"
-		} else if mode == "emoji" && reply.StatusEmoji != "" {
-			reply.Status = "custom"
-		} else if lastActive > 0 && age <= 60 {
-			reply.Status = "online"
-		}
+	if statusPresent && allowed[prefs.Status] && mode == "emoji" && reply.StatusEmoji != "" {
+		reply.Status = "custom"
 	} else {
 		reply.StatusEmoji = ""
+		if allowed[prefs.Status] && statusPresent && mode == "dnd" {
+			reply.Status = "dnd"
+		} else if reply.Online != nil && *reply.Online {
+			reply.Status = "online"
+		}
 	}
 	if reply.Username == owner {
 		reply.HasPassword = &password
 		reply.ShowOnline = &visible
+		reply.Privacy = &prefs
 		reply.HasChat = false
 	}
 	write(w, 200, reply)
-}
-
-func (s *service) setPrivacy(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		ShowOnline *bool `json:"show_online"`
-	}
-	if !readJSON(w, r, 1024, &in) {
-		return
-	}
-	if in.ShowOnline == nil {
-		reject(w, 400, "invalid_privacy")
-		return
-	}
-	sess := active(r)
-	if !s.limit(w, r, "privacy:"+sess.owner, 30, 60) {
-		return
-	}
-	ctx := r.Context()
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		internal(w, err)
-		return
-	}
-	defer tx.Rollback()
-	_, err = tx.ExecContext(ctx, `UPDATE profiles SET show_online=? WHERE owner=?`, *in.ShowOnline, sess.owner)
-	if err == nil && !*in.ShowOnline {
-		_, err = tx.ExecContext(ctx, `DELETE FROM presence_sessions WHERE token IN (SELECT token FROM sessions WHERE owner=?)`, sess.owner)
-	}
-	if err == nil {
-		err = tx.Commit()
-	}
-	if err != nil {
-		internal(w, err)
-		return
-	}
-	write(w, 200, map[string]bool{"show_online": *in.ShowOnline})
 }
 
 func (s *service) heartbeat(w http.ResponseWriter, r *http.Request) {
@@ -2247,7 +2249,7 @@ func (s *service) heartbeat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := s.stamp()
-	if _, err := s.db.ExecContext(r.Context(), `INSERT INTO profile_status(owner,last_active) VALUES(?,?) ON CONFLICT(owner) DO UPDATE SET last_active=excluded.last_active`, sess.owner, now); err != nil {
+	if _, err := s.db.ExecContext(r.Context(), `INSERT INTO profile_status(owner,last_active) SELECT owner,? FROM profiles WHERE owner=? AND show_online=1 ON CONFLICT(owner) DO UPDATE SET last_active=excluded.last_active`, now, sess.owner); err != nil {
 		internal(w, err)
 		return
 	}
@@ -2482,6 +2484,9 @@ func (s *service) avatar(w http.ResponseWriter, r *http.Request) {
 		reject(w, 404, "avatar_unavailable")
 		return
 	}
+	if !s.profileMediaAllowed(w, r, name, false) {
+		return
+	}
 	var data []byte
 	err := s.db.QueryRowContext(r.Context(), `SELECT avatar FROM profile_details WHERE owner=? AND avatar IS NOT NULL`, name).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -2493,7 +2498,7 @@ func (s *service) avatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "private, max-age=30")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Write(data)
 }
 
@@ -2547,6 +2552,9 @@ func (s *service) profileBackground(w http.ResponseWriter, r *http.Request) {
 		reject(w, 404, "background_unavailable")
 		return
 	}
+	if !s.profileMediaAllowed(w, r, name, true) {
+		return
+	}
 	var data []byte
 	err := s.db.QueryRowContext(r.Context(), `SELECT background FROM profile_appearance WHERE owner=? AND background IS NOT NULL`, name).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -2558,7 +2566,7 @@ func (s *service) profileBackground(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "private, max-age=30")
+	w.Header().Set("Cache-Control", "private, no-store")
 	w.Write(data)
 }
 
@@ -2661,7 +2669,7 @@ func (s *service) setProfileStatus(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400, "invalid_status")
 		return
 	}
-	_, err := s.db.ExecContext(r.Context(), `INSERT INTO profile_status(owner,mode,emoji,last_active) VALUES(?,?,?,?) ON CONFLICT(owner) DO UPDATE SET mode=excluded.mode,emoji=excluded.emoji`, owner, in.Mode, in.Emoji, s.stamp())
+	_, err := s.db.ExecContext(r.Context(), `INSERT INTO profile_status(owner,mode,emoji) VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET mode=excluded.mode,emoji=excluded.emoji`, owner, in.Mode, in.Emoji)
 	if err != nil {
 		internal(w, err)
 		return
@@ -2706,7 +2714,7 @@ func (s *service) setUsername(w http.ResponseWriter, r *http.Request) {
 		reject(w, 409, "username_unavailable")
 		return
 	}
-	updates := []string{"UPDATE profiles SET owner=? WHERE owner=?", "UPDATE enrollments SET name=? WHERE name=?", "UPDATE sessions SET owner=? WHERE owner=?", "UPDATE android_keys SET owner=? WHERE owner=?", "UPDATE login_steps SET owner=? WHERE owner=?", "UPDATE profile_details SET owner=? WHERE owner=?", "UPDATE profile_appearance SET owner=? WHERE owner=?", "UPDATE profile_layout SET owner=? WHERE owner=?", "UPDATE profile_status SET owner=? WHERE owner=?", "UPDATE android_keys_v3 SET owner=? WHERE owner=?", "UPDATE bundles SET owner=? WHERE owner=?", "UPDATE prekeys SET owner=? WHERE owner=?", "UPDATE files SET owner=? WHERE owner=?", "UPDATE files SET recipient=? WHERE recipient=?", "UPDATE messages SET sender=? WHERE sender=?", "UPDATE messages SET recipient=? WHERE recipient=?", "UPDATE message_changes SET sender=? WHERE sender=?", "UPDATE message_changes SET recipient=? WHERE recipient=?"}
+	updates := []string{"UPDATE profiles SET owner=? WHERE owner=?", "UPDATE enrollments SET name=? WHERE name=?", "UPDATE sessions SET owner=? WHERE owner=?", "UPDATE android_keys SET owner=? WHERE owner=?", "UPDATE login_steps SET owner=? WHERE owner=?", "UPDATE profile_details SET owner=? WHERE owner=?", "UPDATE profile_appearance SET owner=? WHERE owner=?", "UPDATE profile_layout SET owner=? WHERE owner=?", "UPDATE profile_status SET owner=? WHERE owner=?", "UPDATE profile_privacy SET owner=? WHERE owner=?", "UPDATE android_keys_v3 SET owner=? WHERE owner=?", "UPDATE bundles SET owner=? WHERE owner=?", "UPDATE prekeys SET owner=? WHERE owner=?", "UPDATE files SET owner=? WHERE owner=?", "UPDATE files SET recipient=? WHERE recipient=?", "UPDATE messages SET sender=? WHERE sender=?", "UPDATE messages SET recipient=? WHERE recipient=?", "UPDATE message_changes SET sender=? WHERE sender=?", "UPDATE message_changes SET recipient=? WHERE recipient=?"}
 	for _, q := range updates {
 		if _, err = tx.ExecContext(r.Context(), q, next, old); err != nil {
 			internal(w, err)

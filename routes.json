@@ -273,5 +273,50 @@
     "method": "GET",
     "operation": "/v1/file/{id}",
     "path": "/v1/f041/{id}"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/me/privacy",
+    "path": "/v1/3b6c"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/calls",
+    "path": "/v1/7bc7"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/calls",
+    "path": "/v1/7bc7"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/calls/{id}",
+    "path": "/v1/4263/{id}"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/stories",
+    "path": "/v1/2cd7"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/stories",
+    "path": "/v1/2cd7"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/stories/{story}",
+    "path": "/v1/5c86/{story}"
+  },
+  {
+    "method": "DELETE",
+    "operation": "/v1/stories/{story}",
+    "path": "/v1/5c86/{story}"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/stories/{story}/media",
+    "path": "/v1/4630/{story}"
   }
 ]
