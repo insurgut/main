@@ -1,0 +1,267 @@
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatEchoGuard.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatEchoGuard.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..772c0cb8970087b95beef0e32dadfa70fd574b53
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatEchoGuard.kt
+@@ -0,0 +1,122 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import kotlin.math.roundToInt
++
++/**
++ * Conservative residual echo cancellation. Android's own AEC runs first. This subtracts only a
++ * strongly matching delayed copy of samples actually submitted for playback, not the whole mic
++ * block. The per-call reference is in memory only; it is never sent or logged.
++ */
++internal class YeChatEchoGuard(
++    private val blockSize: Int = 320,
++    historyFrames: Int = 18,
++) {
++    private val lock = Any()
++    private val ring = ShortArray(blockSize * historyFrames)
++    private var next = 0
++    private var count = 0
++    private var lastPlayedAt = Long.MIN_VALUE
++    private val raw = ShortArray(ring.size)
++    private val coarse = IntArray(ring.size / 4)
++    private val sumPower = LongArray(coarse.size + 1)
++    private val micCoarse = IntArray(blockSize / 4)
++
++    init {
++        require(blockSize >= 32 && blockSize % 4 == 0 && historyFrames >= 2)
++    }
++
++    fun played(pcm: ShortArray, nowMs: Long) = synchronized(lock) {
++        require(pcm.size == blockSize)
++        if (lastPlayedAt != Long.MIN_VALUE && nowMs - lastPlayedAt > 100) {
++            next = 0
++            count = 0
++        }
++        pcm.copyInto(ring, next)
++        next = (next + blockSize) % ring.size
++        count = minOf(count + blockSize, ring.size)
++        lastPlayedAt = nowMs
++    }
++
++    fun reset() = synchronized(lock) {
++        next = 0
++        count = 0
++        lastPlayedAt = Long.MIN_VALUE
++    }
++
++    /** Called only by the capture thread and only on unmuted audio. */
++    fun reduce(mic: ShortArray, nowMs: Long): Boolean {
++        require(mic.size == blockSize)
++        var micPower = 0L
++        for (sample in mic) micPower += sample.toLong() * sample
++        if (micPower < blockSize * 30L * 30L) return false
++        val size = synchronized(lock) {
++            if (count < blockSize || nowMs - lastPlayedAt > 360) return false
++            val from = (next - count + ring.size) % ring.size
++            val first = minOf(count, ring.size - from)
++            ring.copyInto(raw, 0, from, from + first)
++            if (first < count) ring.copyInto(raw, first, 0, count - first)
++            count
++        }
++
++        var micSmallPower = 0L
++        for (i in micCoarse.indices) {
++            val j = 4 * i
++            val value = (mic[j].toInt() + mic[j + 1] + mic[j + 2] + mic[j + 3]) / 4
++            micCoarse[i] = value
++            micSmallPower += value.toLong() * value
++        }
++        if (micSmallPower == 0L) return false
++        val n = size / 4
++        for (i in 0 until n) {
++            val j = 4 * i
++            val value = (raw[j].toInt() + raw[j + 1] + raw[j + 2] + raw[j + 3]) / 4
++            coarse[i] = value
++            sumPower[i + 1] = sumPower[i] + value.toLong() * value
++        }
++
++        // Find a coarse lag cheaply, then refine it at the original sample rate.
++        var bestIndex = -1
++        var bestScore = 0.0
++        for (candidate in 0..n - micCoarse.size) {
++            val p = sumPower[candidate + micCoarse.size] - sumPower[candidate]
++            if (p < micCoarse.size * 18L * 18L) continue
++            var dot = 0L
++            for (i in micCoarse.indices) dot += coarse[candidate + i].toLong() * micCoarse[i]
++            val score = dot.toDouble() * dot / (micSmallPower.toDouble() * p)
++            if (score > bestScore) {
++                bestScore = score
++                bestIndex = candidate
++            }
++        }
++        if (bestIndex < 0 || bestScore < 0.24) return false
++
++        var chosen = -1
++        var gain = 0.0
++        var rawScore = 0.80
++        for (candidate in maxOf(0, bestIndex * 4 - 8)..minOf(size - blockSize, bestIndex * 4 + 8)) {
++            var dot = 0L
++            var p = 0L
++            for (i in mic.indices) {
++                val sample = raw[candidate + i].toLong()
++                p += sample * sample
++                dot += sample * mic[i]
++            }
++            if (p < blockSize * 30L * 30L) continue
++            val score = dot.toDouble() * dot / (micPower.toDouble() * p)
++            if (score > rawScore) {
++                rawScore = score
++                gain = dot.toDouble() / p
++                chosen = candidate
++            }
++        }
++        if (chosen < 0 || gain !in -2.0..2.0) return false
++
++        // Leave a little headroom to avoid over-cancelling on an imperfect acoustic match.
++        val correction = 0.92 * gain
++        for (i in mic.indices) {
++            mic[i] = (mic[i] - correction * raw[chosen + i]).roundToInt()
++                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
++        }
++        return true
++    }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
+index 2475155398704f57867d18604f2e024fca2a3ae9..eacbf928b7bc80f2e31a0452e778241c67a62f0a 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
+@@ -54,6 +54,7 @@ class YeChatNativeAudio internal constructor(
+     private val main = Handler(Looper.getMainLooper())
+     private val outgoing = YeChatAudioFrames(sendKey, callId)
+     private val incoming = YeChatAudioFrames(receiveKey, callId)
++    private val echoGuard = YeChatEchoGuard(samplesPerFrame)
+     private val speakerQueue = ArrayBlockingQueue<ByteArray>(5)
+     private val manager = requireNotNull(context.getSystemService(AudioManager::class.java))
+     private val route = YeChatCallAudioRoute(manager)
+@@ -61,7 +62,9 @@ class YeChatNativeAudio internal constructor(
+     @Volatile var failureReason: String? = null
+         private set
+ 
+-    fun setSpeakerEnabled(enabled: Boolean): Boolean = route.setSpeakerEnabled(enabled)
++    fun setSpeakerEnabled(enabled: Boolean): Boolean = route.setSpeakerEnabled(enabled).also {
++        if (it) echoGuard.reset()
++    }
+     @Volatile private var socket: WebSocket? = null
+     @Volatile private var recorder: AudioRecord? = null
+     @Volatile private var speaker: AudioTrack? = null
+@@ -176,11 +179,13 @@ class YeChatNativeAudio internal constructor(
+                     check(source == MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+                     fallback = true
+                 } else {
++                    // The VOICE_COMMUNICATION source does not enable AEC on every device.
++                    // Attach once per capture session, including the fallback MIC path.
++                    echo = runCatching {
++                        if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(input.audioSessionId) else null
++                    }.getOrNull()
++                    runCatching { echo?.let { if (!it.enabled) it.setEnabled(true) } }
+                     if (source == MediaRecorder.AudioSource.MIC) {
+-                        if (AcousticEchoCanceler.isAvailable()) {
+-                            echo = runCatching { AcousticEchoCanceler.create(input.audioSessionId) }.getOrNull()
+-                            runCatching { echo?.setEnabled(true) }
+-                        }
+                         if (NoiseSuppressor.isAvailable()) {
+                             noise = runCatching { NoiseSuppressor.create(input.audioSessionId) }.getOrNull()
+                             runCatching { noise?.setEnabled(true) }
+@@ -232,6 +237,7 @@ class YeChatNativeAudio internal constructor(
+                         if (wasMuted || systemBlocked) {
+                             repeat(samples.size) { frame.putShort(0) }
+                         } else {
++                            echoGuard.reduce(samples, SystemClock.elapsedRealtime())
+                             frame.asShortBuffer().put(samples)
+                         }
+                         if (!webSocket.send(outgoing.seal(frame.array()).toByteString())) {
+@@ -322,6 +328,7 @@ class YeChatNativeAudio internal constructor(
+                             pending = null
+                             progress.submittedAFrame()
+                             val now = SystemClock.elapsedRealtime()
++                            echoGuard.played(source, now)
+                             val newHead = output.playbackHeadPosition
+                             if (lastProgressAt == null || newHead != head) {
+                                 lastProgressAt = now
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatEchoGuardTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatEchoGuardTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..5e9f15b9e23c594b30a2564da6c43887def07577
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatEchoGuardTest.kt
+@@ -0,0 +1,76 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import kotlin.math.sqrt
++import kotlin.random.Random
++import org.junit.Assert.assertArrayEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class YeChatEchoGuardTest {
++    private val size = 320
++    private val history = shortNoise(5760, 42)
++    private val guard = YeChatEchoGuard()
++
++    private fun shortNoise(n: Int, seed: Int): ShortArray {
++        val random = Random(seed)
++        var prev = 0
++        return ShortArray(n) {
++            prev = (prev + random.nextInt(-16_000, 16_001)) / 2
++            prev.toShort()
++        }
++    }
++
++    private fun prime(g: YeChatEchoGuard = guard) {
++        for (i in 0 until 18) g.played(history.copyOfRange(i * size, (i + 1) * size), 20L * i)
++    }
++
++    private fun rms(signal: ShortArray) = sqrt(signal.sumOf { it.toDouble() * it } / signal.size)
++
++    @Test
++    fun suppressesDelayedCopyAcrossPlaybackFrameBoundaries() {
++        prime()
++        for (offset in listOf(111, 99, 417, 1729, 3963, 5215)) {
++            val echo = ShortArray(size) { (history[offset + it] * 0.38).toInt().toShort() }
++            val before = rms(echo)
++            assertTrue("delay at offset $offset", guard.reduce(echo, 359))
++            assertTrue(rms(echo) < before * 0.10)
++        }
++    }
++
++    @Test
++    fun leavesIndependentAndSimultaneousLocalSpeechUnchanged() {
++        prime()
++        val independent = shortNoise(size, 197)
++        val original = independent.copyOf()
++        assertFalse(guard.reduce(independent, 356))
++        assertArrayEquals(original, independent)
++        val doubleTalk = ShortArray(size) { (independent[it] + 0.38 * history[711 + it]).toInt().toShort() }
++        val expected = doubleTalk.copyOf()
++        assertFalse(guard.reduce(doubleTalk, 358))
++        assertArrayEquals(expected, doubleTalk)
++    }
++
++    @Test
++    fun subtractsDominantEchoButKeepsQuietLocalSpeech() {
++        prime()
++        val local = shortNoise(size, 77).map { (it * 0.12).toInt().toShort() }.toShortArray()
++        val sum = ShortArray(size) { (local[it] + 0.8 * history[783 + it]).toInt().toShort() }
++        assertTrue(guard.reduce(sum, 361))
++        val difference = ShortArray(size) { (sum[it] - local[it]).toShort() }
++        assertTrue(rms(difference) < 0.70 * rms(local))
++        assertTrue(rms(sum) > 0.85 * rms(local))
++    }
++
++    @Test
++    fun oldPlaybackAndRouteChangesDoNotChangeMicrophone() {
++        prime()
++        val echo = history.copyOfRange(250, 570)
++        val copy = echo.copyOf()
++        assertFalse(guard.reduce(echo, 701))
++        assertArrayEquals(copy, echo)
++        guard.reset()
++        assertFalse(guard.reduce(echo, 350))
++        assertArrayEquals(copy, echo)
++    }
++}
