@@ -140,15 +140,19 @@ index e024ebc..fd0922e 100644
      <plurals name="chat_export_file_messages">
          <item quantity="one">%s message</item>
          <item quantity="other">%s messages</item>
-diff --git a/core/ui/src/main/res/values-ru/strings.xml b/core/ui/src/main/res/values-ru/strings.xml
-index 045e125..cbf24c6 100644
---- a/core/ui/src/main/res/values-ru/strings.xml
-+++ b/core/ui/src/main/res/values-ru/strings.xml
-@@ -1,3 +1,4 @@
- <?xml version="1.0" encoding="utf-8"?>
- <resources>
+diff --git a/core/ui/src/main/res/values-ru/yechat_translation.xml b/core/ui/src/main/res/values-ru/yechat_translation.xml
+index 68502bf..5225f3d 100644
+--- a/core/ui/src/main/res/values-ru/yechat_translation.xml
++++ b/core/ui/src/main/res/values-ru/yechat_translation.xml
+@@ -87,7 +87,7 @@
+     <string name="user_status_last_seen_recently">Последний раз видели недавно</string>
+     <string name="user_status_last_seen_week">Последний раз видели в течение недели</string>
+     <string name="user_status_last_seen_month">Последний раз видели в течение месяца</string>
+-    <string name="user_status_last_seen_long_ago">Последний раз видел давным-давно</string>
 +    <string name="user_status_last_seen_long_ago">Время последнего визита скрыто</string>
- </resources>
+     <string name="preview_sender_you">Вы</string>
+     <string name="preview_someone">Кто-то</string>
+     <string name="preview_with_text">%1$s · %2$s</string>
 diff --git a/core/ui/src/main/res/values/strings.xml b/core/ui/src/main/res/values/strings.xml
 index d5edd75..ee9b058 100644
 --- a/core/ui/src/main/res/values/strings.xml

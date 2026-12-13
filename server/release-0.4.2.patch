@@ -601,13 +601,14 @@ index 0000000..9abdb61
 +	}
 +}
 diff --git a/main.go b/main.go
-index 3c672de..3fdb8f0 100644
+index 3c672de..f0de3ec 100644
 --- a/main.go
 +++ b/main.go
-@@ -63,6 +63,10 @@ CREATE INDEX IF NOT EXISTS login_steps_expiration ON login_steps(expires);
+@@ -63,6 +63,11 @@ CREATE INDEX IF NOT EXISTS login_steps_expiration ON login_steps(expires);
  CREATE TABLE IF NOT EXISTS profile_details (owner TEXT PRIMARY KEY REFERENCES accounts(name), nickname TEXT NOT NULL DEFAULT '', avatar BLOB);
  CREATE TABLE IF NOT EXISTS profile_appearance (owner TEXT PRIMARY KEY REFERENCES accounts(name), background BLOB, text_x REAL NOT NULL DEFAULT 0.5 CHECK(text_x BETWEEN 0 AND 1), text_y REAL NOT NULL DEFAULT 0.72 CHECK(text_y BETWEEN 0 AND 1));
  CREATE TABLE IF NOT EXISTS profile_layout (owner TEXT PRIMARY KEY REFERENCES accounts(name), avatar_x REAL NOT NULL DEFAULT 0.5, avatar_y REAL NOT NULL DEFAULT 0.34, name_x REAL NOT NULL DEFAULT 0.5, name_y REAL NOT NULL DEFAULT 0.66, username_x REAL NOT NULL DEFAULT 0.5, username_y REAL NOT NULL DEFAULT 0.78);
++CREATE TABLE IF NOT EXISTS service_migrations (id TEXT PRIMARY KEY);
 +CREATE TABLE IF NOT EXISTS profile_privacy (
 + owner TEXT PRIMARY KEY REFERENCES accounts(name), presence TEXT NOT NULL, avatar TEXT NOT NULL, background TEXT NOT NULL,
 + status TEXT NOT NULL, bio TEXT NOT NULL, calls TEXT NOT NULL, about TEXT NOT NULL DEFAULT ''
@@ -615,7 +616,7 @@ index 3c672de..3fdb8f0 100644
  CREATE TABLE IF NOT EXISTS profile_status (owner TEXT PRIMARY KEY REFERENCES accounts(name), mode TEXT NOT NULL DEFAULT 'auto', emoji TEXT NOT NULL DEFAULT '', last_active INTEGER NOT NULL DEFAULT 0);
  CREATE TABLE IF NOT EXISTS android_keys_v3 (owner TEXT PRIMARY KEY REFERENCES accounts(name), encryption TEXT NOT NULL, signature TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS presence_sessions (token BLOB PRIMARY KEY REFERENCES sessions(token) ON DELETE CASCADE, expires INTEGER NOT NULL);
-@@ -127,6 +131,7 @@ type service struct {
+@@ -127,6 +132,7 @@ type service struct {
  	now       func() time.Time
  	mu        sync.Mutex
  	listeners map[string]map[chan struct{}]struct{}
@@ -623,7 +624,7 @@ index 3c672de..3fdb8f0 100644
  }
  
  type accountContext struct{}
-@@ -245,7 +250,7 @@ func openService(root, domain, origin string) (*service, error) {
+@@ -245,7 +251,7 @@ func openService(root, domain, origin string) (*service, error) {
  		}
  	}()
  	db.SetMaxOpenConns(1)
@@ -632,7 +633,17 @@ index 3c672de..3fdb8f0 100644
  		return nil, err
  	}
  	if _, err = db.Exec(`INSERT INTO profiles(id,owner)
-@@ -315,12 +320,14 @@ func internal(w http.ResponseWriter, err error) {
+@@ -253,6 +259,9 @@ func openService(root, domain, origin string) (*service, error) {
+         FROM accounts a WHERE NOT EXISTS(SELECT 1 FROM profiles p WHERE p.owner=a.name)`); err != nil {
+ 		return nil, err
+ 	}
++	if err = migrateProfilePrivacy(context.Background(), db); err != nil {
++		return nil, err
++	}
+ 	if err = os.Chmod(dbPath, 0600); err != nil {
+ 		return nil, err
+ 	}
+@@ -315,12 +324,14 @@ func internal(w http.ResponseWriter, err error) {
  }
  
  func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
@@ -648,7 +659,7 @@ index 3c672de..3fdb8f0 100644
  	})
  	route("POST /v1/auth/enroll", s.enroll)
  	route("POST /v1/auth/activate", s.activate)
-@@ -372,6 +379,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
+@@ -372,6 +383,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
  	route("GET /v1/encryption-keys/{identifier}", s.authorize(s.androidKey))
  	route("GET /v1/users/{identifier}", s.authorize(s.userProfile))
  	route("GET /v1/users/id/{identifier}", s.authorize(s.userProfile))
@@ -656,7 +667,7 @@ index 3c672de..3fdb8f0 100644
  	route("PUT /v1/me/privacy", s.authorize(s.setPrivacy))
  	route("POST /v1/me/presence", s.authorize(s.heartbeat))
  	route("POST /v1/files/{username}", s.authorize(s.upload))
-@@ -430,6 +438,7 @@ func main() {
+@@ -430,6 +442,7 @@ func main() {
  			case <-ctx.Done():
  				return
  			case <-ticker.C:
@@ -664,7 +675,7 @@ index 3c672de..3fdb8f0 100644
  				if err := s.sweep(ctx, false); err != nil && ctx.Err() == nil {
  					log.Print("scheduled cleanup failed")
  				}
-@@ -2050,6 +2059,9 @@ func (s *service) removeFiles(ctx context.Context, ids []string) error {
+@@ -2050,6 +2063,9 @@ func (s *service) removeFiles(ctx context.Context, ids []string) error {
  
  func (s *service) sweep(ctx context.Context, startup bool) error {
  	now := s.stamp()
@@ -674,7 +685,7 @@ index 3c672de..3fdb8f0 100644
  	_, err := s.db.ExecContext(ctx, `DELETE FROM enrollments WHERE expires<=?; DELETE FROM sessions WHERE expires<=?; DELETE FROM limits WHERE expires<=?; DELETE FROM presence_sessions WHERE expires<=?; DELETE FROM login_steps WHERE expires<=?; DELETE FROM chat_typing WHERE expires<=?`, now, now, now, now, now, now)
  	if err != nil {
  		return err
-@@ -2083,26 +2095,29 @@ func (s *service) sweep(ctx context.Context, startup bool) error {
+@@ -2083,26 +2099,29 @@ func (s *service) sweep(ctx context.Context, startup bool) error {
  }
  
  type profileInfo struct {
@@ -724,7 +735,7 @@ index 3c672de..3fdb8f0 100644
  }
  
  const presenceLifetime = 45
-@@ -2127,8 +2142,7 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
+@@ -2127,8 +2146,7 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
          COALESCE(d.nickname,''),d.avatar IS NOT NULL,a.password IS NOT NULL,
          pa.background IS NOT NULL,pa.owner IS NOT NULL,COALESCE(pa.text_x,0.5),COALESCE(pa.text_y,0.72),
          pl.owner IS NOT NULL,ps.owner IS NOT NULL,COALESCE(pl.avatar_x,0.5),COALESCE(pl.avatar_y,0.34),COALESCE(pl.name_x,0.5),COALESCE(pl.name_y,0.66),COALESCE(pl.username_x,0.5),COALESCE(pl.username_y,0.78),
@@ -734,7 +745,7 @@ index 3c672de..3fdb8f0 100644
          FROM profiles p JOIN accounts a ON a.name=p.owner LEFT JOIN profile_details d ON d.owner=p.owner
          LEFT JOIN profile_appearance pa ON pa.owner=p.owner LEFT JOIN profile_layout pl ON pl.owner=p.owner LEFT JOIN profile_status ps ON ps.owner=p.owner WHERE `
  	now := s.stamp()
-@@ -2150,11 +2164,11 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
+@@ -2150,11 +2168,11 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
  	var visible, online, avatar, password, background, appearance bool
  	var textX, textY float64
  	var mode string
@@ -748,7 +759,7 @@ index 3c672de..3fdb8f0 100644
  	if errors.Is(err, sql.ErrNoRows) {
  		reject(w, 404, "user_unavailable")
  		return
-@@ -2163,13 +2177,35 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
+@@ -2163,13 +2181,35 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
  		internal(w, err)
  		return
  	}
@@ -787,7 +798,7 @@ index 3c672de..3fdb8f0 100644
  		reply.BackgroundURL = s.origin + compactResource("/v1/profile-backgrounds/{identifier}", reply.Username)
  	}
  	if appearance {
-@@ -2184,70 +2220,32 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
+@@ -2184,70 +2224,32 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
  		reply.UsernameX = &usernameX
  		reply.UsernameY = &usernameY
  	}
@@ -866,7 +877,7 @@ index 3c672de..3fdb8f0 100644
  		internal(w, err)
  		return
  	}
-@@ -2482,6 +2480,9 @@ func (s *service) avatar(w http.ResponseWriter, r *http.Request) {
+@@ -2482,6 +2484,9 @@ func (s *service) avatar(w http.ResponseWriter, r *http.Request) {
  		reject(w, 404, "avatar_unavailable")
  		return
  	}
@@ -876,7 +887,7 @@ index 3c672de..3fdb8f0 100644
  	var data []byte
  	err := s.db.QueryRowContext(r.Context(), `SELECT avatar FROM profile_details WHERE owner=? AND avatar IS NOT NULL`, name).Scan(&data)
  	if errors.Is(err, sql.ErrNoRows) {
-@@ -2493,7 +2494,7 @@ func (s *service) avatar(w http.ResponseWriter, r *http.Request) {
+@@ -2493,7 +2498,7 @@ func (s *service) avatar(w http.ResponseWriter, r *http.Request) {
  		return
  	}
  	w.Header().Set("Content-Type", "image/png")
@@ -885,7 +896,7 @@ index 3c672de..3fdb8f0 100644
  	w.Write(data)
  }
  
-@@ -2547,6 +2548,9 @@ func (s *service) profileBackground(w http.ResponseWriter, r *http.Request) {
+@@ -2547,6 +2552,9 @@ func (s *service) profileBackground(w http.ResponseWriter, r *http.Request) {
  		reject(w, 404, "background_unavailable")
  		return
  	}
@@ -895,7 +906,7 @@ index 3c672de..3fdb8f0 100644
  	var data []byte
  	err := s.db.QueryRowContext(r.Context(), `SELECT background FROM profile_appearance WHERE owner=? AND background IS NOT NULL`, name).Scan(&data)
  	if errors.Is(err, sql.ErrNoRows) {
-@@ -2558,7 +2562,7 @@ func (s *service) profileBackground(w http.ResponseWriter, r *http.Request) {
+@@ -2558,7 +2566,7 @@ func (s *service) profileBackground(w http.ResponseWriter, r *http.Request) {
  		return
  	}
  	w.Header().Set("Content-Type", "image/png")
@@ -904,7 +915,7 @@ index 3c672de..3fdb8f0 100644
  	w.Write(data)
  }
  
-@@ -2661,7 +2665,7 @@ func (s *service) setProfileStatus(w http.ResponseWriter, r *http.Request) {
+@@ -2661,7 +2669,7 @@ func (s *service) setProfileStatus(w http.ResponseWriter, r *http.Request) {
  		reject(w, 400, "invalid_status")
  		return
  	}
@@ -913,7 +924,7 @@ index 3c672de..3fdb8f0 100644
  	if err != nil {
  		internal(w, err)
  		return
-@@ -2706,7 +2710,7 @@ func (s *service) setUsername(w http.ResponseWriter, r *http.Request) {
+@@ -2706,7 +2714,7 @@ func (s *service) setUsername(w http.ResponseWriter, r *http.Request) {
  		reject(w, 409, "username_unavailable")
  		return
  	}
@@ -924,10 +935,10 @@ index 3c672de..3fdb8f0 100644
  			internal(w, err)
 diff --git a/profile_privacy.go b/profile_privacy.go
 new file mode 100644
-index 0000000..2de8f90
+index 0000000..0354d77
 --- /dev/null
 +++ b/profile_privacy.go
-@@ -0,0 +1,218 @@
+@@ -0,0 +1,243 @@
 +package main
 +
 +import (
@@ -980,6 +991,30 @@ index 0000000..2de8f90
 + FROM profiles p LEFT JOIN profile_privacy v ON v.owner=p.owner WHERE p.owner=?`, owner).
 +		Scan(&p.Presence, &p.Avatar, &p.Background, &p.Status, &p.Bio, &p.Calls, &about)
 +	return p, about, err
++}
++
++// Old servers recorded heartbeats even while visibility was off, so
++// old timestamps must not be reclassified as consented.
++func migrateProfilePrivacy(ctx context.Context, db *sql.DB) error {
++	tx, err := db.BeginTx(ctx, nil)
++	if err != nil {
++		return err
++	}
++	defer tx.Rollback()
++	result, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO service_migrations(id) VALUES('opt-in-last-seen-v1')`)
++	if err != nil {
++		return err
++	}
++	first, err := result.RowsAffected()
++	if err != nil {
++		return err
++	}
++	if first > 0 {
++		if _, err = tx.ExecContext(ctx, `UPDATE profile_status SET last_active=0; DELETE FROM presence_sessions`); err != nil {
++			return err
++		}
++	}
++	return tx.Commit()
 +}
 +
 +func (s *service) readProfilePrivacy(ctx context.Context, owner string) (profilePrivacy, error) {
@@ -1061,6 +1096,7 @@ index 0000000..2de8f90
 +		internal(w, err)
 +		return
 +	}
++	previousPresence := p.Presence
 +	if in.ShowOnline != nil {
 +		if !*in.ShowOnline {
 +			p.Presence = audienceNobody
@@ -1084,7 +1120,7 @@ index 0000000..2de8f90
 +	if err == nil {
 +		_, err = tx.ExecContext(ctx, `UPDATE profiles SET show_online=? WHERE owner=?`, p.Presence != audienceNobody, owner)
 +	}
-+	if err == nil && p.Presence == audienceNobody {
++	if err == nil && (previousPresence == audienceNobody) != (p.Presence == audienceNobody) {
 +		_, err = tx.ExecContext(ctx, `DELETE FROM presence_sessions WHERE token IN (SELECT token FROM sessions WHERE owner=?);
 +   UPDATE profile_status SET last_active=0 WHERE owner=?`, owner, owner)
 +	}
@@ -1148,10 +1184,10 @@ index 0000000..2de8f90
 +}
 diff --git a/profile_privacy_test.go b/profile_privacy_test.go
 new file mode 100644
-index 0000000..f2d4106
+index 0000000..cc8417f
 --- /dev/null
 +++ b/profile_privacy_test.go
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,92 @@
 +package main
 +
 +import (
@@ -1213,6 +1249,36 @@ index 0000000..f2d4106
 +	req("GET", "/v1/me/privacy", "", nil, http.StatusUnauthorized, nil)
 +	req("GET", "/v1/me/privacy", alice, nil, 200, nil)
 +	req("PUT", "/v1/me/privacy", alice, map[string]string{"avatar": "bad"}, 400, nil)
++}
++
++func TestPrivacyMigrationClearsOnlyLegacyActivity(t *testing.T) {
++	f := newChatActionFixture(t)
++	alice, _ := f.signup("alice", "")
++	f.request("PUT", "/v1/me/privacy", alice, map[string]bool{"show_online": true}, 200, nil)
++	f.request("POST", "/v1/me/presence", alice, nil, 204, nil)
++	if _, err := f.s.db.Exec("DELETE FROM service_migrations WHERE id='opt-in-last-seen-v1'"); err != nil {
++		t.Fatal(err)
++	}
++	if err := migrateProfilePrivacy(t.Context(), f.s.db); err != nil {
++		t.Fatal(err)
++	}
++	var last int64
++	read := func() int64 {
++		if err := f.s.db.QueryRow("SELECT last_active FROM profile_status WHERE owner='alice'").Scan(&last); err != nil {
++			t.Fatal(err)
++		}
++		return last
++	}
++	if read() != 0 {
++		t.Fatal("legacy last seen exposed")
++	}
++	f.request("POST", "/v1/me/presence", alice, nil, 204, nil)
++	if err := migrateProfilePrivacy(t.Context(), f.s.db); err != nil {
++		t.Fatal(err)
++	}
++	if read() != f.tick.Load() {
++		t.Fatal("consented activity lost on restart")
++	}
 +}
 diff --git a/routes.json b/routes.json
 index a6fe49c..49201c8 100644
