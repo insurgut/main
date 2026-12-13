@@ -849,7 +849,7 @@ index 0000000000000000000000000000000000000000..9ed632f542a3e651e7fb72c52d6fa414
 +    }
 +}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
-index 7e0a9246e80d970e5586a0eaecf601a59652f5b9..3269b6298d44f6caeacbd169d613e473e7893f68 100644
+index 7e0a9246e80d970e5586a0eaecf601a59652f5b9..2475155398704f57867d18604f2e024fca2a3ae9 100644
 --- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
 @@ -4,15 +4,19 @@ import android.Manifest
@@ -952,7 +952,7 @@ index 7e0a9246e80d970e5586a0eaecf601a59652f5b9..3269b6298d44f6caeacbd169d613e473
                  }, "yechat-voice-playback").also { it.start() }
              }
  
-@@ -99,103 +116,221 @@ class YeChatNativeAudio internal constructor(
+@@ -99,103 +116,242 @@ class YeChatNativeAudio internal constructor(
                      speakerQueue.poll()
                      speakerQueue.offer(decoded)
                  }
@@ -985,7 +985,8 @@ index 7e0a9246e80d970e5586a0eaecf601a59652f5b9..3269b6298d44f6caeacbd169d613e473
 +
      @SuppressLint("MissingPermission")
      private fun capture(webSocket: WebSocket) {
-         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
+-        Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
++        runCatching { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO) }
          val minBytes = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
          check(minBytes > 0)
 -        val input = AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION, sampleRate,
@@ -1014,8 +1015,26 @@ index 7e0a9246e80d970e5586a0eaecf601a59652f5b9..3269b6298d44f6caeacbd169d613e473
 +        val silence = YeChatSilentCapture()
 +        var source = MediaRecorder.AudioSource.VOICE_COMMUNICATION
 +        while (!stopped.get()) {
-+            val input = AudioRecord(source, sampleRate, AudioFormat.CHANNEL_IN_MONO,
-+                AudioFormat.ENCODING_PCM_16BIT, maxOf(minBytes, pcmFrameBytes * 4))
++            val input = try {
++                AudioRecord.Builder()
++                    .setAudioSource(source)
++                    .setAudioFormat(AudioFormat.Builder().setSampleRate(sampleRate)
++                        .setChannelMask(AudioFormat.CHANNEL_IN_MONO)
++                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
++                    .setBufferSizeInBytes(maxOf(minBytes, pcmFrameBytes * 4))
++                    .apply {
++                        // Android's audio service associates this session with the actual calling app.
++                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) setContext(context)
++                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setPrivacySensitive(true)
++                    }
++                    .build()
++            } catch (error: UnsupportedOperationException) {
++                if (stopped.get()) return
++                if (manager.isMicrophoneMute) throw CaptureSilenced()
++                if (source == MediaRecorder.AudioSource.MIC) throw error
++                source = MediaRecorder.AudioSource.MIC
++                continue
++            }
 +            recorder = input
 +            var echo: AcousticEchoCanceler? = null
 +            var noise: NoiseSuppressor? = null
@@ -1161,6 +1180,9 @@ index 7e0a9246e80d970e5586a0eaecf601a59652f5b9..3269b6298d44f6caeacbd169d613e473
 +                    if (minimum <= 0) throw PlaybackIssue(phase, minimum)
 +                    phase = "build"
 +                    val output = AudioTrack.Builder()
++                        .apply {
++                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) setContext(context)
++                        }
 +                        .setAudioAttributes(yeChatCallAttributes())
 +                        .setAudioFormat(AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
 +                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
@@ -1243,7 +1265,7 @@ index 7e0a9246e80d970e5586a0eaecf601a59652f5b9..3269b6298d44f6caeacbd169d613e473
      }
  
      fun close() {
-@@ -206,9 +341,6 @@ class YeChatNativeAudio internal constructor(
+@@ -206,9 +362,6 @@ class YeChatNativeAudio internal constructor(
          captureWorker?.interrupt()
          playbackWorker?.interrupt()
          speakerQueue.clear()
