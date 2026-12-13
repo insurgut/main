@@ -11,8 +11,8 @@ android {
         applicationId = "dev.lisurgut.main3"
         minSdk = 26
         targetSdk = 35
-        versionCode = 13
-        versionName = "0.3.10"
+        versionCode = 14
+        versionName = "0.3.11"
     }
     buildFeatures { compose = true }
     buildTypes {
@@ -49,6 +49,7 @@ dependencies {
     implementation("androidx.compose.material:material-icons-extended:1.7.8")
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("com.google.crypto.tink:tink-android:1.24.0")
+    implementation("org.jetbrains.kotlinx:kotlinx-collections-immutable:0.5.2")
 }
 
 val upstreamFontRoot = layout.buildDirectory.dir("generated/pingogramFont/res")

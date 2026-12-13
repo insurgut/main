@@ -183,6 +183,10 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
     var loading by remember { mutableStateOf(true) }
     var busy by remember { mutableStateOf(false) }
     var page by rememberSaveable { mutableStateOf("chats") }
+    var folderId by rememberSaveable(view?.me?.username) { mutableIntStateOf(0) }
+    var folderBack by rememberSaveable { mutableStateOf("chats") }
+    var folderDraft by remember { mutableStateOf<MainFolder?>(null) }
+    var folderDraftRevision by remember { mutableLongStateOf(0L) }
     var peer by rememberSaveable { mutableStateOf("") }
     var term by rememberSaveable { mutableStateOf("") }
     var userMatch by remember { mutableStateOf<Person?>(null) }
@@ -241,9 +245,42 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         scope.launch { view=withContext(Dispatchers.IO){client.rememberPerson(target)} }
     }
 
+    fun currentFolderChats(): List<Conversation> {
+        val all=view?.chats.orEmpty()
+        if(archivedView) return all.filter { it.archived }
+        val folder=view?.folders?.folders?.firstOrNull { it.id==folderId }
+        return folder?.chats(all) ?: all.filterNot { it.archived }
+    }
+
+    fun openFolders(id:Int?=null) {
+        val state=view ?: return
+        folderBack=page
+        val folder=state.folders.folders.firstOrNull { it.id==id }
+        folderDraft=folder
+        folderDraftRevision=state.folders.revision
+        page=if(folder==null)"folders" else "folder-editor"
+    }
+
+    fun saveFolders(settings:MainFolders, onSaved:()->Unit={}) {
+        run {
+            try {
+                view=withContext(Dispatchers.IO){client.saveFolders(settings)}
+                onSaved()
+            } catch (error:Failure) {
+                if(error.code=="folder_revision_conflict"){
+                    view=withContext(Dispatchers.IO){client.poll()}
+                    folderDraftRevision=view?.folders?.revision ?: folderDraftRevision
+                }
+                throw error
+            }
+        }
+    }
+
     fun returnBack() {
         if(selectedChats.isNotEmpty()) selectedChats=emptySet()
         else if(archivedView) archivedView=false
+        else if(page=="folder-editor"){folderDraft=null;page="folders"}
+        else if(page=="folders")page=folderBack
         else if(view == null) {
             if (busy) return
             if(authStage>0) auth.start(signup)
@@ -337,14 +374,14 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         } else ScaffoldDefaults.contentWindowInsets,
         snackbarHost = { SnackbarHost(snackbar) },
         topBar = {
-            if(view!=null && page!="chat" && page!="profile") {
+            if(view!=null && page !in listOf("chat","profile","folders","folder-editor")) {
                 if(page=="chats" && selectedChats.isNotEmpty()) {
                     SelectionTopBar(
                         selected=selectedChats.size,
-                        allSelected=selectedChats.size==(view?.chats?.count{it.archived==archivedView}?:0),
+                        allSelected=selectedChats.size==currentFolderChats().size,
                         close={selectedChats=emptySet()},
                         toggleAll={
-                            val visible=view?.chats.orEmpty().filter{it.archived==archivedView}.map{it.username}.toSet()
+                            val visible=currentFolderChats().map{it.username}.toSet()
                             selectedChats=if(selectedChats.size==visible.size) emptySet() else visible
                         },
                     )
@@ -480,11 +517,27 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                         forward={forwardText=it}, bulkRemove={messages->deleteMessages=messages.map{EditTarget(peer,it)}},
                     ) }
                 }
+                currentPage=="folders" -> view?.let{state->
+                    ChatFoldersScreen(state.folders,state.foldersAvailable,busy,back=::returnBack,
+                        edit={folder,revision->folderDraft=folder;folderDraftRevision=revision;page="folder-editor"},
+                        save={saveFolders(it)})
+                }
+                currentPage=="folder-editor" -> folderDraft?.let { draft ->
+                    ChatFolderEditor(draft,view?.chats.orEmpty(),busy,back=::returnBack,change={folderDraft=it},
+                        save={
+                            view?.folders?.let { settings ->
+                                saveFolders(settings.save(draft).copy(revision=folderDraftRevision)){
+                                    folderId=draft.id;folderDraft=null;page="folders"
+                                }
+                            }
+                        })
+                }
                 currentPage=="settings" -> view?.me?.let { me ->
                     val avatar=visibleAvatar(me.username,avatarStamp)
                     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal=16.dp, vertical=8.dp)) {
                         RynetSection {
                             RynetRow(me.title,"ID ${me.id} · @${me.username}",leading={ RynetAvatar(me.username,avatar,48) },onClick={openProfile(me.username,"settings")})
+                            RynetRow("Папки чатов",leading={Icon(painterResource(R.drawable.ic_folder),null)},onClick={openFolders()})
                         }
                         RynetSection("Конфиденциальность") {
                             RynetRow(if(me.hasPassword) "Изменить облачный пароль" else "Установить облачный пароль",onClick={
@@ -526,22 +579,40 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                     )
                 }
                 else -> {
-                    val allChats=view?.chats.orEmpty()
-                    val chats=allChats.filter{it.archived==archivedView}
-                    if(chats.isEmpty() && (!archivedView && allChats.none{it.archived})) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
-                        EmptyState("Пока нет чатов","Найди собеседника по юзернейму или ID.")
-                    } else Surface(Modifier.fillMaxSize(),
+                    val state=view
+                    val allChats=state?.chats.orEmpty()
+                    val archiveCount=allChats.count { it.archived }
+                    Surface(Modifier.fillMaxSize(),
                         MaterialTheme.shapes.extraLarge.copy(bottomStart=androidx.compose.foundation.shape.ZeroCornerSize,bottomEnd=androidx.compose.foundation.shape.ZeroCornerSize),
-                        color=MaterialTheme.colorScheme.surface) { Chats(
-                        chats=chats,
-                        archivedCount=if(archivedView)0 else allChats.count{it.archived},
-                        selected=selectedChats,
-                        open=::openChat,
-                        showArchive={archivedView=true;selectedChats=emptySet()},
-                        select={chat->selectedChats=if(chat.username in selectedChats)selectedChats-chat.username else selectedChats+chat.username},
-                        pin={chat->run{view=withContext(Dispatchers.IO){client.pinChat(chat.username,!chat.pinned)}}},
-                        delete={chat->removeChat=chat.username},
-                    ) }
+                        color=MaterialTheme.colorScheme.surface) {
+                        val chatPage:@Composable (MainFolder?,List<Conversation>,PaddingValues)->Unit={folder,chats,padding->
+                            Chats(
+                                chats=chats,
+                                archivedCount=if(archivedView || folder!=null)0 else archiveCount,
+                                selected=selectedChats,
+                                open=::openChat,
+                                showArchive={archivedView=true;selectedChats=emptySet()},
+                                select={chat->selectedChats=if(chat.username in selectedChats)selectedChats-chat.username else selectedChats+chat.username},
+                                pin={chat->
+                                    if(folder==null)run{view=withContext(Dispatchers.IO){client.pinChat(chat.username,!chat.pinned)}}
+                                    else if(chat.profileId>0&&state!=null){
+                                        val pins=if(chat.pinned)folder.pinned-chat.profileId else (listOf(chat.profileId)+folder.pinned).take(200)
+                                        saveFolders(state.folders.save(folder.copy(pinned=pins)))
+                                    }
+                                },
+                                delete={chat->removeChat=chat.username},
+                                contentPadding=padding,
+                                emptyTitle=when{folder!=null->"В папке пока нет чатов";archivedView->"Архив пуст";else->"Пока нет чатов"},
+                            )
+                        }
+                        if(state?.foldersAvailable==true&&!archivedView){
+                            FolderChatPages(state.folders,allChats,folderId,{folderId=it},selectedChats.isNotEmpty(),
+                                edit={openFolders(it)},markRead={chats->
+                                    val targets=chats.filter{it.unread>0}.map{it.username}
+                                    run{view=withContext(Dispatchers.IO){client.markFoldersRead(targets)}}
+                                },content=chatPage)
+                        }else chatPage(null,allChats.filter{it.archived==archivedView},PaddingValues(vertical=8.dp))
+                    }
                 }
             }
           }
@@ -653,7 +724,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         "logout" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("Выйти из аккаунта?")},
             dismissButton={TextButton(onClick={actionDialog=""}){Text("Отмена")}},
             confirmButton={TextButton(enabled=!busy,onClick={run{view=withContext(Dispatchers.IO){client.logout()};actionDialog="";resetLogin()}}){Text("Выйти")}})
-        "about" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("main 0.3.10")},
+        "about" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("main 0.3.11")},
             text={Text("Интерфейс на Material 3 в стиле ryNet.")},
             confirmButton={TextButton(onClick={actionDialog=""}){Text("Закрыть")}})
     }
@@ -739,7 +810,7 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
     }
 }
 
-@Composable private fun EmptyState(title:String, supporting:String) {
+@Composable internal fun EmptyState(title:String, supporting:String) {
     Column(Modifier.fillMaxWidth().padding(24.dp),verticalArrangement=Arrangement.spacedBy(8.dp), horizontalAlignment=Alignment.CenterHorizontally) {
         Text(title,style=MaterialTheme.typography.titleLarge)
         Text(supporting,style=MaterialTheme.typography.bodyMedium,color=MaterialTheme.colorScheme.onSurfaceVariant)
@@ -798,9 +869,11 @@ private fun Chats(
     select:(Conversation)->Unit,
     pin:(Conversation)->Unit={},
     delete:(Conversation)->Unit={},
+    contentPadding:PaddingValues=PaddingValues(vertical=8.dp),
+    emptyTitle:String="Пока нет чатов",
 ){
     val pinnedCount=chats.count{it.pinned}
-    LazyColumn(contentPadding=PaddingValues(vertical=8.dp),horizontalAlignment=Alignment.CenterHorizontally){
+    LazyColumn(Modifier.fillMaxSize(),contentPadding=contentPadding,horizontalAlignment=Alignment.CenterHorizontally){
         if(archivedCount>0){
             item(key="archive"){
                 Surface(onClick=showArchive,shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh,modifier=Modifier.fillMaxWidth().padding(bottom=7.dp)){
@@ -815,6 +888,11 @@ private fun Chats(
             }
         }
         if(pinnedCount>0) item(key="pinned-heading"){PinnedHeader(Modifier.fillMaxWidth())}
+        if(chats.isEmpty()&&archivedCount==0)item(key="empty-folder"){
+            Box(Modifier.fillParentMaxHeight(.72f),contentAlignment=Alignment.Center){
+                Text(emptyTitle,style=MaterialTheme.typography.titleMediumEmphasized)
+            }
+        }
         itemsIndexed(chats,key={_,chat->chat.username}){index,chat->
             val shape=when{
                 !chat.pinned || pinnedCount==1->RoundedCornerShape(18.dp)

@@ -1,10 +1,10 @@
-# MAIN 0.3.9
+# MAIN 0.3.11
 
 Клиент Android подключается к `https://main.ctrlfr.ee`. Для сборки нужны JDK 17 или 21, Android SDK 35 и Gradle 8.12. Из каталога `android` запусти `gradle assembleDebug`.
 
 ## Сервер на CtrlFree
 
-Точка входа Go — `go run main.go`. Для шаблона Python 3 на Linux x86‑64 возьми `run.py`, `x.xz` и `requirements.txt` вместе из артефакта **MAIN-0.3.9-server**, затем запусти `python3 run.py`. Сервер принимает `CTRLFREE_DOMAIN=main.ctrlfr.ee`, `CTRLFREE_URL=https://main.ctrlfr.ee` и `CTRLFREE_PORT=8000`. При обновлении сохрани прежний постоянный `DATA_DIR` с базой и ключом. После запуска `GET /healthz` вернёт `{"status":"ok","version":"0.3.9"}`.
+Точка входа Go — `go run main.go`. Для шаблона Python 3 на Linux x86‑64 возьми `run.py`, `x.xz` и `requirements.txt` вместе из артефакта **MAIN-0.3.11-server**, затем запусти `python3 run.py`. Сервер принимает `CTRLFREE_DOMAIN=main.ctrlfr.ee`, `CTRLFREE_URL=https://main.ctrlfr.ee` и `CTRLFREE_PORT=8000`. При обновлении сохрани прежний постоянный `DATA_DIR` с базой и ключом. После запуска `GET /healthz` вернёт `{"status":"ok","version":"0.3.11"}`.
 
 ## API
 
@@ -25,6 +25,9 @@
 | `POST /v1/messages` | Отправить сообщение. Необязательный `reply_to` ссылается на сообщение в той же переписке |
 | `GET /v1/chats/state?peer=alice` | Прочтение по чатам, реакции и личное закрепление для выбранной переписки |
 | `PUT /v1/chats/{username}/read` | Пометить входящие прочитанными до `seq` |
+| `PUT /v1/me/chat-reads` | Прочитать входящие в нескольких чатах до переданных `seqs` |
+| `GET /v1/me/chat-folders` | Получить личные папки, их порядок и оформление вкладок |
+| `PUT /v1/me/chat-folders` | Сохранить личные папки при совпадении `revision`. При конфликте сервер вернёт 409 |
 | `PUT /v1/messages/{seq}/reaction` | Заменить свою реакцию. Пустая строка `emoji` удаляет реакцию |
 | `PUT /v1/messages/{seq}/pin` | Закрепить или открепить сообщение у себя через `pinned` |
 

@@ -1,7 +1,7 @@
 name: Server tests
 on:
   push:
-    branches: [main]
+    branches: [main, pingogram-folders]
     paths:
       - "main.go"
       - "f_test.go"
@@ -41,7 +41,7 @@ jobs:
           cp requirements.txt dist/
       - uses: actions/upload-artifact@v4
         with:
-          name: MAIN-0.3.9-server
+          name: MAIN-0.3.11-server
           path: |
             dist/run.py
             dist/x.xz

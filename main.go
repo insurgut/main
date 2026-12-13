@@ -93,6 +93,9 @@ CREATE TABLE IF NOT EXISTS chat_reactions (
 CREATE TABLE IF NOT EXISTS message_replies (
  seq INTEGER PRIMARY KEY REFERENCES messages(seq), target INTEGER NOT NULL REFERENCES messages(seq)
 );
+CREATE TABLE IF NOT EXISTS chat_folder_settings (
+ owner INTEGER PRIMARY KEY REFERENCES profiles(id), revision INTEGER NOT NULL, body BLOB NOT NULL
+);
 `
 
 type service struct {
@@ -302,7 +305,7 @@ func (s *service) routes() http.Handler {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.3.9"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.3.11"})
 	})
 	m.HandleFunc("POST /v1/auth/enroll", s.enroll)
 	m.HandleFunc("POST /v1/auth/activate", s.activate)
@@ -327,6 +330,9 @@ func (s *service) routes() http.Handler {
 	m.HandleFunc("POST /v1/messages", s.authorize(s.sendMessage))
 	m.HandleFunc("GET /v1/messages", s.authorize(s.messages))
 	m.HandleFunc("GET /v1/chats/state", s.authorize(s.chatState))
+	m.HandleFunc("GET /v1/me/chat-folders", s.authorize(s.getChatFolders))
+	m.HandleFunc("PUT /v1/me/chat-folders", s.authorize(s.putChatFolders))
+	m.HandleFunc("PUT /v1/me/chat-reads", s.authorize(s.markManyChatsRead))
 	m.HandleFunc("PUT /v1/chats/{username}/read", s.authorize(s.markChatRead))
 	m.HandleFunc("PUT /v1/messages/{seq}/reaction", s.authorize(s.setReaction))
 	m.HandleFunc("PUT /v1/messages/{seq}/pin", s.authorize(s.setMessagePin))
@@ -1246,7 +1252,201 @@ func (s *service) chatState(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	write(w, 200, map[string]any{"reads": reads, "reactions": reactions, "pinned": pinned})
+	peerIDs := map[string]int{}
+	peerRows, err := s.db.QueryContext(ctx, `
+		SELECT p.owner,p.id FROM profiles p JOIN (
+			SELECT recipient AS peer FROM messages WHERE sender=?
+			UNION SELECT sender FROM messages WHERE recipient=?
+		) visible ON visible.peer=p.owner`, owner, owner)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	for peerRows.Next() {
+		var handle string
+		var id int
+		if err = peerRows.Scan(&handle, &id); err != nil {
+			break
+		}
+		peerIDs[handle] = id
+	}
+	if err == nil {
+		err = peerRows.Err()
+	}
+	peerRows.Close()
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	folders, err := s.loadChatFolders(ctx, owner)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, map[string]any{"reads": reads, "reactions": reactions, "pinned": pinned, "chat_folders": folders, "chat_peer_ids": peerIDs})
+}
+
+type chatFolder struct {
+	ID           int    `json:"id"`
+	Title        string `json:"title"`
+	Icon         string `json:"icon"`
+	Color        int    `json:"color"`
+	IncludeAll   bool   `json:"include_all"`
+	HideRead     bool   `json:"hide_read"`
+	HideArchived bool   `json:"hide_archived"`
+	Included     []int  `json:"included"`
+	Excluded     []int  `json:"excluded"`
+	Pinned       []int  `json:"pinned"`
+}
+
+type chatFolders struct {
+	Revision    int64        `json:"revision"`
+	AllPosition int          `json:"all_position"`
+	TabStyle    string       `json:"tab_style"`
+	Counters    bool         `json:"counters"`
+	EditButton  bool         `json:"edit_button"`
+	Folders     []chatFolder `json:"folders"`
+}
+
+func (s *service) loadChatFolders(ctx context.Context, owner string) (chatFolders, error) {
+	result := chatFolders{TabStyle: "text", Counters: true, EditButton: true, Folders: []chatFolder{}}
+	var data []byte
+	err := s.db.QueryRowContext(ctx, `SELECT body FROM chat_folder_settings WHERE owner=(SELECT id FROM profiles WHERE owner=?)`, owner).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return result, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	err = json.Unmarshal(data, &result)
+	return result, err
+}
+
+func (s *service) getChatFolders(w http.ResponseWriter, r *http.Request) {
+	settings, err := s.loadChatFolders(r.Context(), active(r).owner)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, settings)
+}
+
+func (s *service) markManyChatsRead(w http.ResponseWriter, r *http.Request) {
+	owner := active(r).owner
+	if !s.limit(w, r, "chat-state:"+owner, 240, 60) {
+		return
+	}
+	var in struct {
+		Seqs []int64 `json:"seqs"`
+	}
+	if !readJSON(w, r, 32<<10, &in) {
+		return
+	}
+	if len(in.Seqs) == 0 || len(in.Seqs) > 900 {
+		reject(w, 400, "invalid_read_marker")
+		return
+	}
+	for _, seq := range in.Seqs {
+		if seq <= 0 {
+			reject(w, 400, "invalid_read_marker")
+			return
+		}
+	}
+	data, err := json.Marshal(in.Seqs)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	_, err = s.db.ExecContext(r.Context(), `INSERT INTO chat_reads(owner,peer,seq)
+		SELECT receiver.id,sender.id,max(m.seq) FROM messages m
+		JOIN profiles receiver ON receiver.owner=m.recipient JOIN profiles sender ON sender.owner=m.sender
+		WHERE m.recipient=? AND m.seq IN (SELECT value FROM json_each(?))
+		GROUP BY receiver.id,sender.id
+		ON CONFLICT(owner,peer) DO UPDATE SET seq=max(seq,excluded.seq)`, owner, string(data))
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (settings *chatFolders) validate() bool {
+	if settings.Revision < 0 || settings.Revision >= 1<<53 || settings.Folders == nil ||
+		len(settings.Folders) > 20 || settings.AllPosition < 0 || settings.AllPosition > len(settings.Folders) {
+		return false
+	}
+	switch settings.TabStyle {
+	case "text", "icon", "icon_text":
+	default:
+		return false
+	}
+	ids := make(map[int]bool, len(settings.Folders))
+	for i := range settings.Folders {
+		f := &settings.Folders[i]
+		f.Title = strings.TrimSpace(f.Title)
+		n := len([]rune(f.Title))
+		if f.ID <= 0 || f.ID > 2147483647 || ids[f.ID] || n < 1 || n > 12 ||
+			strings.ContainsFunc(f.Title, unicode.IsControl) || f.Color < -1 || f.Color > 6 ||
+			(!f.IncludeAll && len(f.Included) == 0 && len(f.Pinned) == 0) {
+			return false
+		}
+		ids[f.ID] = true
+		switch f.Icon {
+		case "Folder", "Work", "Personal", "Unread", "Favorite", "Study", "Games", "Travel":
+		default:
+			return false
+		}
+		for _, members := range [][]int{f.Included, f.Excluded, f.Pinned} {
+			if len(members) > 200 {
+				return false
+			}
+			seen := make(map[int]bool, len(members))
+			for _, id := range members {
+				if id < 100 || id > 999 || seen[id] {
+					return false
+				}
+				seen[id] = true
+			}
+		}
+	}
+	return true
+}
+
+func (s *service) putChatFolders(w http.ResponseWriter, r *http.Request) {
+	owner := active(r).owner
+	if !s.limit(w, r, "folders:"+owner, 120, 60) {
+		return
+	}
+	var settings chatFolders
+	if !readJSON(w, r, 160<<10, &settings) {
+		return
+	}
+	if !settings.validate() {
+		reject(w, 400, "invalid_folders")
+		return
+	}
+	expected := settings.Revision
+	settings.Revision++
+	body, err := json.Marshal(settings)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	// Revision zero inserts the first state; later updates only replace the revision the client edited.
+	result, err := s.db.ExecContext(r.Context(), `INSERT INTO chat_folder_settings(owner,revision,body)
+		SELECT id,?,? FROM profiles WHERE owner=? AND (?=0 OR EXISTS(
+			SELECT 1 FROM chat_folder_settings WHERE owner=profiles.id AND revision=?))
+		ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,body=excluded.body
+		WHERE chat_folder_settings.revision=?`, settings.Revision, body, owner, expected, expected, expected)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if count, _ := result.RowsAffected(); count != 1 {
+		reject(w, 409, "folder_revision_conflict")
+		return
+	}
+	write(w, 200, settings)
 }
 
 func (s *service) markChatRead(w http.ResponseWriter, r *http.Request) {

@@ -30,6 +30,60 @@ type fixture struct {
 	tick atomic.Int64
 }
 
+func TestChatFolderSettings(t *testing.T) {
+	f := fixture{t: t}
+	f.tick.Store(1800000000)
+	s, err := openService(t.TempDir(), "relay.example", "https://relay.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	f.s = s
+	s.now = func() time.Time { return time.Unix(f.tick.Load(), 0) }
+	alice, _ := f.signup("alice", "")
+	bob, _ := f.signup("bob", "")
+	eve, _ := f.signup("eve", "")
+	const path = "/v1/me/chat-folders"
+	var a, b chatFolders
+	f.request("GET", path, alice, nil, 200, &a)
+	if a.Revision != 0 || !a.EditButton || a.Folders == nil {
+		t.Fatalf("bad default: %+v", a)
+	}
+	a.Folders = []chatFolder{{ID: 7, Title: " Непрочитано ", Icon: "Unread", Color: -1, IncludeAll: true, HideRead: true}, {ID: 8, Title: "Работа", Icon: "Work", Color: 0, Included: []int{111}}}
+	a.AllPosition = 1
+	f.request("PUT", path, alice, a, 200, &b)
+	if b.Revision != 1 || b.Folders[0].Title != "Непрочитано" {
+		t.Fatalf("bad saved state: %+v", b)
+	}
+	f.request("PUT", path, alice, a, 409, nil)
+	f.request("GET", path, bob, nil, 200, &a)
+	if a.Revision != 0 || len(a.Folders) != 0 {
+		t.Fatal("folder data crossed accounts")
+	}
+	var state struct {
+		Folders chatFolders    `json:"chat_folders"`
+		IDs     map[string]int `json:"chat_peer_ids"`
+	}
+	var first, second message
+	f.request("POST", "/v1/messages", alice, map[string]any{"recipient": "bob", "client_id": "folder-test-msg-0001", "ciphertext": random(32)}, 201, &first)
+	f.request("POST", "/v1/messages", eve, map[string]any{"recipient": "bob", "client_id": "folder-test-msg-0002", "ciphertext": random(32)}, 201, &second)
+	f.request("GET", "/v1/chats/state", alice, nil, 200, &state)
+	if state.Folders.Revision != 1 || state.Folders.AllPosition != 1 || len(state.IDs) != 1 || state.IDs["bob"] == 0 {
+		t.Fatalf("bad chat state: %+v", state)
+	}
+	f.request("PUT", "/v1/me/chat-reads", alice, map[string]any{"seqs": []int64{first.Seq, second.Seq}}, 204, nil)
+	var count int
+	if err = s.db.QueryRow("SELECT count(*) FROM chat_reads").Scan(&count); err != nil || count != 0 {
+		t.Fatalf("nonrecipient marked messages read: %d %v", count, err)
+	}
+	f.request("PUT", "/v1/me/chat-reads", bob, map[string]any{"seqs": []int64{first.Seq, second.Seq}}, 204, nil)
+	if err = s.db.QueryRow("SELECT count(*) FROM chat_reads").Scan(&count); err != nil || count != 2 {
+		t.Fatalf("batch read state: %d %v", count, err)
+	}
+	b.Folders[0].Title = ""
+	f.request("PUT", path, alice, b, 400, nil)
+}
+
 func TestChatState(t *testing.T) {
 	f := fixture{t: t}
 	f.tick.Store(1800000000)

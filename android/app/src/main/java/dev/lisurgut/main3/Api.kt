@@ -83,13 +83,14 @@ internal data class Person(val username: String, val id: Int, val nickname: Stri
     }
 }
 internal data class Message(val seq: Long, val id: String, val text: String, val time: Long, val mine: Boolean, val version: Int, val edited: Boolean, val pending: Boolean, val media: JSONObject? = null, val replyTo: Long = 0)
-internal data class Conversation(val username: String, val latest: Message, val contact: Person?, val pinned: Boolean = false, val archived: Boolean = false, val unread: Int = 0, val readByPeer: Long = 0, val readByMe: Long = 0)
+internal data class Conversation(val username: String, val latest: Message, val contact: Person?, val pinned: Boolean = false, val archived: Boolean = false, val unread: Int = 0, val readByPeer: Long = 0, val readByMe: Long = 0, val profileId: Int = 0)
 internal data class Reaction(val emoji: String, val mine: Boolean)
 internal data class ChatDetails(val peer: String, val pin: Long, val reactions: Map<Long, List<Reaction>>)
 internal data class AccountView(
     val me: Person, val chats: List<Conversation>, val history: Map<String,List<Message>>,
     val people: Map<String,Person>, val recent: List<Person> = emptyList(),
     val chatDetails: ChatDetails? = null, val chatStateAvailable: Boolean = false,
+    val folders: MainFolders = MainFolders(), val foldersAvailable: Boolean = false,
 )
 internal data class Enrollment(val name: String, val ticket: String, val key: String, val uri: String)
 internal data class LoginStep(val challenge: String?, val account: AccountView?)
@@ -138,6 +139,8 @@ private object Wire {
             "identity_locked" -> "Ключ этого аккаунта уже создан на другом устройстве."
             "message_revision_conflict" -> "Сообщение уже изменилось. Обнови чат."
             "message_unavailable" -> "Сообщение уже недоступно."
+            "folder_revision_conflict" -> "Папки изменились на другом устройстве. Проверь актуальный список и повтори."
+            "invalid_folders" -> "Проверь названия, порядок и состав папок."
             "rate_limited" -> "Слишком много попыток. Попробуй чуть позже."
             else -> if (status == 404 && path == "/v1/auth/login/start") "Для входа нужен сервер MAIN 0.3.0." else "Сервер ответил HTTP $status."
         })
@@ -292,6 +295,7 @@ internal class MainClient(private val context: Context) {
     private var chatDetails: ChatDetails? = null
     private var chatStateAvailable = false
     private var chatStateOwner = ""
+    private var foldersAvailable = false
 
     @Synchronized fun restore(): AccountView? = if (name.isBlank()) null else snapshot()
     @Synchronized fun step(username: String, code: String): LoginStep {
@@ -631,6 +635,26 @@ internal class MainClient(private val context: Context) {
         return snapshot()
     }
 
+    @Synchronized fun saveFolders(settings: MainFolders): AccountView {
+        val answer = authorized("PUT", "/v1/me/chat-folders", settings.encode())
+        account.put("chat_folders", answer)
+        save()
+        return snapshot()
+    }
+
+    @Synchronized fun markFoldersRead(chats: List<String>): AccountView {
+        val seqs = chats.distinct().mapNotNull { peer ->
+            val log = peers.optJSONObject(peer)?.optJSONObject("history")
+            log?.keys()?.asSequence()?.mapNotNull(log::optJSONObject)
+                ?.filter { !it.optBoolean("mine") }?.maxOfOrNull { it.optLong("seq") }?.takeIf { it > 0 }
+        }
+        if (seqs.isNotEmpty()) {
+            authorized("PUT", "/v1/me/chat-reads", json("seqs" to JSONArray(seqs)))
+            syncChatState(null)
+        }
+        return snapshot()
+    }
+
     private fun syncChatState(peer: String?) {
         val selected = peer?.takeIf { handlePattern.matches(it) && it != name }
         val result = try {
@@ -638,12 +662,29 @@ internal class MainClient(private val context: Context) {
         } catch (error: Failure) {
             if (error.status != 404 || error.code.isNotEmpty()) throw error
             chatStateAvailable = false
+            foldersAvailable = false
             chatDetails = null
             return
         }
         chatStateOwner = name
         chatStateAvailable = true
         var dirty = false
+        val folders = result.optJSONObject("chat_folders")
+        foldersAvailable = folders != null
+        if (folders != null && account.optJSONObject("chat_folders")?.optLong("revision") != folders.optLong("revision")) {
+            account.put("chat_folders", folders)
+            dirty = true
+        }
+        result.optJSONObject("chat_peer_ids")?.let { ids ->
+            val current = account.node("chat_peer_ids")
+            ids.keys().forEach { handle ->
+                val id = ids.optInt(handle)
+                if (id > 0 && current.optInt(handle) != id) {
+                    current.put(handle,id)
+                    dirty = true
+                }
+            }
+        }
         for (row in result.items("reads").objects()) {
             val marks = account.node(if (row.optBoolean("mine")) "read_mine" else "read_remote")
             val username = row.getString("peer")
@@ -708,11 +749,14 @@ internal class MainClient(private val context: Context) {
                 if (chatStateAvailable && chatStateOwner == name) log.count { msg -> !msg.mine && msg.seq > account.node("read_mine").optLong(user) } else 0,
                 account.node("read_remote").optLong(user),
                 account.node("read_mine").optLong(user),
+                account.node("chat_peer_ids").optInt(user,people[user]?.id ?: 0),
             )
         } }.sortedWith(compareByDescending<Conversation>{it.pinned}.thenByDescending{it.latest.time})
         val recentPeople = (0 until account.items("recent").length()).mapNotNull { index -> people[account.items("recent").optString(index)] }
         return AccountView(me,chats,history,people,recentPeople,
-            chatDetails.takeIf { chatStateOwner == name }, chatStateAvailable && chatStateOwner == name)
+            chatDetails.takeIf { chatStateOwner == name }, chatStateAvailable && chatStateOwner == name,
+            account.optJSONObject("chat_folders")?.let { runCatching { MainFolders.read(it) }.getOrNull() } ?: MainFolders(),
+            foldersAvailable && chatStateOwner == name)
     }
 }
 

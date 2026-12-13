@@ -2,4 +2,17 @@
     <string name="ping_pinned">Закреплённые</string>
     <string name="ping_back">Назад</string>
     <string name="ping_more">Действия</string>
+    <string name="chat_list_edit_folders">Изменить папки</string>
+    <string name="chat_list_edit_folder">Изменить папку</string>
+    <string name="chat_list_mark_all_as_read">Прочитать всё</string>
+    <string name="chat_list_all_chats">Все чаты</string>
+    <string name="chat_list_keyword_alerts">Слова</string>
+    <string name="chat_list_unread_count">%1$d</string>
+    <string name="chat_list_a11y_tab">%1$s, %2$s</string>
+    <plurals name="chat_list_a11y_unread_chats">
+        <item quantity="one">%d непрочитанный чат</item>
+        <item quantity="few">%d непрочитанных чата</item>
+        <item quantity="many">%d непрочитанных чатов</item>
+        <item quantity="other">%d непрочитанных чатов</item>
+    </plurals>
 </resources>
