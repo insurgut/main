@@ -39,17 +39,20 @@ func TestEncryptedYeChatAudioRelay(t *testing.T) {
 	defer ts.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	dial := func(token string) (*websocket.Conn, *http.Response, error) {
+	dial := func(token string, attempt ...string) (*websocket.Conn, *http.Response, error) {
 		path := strings.ReplaceAll(compactPath("/v1/calls/{id}/audio"), "{id}", current.ID)
 		header := http.Header{}
 		if token != "" {
 			header.Set("Authorization", "Bearer "+token)
 		}
+		if len(attempt) > 0 {
+			header.Set(audioAttemptHeader, attempt[0])
+		}
 		return websocket.Dial(ctx, "wss"+strings.TrimPrefix(ts.URL, "https")+path, &websocket.DialOptions{HTTPHeader: header, HTTPClient: ts.Client()})
 	}
-	blocked := func(token string, want int) {
+	blocked := func(token string, want int, attempt ...string) {
 		t.Helper()
-		c, r, e := dial(token)
+		c, r, e := dial(token, attempt...)
 		if c != nil {
 			c.CloseNow()
 		}
@@ -105,6 +108,35 @@ func TestEncryptedYeChatAudioRelay(t *testing.T) {
 	}
 	roundTrip(a, b, 6)
 	roundTrip(b, a, 10)
+	blocked(sameAccount, 404, "1")
+	blocked(eve, 404, "1")
+	blocked(alice, 400, "0")
+	blocked(alice, 400, "4294967296")
+	a2, _, err := dial(alice, "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a2.CloseNow()
+	// The old socket must close promptly even if the client didn't close it.
+	oldCtx, oldCancel := context.WithTimeout(ctx, time.Second)
+	_, _, staleErr := a.Read(oldCtx)
+	oldCancel()
+	if staleErr == nil || oldCtx.Err() == context.DeadlineExceeded {
+		t.Fatalf("old socket not replaced promptly: %v", staleErr)
+	}
+	blocked(alice, 409, "1")
+	blocked(alice, 409)
+	roundTrip(a2, b, 11)
+	roundTrip(b, a2, 12)
+	a2.CloseNow()
+	blocked(alice, 409, "1") // old attempt stays stale even with no live socket
+	a3, _, err := dial(alice, "2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a3.CloseNow()
+	roundTrip(a3, b, 13)
+	roundTrip(b, a3, 14)
 	f.request("POST", actionPath, alice, map[string]string{"action": "end"}, 200, nil)
 	if _, _, err := b.Read(ctx); err == nil {
 		t.Fatal("finished media connection remained open")
@@ -124,4 +156,30 @@ func freshCallMediaSession(t *testing.T, f *fixture, owner string) string {
 		t.Fatal(err)
 	}
 	return token
+}
+
+func TestEncryptedCallHeartbeatGrace(t *testing.T) {
+	newBroker := func(relay, answered bool) (*callBroker, *rtcCall) {
+		c := &rtcCall{state: "active", caller: callAccount{ID: 1}, recipient: callAccount{ID: 2}, audioRelay: relay, answer: answered}
+		return &callBroker{calls: map[string]*rtcCall{"test": c}, current: map[int64]string{1: "test", 2: "test"}}, c
+	}
+	b, c := newBroker(true, true)
+	b.sweep(90)
+	if c.state != "active" {
+		t.Fatal("negotiated relay call must survive over 60 seconds of interrupted media")
+	}
+	b.sweep(120)
+	if c.state != "ended" {
+		t.Fatal("abandoned relay call must expire")
+	}
+	b, c = newBroker(false, true)
+	b.sweep(75)
+	if c.state != "ended" {
+		t.Fatal("legacy call expiration changed")
+	}
+	b, c = newBroker(true, false)
+	b.sweep(45)
+	if c.state != "ended" {
+		t.Fatal("unfinished encrypted handshake deadline changed")
+	}
 }

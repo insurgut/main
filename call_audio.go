@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,10 +15,12 @@ import (
 // Header contains only the sequence number. The fixed payload is 20ms of PCM16
 // (16kHz mono) protected with a client-generated AES-GCM key the relay never receives.
 const encryptedAudioFrameBytes = 8 + 640 + 16
+const audioAttemptHeader = "X-YeChat-Audio-Attempt"
 
 type callAudioPipe struct {
 	// Tiny queue: prioritize current speech instead of replaying stale audio.
-	inbox chan []byte
+	inbox  chan []byte
+	cancel context.CancelFunc
 }
 
 func (c *rtcCall) stopAudio() {
@@ -43,26 +46,76 @@ func (s *service) handleCallAudio(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
+	attemptHeader := r.Header.Get(audioAttemptHeader)
+	var attempt uint32
+	if attemptHeader != "" {
+		number, err := strconv.ParseUint(attemptHeader, 10, 32)
+		if err != nil || number == 0 {
+			reject(w, 400, "invalid_audio_attempt")
+			return
+		}
+		attempt = uint32(number)
+	}
 	b := &s.calls
+	// Keep the old stream live until its replacement actually completes the upgrade.
+	admit := func(c *rtcCall) int {
+		if c == nil || c.state != "active" || !c.allowed(p) || !c.audioRelay || !c.answer {
+			return 404
+		}
+		if attempt == 0 {
+			if c.audioPeers[p.ID] != nil || c.audioAttempts[p.ID] != 0 {
+				return 409
+			}
+		} else if attempt <= c.audioAttempts[p.ID] {
+			return 409
+		}
+		return 0
+	}
 	b.mu.Lock()
 	b.reap(s.stamp())
-	c := b.calls[id]
-	if c == nil || c.state != "active" || !c.allowed(p) || !c.audioRelay || !c.answer {
-		b.mu.Unlock()
-		reject(w, 404, "call_unavailable")
+	status := admit(b.calls[id])
+	b.mu.Unlock()
+	if status == 404 {
+		reject(w, status, "call_unavailable")
 		return
 	}
-	if c.audioPeers[p.ID] != nil {
+	if status == 409 {
+		reject(w, status, "audio_already_connected")
+		return
+	}
+
+	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
+	if err != nil {
+		return
+	}
+	defer conn.CloseNow()
+	conn.SetReadLimit(encryptedAudioFrameBytes)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	sess := active(r)
+
+	b.mu.Lock()
+	c := b.calls[id]
+	if admit(c) != 0 {
 		b.mu.Unlock()
-		reject(w, 409, "audio_already_connected")
 		return
 	}
 	if c.audioPeers == nil {
 		c.audioPeers = make(map[int64]*callAudioPipe, 2)
 		c.audioDone = make(chan struct{})
 	}
-	pipe := &callAudioPipe{inbox: make(chan []byte, 5)}
+	if c.audioAttempts == nil {
+		c.audioAttempts = make(map[int64]uint32, 2)
+	}
+	if incumbent := c.audioPeers[p.ID]; incumbent != nil {
+		incumbent.cancel()
+	}
+	if attempt > 0 {
+		c.audioAttempts[p.ID] = attempt
+	}
+	pipe := &callAudioPipe{inbox: make(chan []byte, 5), cancel: cancel}
 	c.audioPeers[p.ID] = pipe
+	c.touch(p, s.stamp())
 	done := c.audioDone
 	other := c.recipient.ID
 	if other == p.ID {
@@ -77,15 +130,33 @@ func (s *service) handleCallAudio(w http.ResponseWriter, r *http.Request) {
 		}
 	}()
 
-	conn, err := websocket.Accept(w, r, &websocket.AcceptOptions{CompressionMode: websocket.CompressionDisabled})
-	if err != nil {
-		return
-	}
-	defer conn.CloseNow()
-	conn.SetReadLimit(encryptedAudioFrameBytes)
-	ctx, cancel := context.WithCancel(r.Context())
-	defer cancel()
-	sess := active(r)
+	// Probe TCP blackholes without blocking the media writer, even when no one is speaking.
+	// Only successful pong + live auth extend the active call.
+	go func() {
+		defer cancel()
+		ticker := time.NewTicker(10 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-done:
+				return
+			case <-ticker.C:
+				op, stop := context.WithTimeout(ctx, 4*time.Second)
+				ok := s.liveSession(op, sess) && conn.Ping(op) == nil
+				stop()
+				if !ok {
+					return
+				}
+				b.mu.Lock()
+				if c.audioPeers[p.ID] == pipe {
+					c.touch(p, s.stamp())
+				}
+				b.mu.Unlock()
+			}
+		}
+	}()
 	go func() {
 		defer cancel()
 		// Valid PCM20 cadence is 50/s; allow TCP bursts but bound the sender.
@@ -104,6 +175,10 @@ func (s *service) handleCallAudio(w http.ResponseWriter, r *http.Request) {
 			}
 			balance--
 			b.mu.Lock()
+			if c.audioPeers[p.ID] != pipe {
+				b.mu.Unlock()
+				return
+			}
 			target := c.audioPeers[other]
 			if target != nil {
 				select {
@@ -123,21 +198,12 @@ func (s *service) handleCallAudio(w http.ResponseWriter, r *http.Request) {
 			b.mu.Unlock()
 		}
 	}()
-	ticker := time.NewTicker(12 * time.Second)
-	defer ticker.Stop()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-done:
 			return
-		case <-ticker.C:
-			op, stop := context.WithTimeout(ctx, 3*time.Second)
-			ok := s.liveSession(op, sess)
-			stop()
-			if !ok {
-				return
-			}
 		case frame := <-pipe.inbox:
 			op, stop := context.WithTimeout(ctx, time.Second)
 			err := conn.Write(op, websocket.MessageBinary, frame)

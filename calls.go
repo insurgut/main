@@ -12,13 +12,14 @@ import (
 )
 
 const (
-	maxCallSlots         = 5
-	maxCallQueue         = 100
-	maxCallSignals       = 200
-	callQueueSeconds     = 120
-	callRingSeconds      = 45
-	callHeartbeatSeconds = 75
-	callTerminalSeconds  = 20
+	maxCallSlots              = 5
+	maxCallQueue              = 100
+	maxCallSignals            = 200
+	callQueueSeconds          = 120
+	callRingSeconds           = 45
+	callHeartbeatSeconds      = 75
+	callAudioHeartbeatSeconds = 120
+	callTerminalSeconds       = 20
 )
 
 type callAccount struct {
@@ -41,6 +42,7 @@ type rtcCall struct {
 	audioRelay                bool
 	audioPeers                map[int64]*callAudioPipe
 	audioDone                 chan struct{}
+	audioAttempts             map[int64]uint32
 	signals                   []rtcCallSignal
 }
 type rtcCallView struct {
@@ -98,7 +100,11 @@ func (b *callBroker) reap(now int64) {
 				activeSlots++
 			}
 		case "active":
-			if (!c.answer && now-c.changed >= callRingSeconds) || now-c.callerSeen >= callHeartbeatSeconds || now-c.recipientSeen >= callHeartbeatSeconds {
+			heartbeat := int64(callHeartbeatSeconds)
+			if c.audioRelay && c.answer {
+				heartbeat = callAudioHeartbeatSeconds
+			}
+			if (!c.answer && now-c.changed >= callRingSeconds) || now-c.callerSeen >= heartbeat || now-c.recipientSeen >= heartbeat {
 				b.finish(c, now)
 			} else {
 				activeSlots++
