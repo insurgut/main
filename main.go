@@ -49,6 +49,13 @@ CREATE INDEX IF NOT EXISTS enrollments_expiry ON enrollments(expires);
 CREATE TABLE IF NOT EXISTS sessions (token BLOB PRIMARY KEY, owner TEXT NOT NULL REFERENCES accounts(name), expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS sessions_owner ON sessions(owner, expires);
 CREATE INDEX IF NOT EXISTS sessions_expiry ON sessions(expires);
+CREATE TABLE IF NOT EXISTS message_hides (
+    cursor INTEGER PRIMARY KEY AUTOINCREMENT, owner INTEGER NOT NULL REFERENCES profiles(id),
+    seq INTEGER NOT NULL REFERENCES messages(seq), UNIQUE(owner,seq));
+CREATE INDEX IF NOT EXISTS message_hides_owner_cursor ON message_hides(owner,cursor);
+CREATE TABLE IF NOT EXISTS chat_mutes (
+    owner INTEGER NOT NULL REFERENCES profiles(id), peer INTEGER NOT NULL REFERENCES profiles(id),
+    until INTEGER NOT NULL, PRIMARY KEY(owner,peer));
 CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY CHECK(id BETWEEN 100 AND 999), owner TEXT NOT NULL UNIQUE REFERENCES accounts(name), show_online INTEGER NOT NULL DEFAULT 0 CHECK(show_online IN (0,1)));
 CREATE TABLE IF NOT EXISTS android_keys (owner TEXT PRIMARY KEY REFERENCES accounts(name), encryption TEXT NOT NULL, signature TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS login_steps (ticket BLOB PRIMARY KEY, owner TEXT NOT NULL REFERENCES accounts(name), expires INTEGER NOT NULL);
@@ -92,6 +99,9 @@ CREATE TABLE IF NOT EXISTS chat_reactions (
 );
 CREATE TABLE IF NOT EXISTS message_replies (
  seq INTEGER PRIMARY KEY REFERENCES messages(seq), target INTEGER NOT NULL REFERENCES messages(seq)
+);
+CREATE TABLE IF NOT EXISTS chat_folder_settings (
+ owner INTEGER PRIMARY KEY REFERENCES profiles(id), revision INTEGER NOT NULL, body BLOB NOT NULL
 );
 `
 
@@ -295,57 +305,70 @@ func internal(w http.ResponseWriter, err error) {
 	reject(w, 500, "internal_error")
 }
 
-func (s *service) routes() http.Handler {
-	m := http.NewServeMux()
-	m.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
+func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
+	route("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.db.PingContext(r.Context()); err != nil {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.3.9"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.4.0"})
 	})
-	m.HandleFunc("POST /v1/auth/enroll", s.enroll)
-	m.HandleFunc("POST /v1/auth/activate", s.activate)
-	m.HandleFunc("POST /v1/auth/login", s.login)
-	m.HandleFunc("POST /v1/auth/login/start", s.stepLogin)
-	m.HandleFunc("POST /v1/auth/login/password", s.finishLogin)
-	m.HandleFunc("GET /v1/avatars/{identifier}", s.avatar)
-	m.HandleFunc("GET /v1/profile-backgrounds/{identifier}", s.profileBackground)
-	m.HandleFunc("PUT /v1/me/avatar", s.authorize(s.putAvatar))
-	m.HandleFunc("DELETE /v1/me/avatar", s.authorize(s.deleteAvatar))
-	m.HandleFunc("PUT /v1/me/profile/background", s.authorize(s.putProfileBackground))
-	m.HandleFunc("DELETE /v1/me/profile/background", s.authorize(s.deleteProfileBackground))
-	m.HandleFunc("PUT /v1/me/profile/layout", s.authorize(s.setProfileLayout))
-	m.HandleFunc("PUT /v1/me/status", s.authorize(s.setProfileStatus))
-	m.HandleFunc("PUT /v1/me/username", s.authorize(s.setUsername))
-	m.HandleFunc("PUT /v1/me/nickname", s.authorize(s.setNickname))
-	m.HandleFunc("POST /v1/auth/logout", s.authorize(s.logout))
-	m.HandleFunc("PUT /v1/auth/password", s.authorize(s.changePassword))
-	m.HandleFunc("POST /v1/auth/revoke-all", s.authorize(s.revokeAll))
-	m.HandleFunc("PUT /v1/keys", s.authorize(s.putKeys))
-	m.HandleFunc("POST /v1/keys/{username}/claim", s.authorize(s.claimKeys))
-	m.HandleFunc("POST /v1/messages", s.authorize(s.sendMessage))
-	m.HandleFunc("GET /v1/messages", s.authorize(s.messages))
-	m.HandleFunc("GET /v1/chats/state", s.authorize(s.chatState))
-	m.HandleFunc("PUT /v1/chats/{username}/read", s.authorize(s.markChatRead))
-	m.HandleFunc("PUT /v1/messages/{seq}/reaction", s.authorize(s.setReaction))
-	m.HandleFunc("PUT /v1/messages/{seq}/pin", s.authorize(s.setMessagePin))
-	m.HandleFunc("GET /v1/messages/changes", s.authorize(s.messageChanges))
-	m.HandleFunc("PATCH /v1/messages/{seq}", s.authorize(s.changeMessage))
-	m.HandleFunc("POST /v1/messages/{seq}/edit", s.authorize(s.changeMessage))
-	m.HandleFunc("DELETE /v1/messages/{seq}", s.authorize(s.changeMessage))
-	m.HandleFunc("PUT /v1/me/encryption-key/v3", s.authorize(s.putAndroidKey))
-	m.HandleFunc("GET /v1/encryption-keys/v3/{identifier}", s.authorize(s.androidKey))
-	m.HandleFunc("GET /v1/events", s.authorize(s.events))
-	m.HandleFunc("GET /v1/me", s.authorize(s.userProfile))
-	m.HandleFunc("PUT /v1/me/encryption-key", s.authorize(s.putAndroidKey))
-	m.HandleFunc("GET /v1/encryption-keys/{identifier}", s.authorize(s.androidKey))
-	m.HandleFunc("GET /v1/users/{identifier}", s.authorize(s.userProfile))
-	m.HandleFunc("GET /v1/users/id/{identifier}", s.authorize(s.userProfile))
-	m.HandleFunc("PUT /v1/me/privacy", s.authorize(s.setPrivacy))
-	m.HandleFunc("POST /v1/me/presence", s.authorize(s.heartbeat))
-	m.HandleFunc("POST /v1/files/{username}", s.authorize(s.upload))
-	m.HandleFunc("GET /v1/file/{id}", s.authorize(s.download))
+	route("POST /v1/auth/enroll", s.enroll)
+	route("POST /v1/auth/activate", s.activate)
+	route("POST /v1/auth/login", s.login)
+	route("POST /v1/auth/login/start", s.stepLogin)
+	route("POST /v1/auth/login/password", s.finishLogin)
+	route("GET /v1/avatars/{identifier}", s.avatar)
+	route("GET /v1/profile-backgrounds/{identifier}", s.profileBackground)
+	route("PUT /v1/me/avatar", s.authorize(s.putAvatar))
+	route("DELETE /v1/me/avatar", s.authorize(s.deleteAvatar))
+	route("PUT /v1/me/profile/background", s.authorize(s.putProfileBackground))
+	route("DELETE /v1/me/profile/background", s.authorize(s.deleteProfileBackground))
+	route("PUT /v1/me/profile/layout", s.authorize(s.setProfileLayout))
+	route("PUT /v1/me/status", s.authorize(s.setProfileStatus))
+	route("PUT /v1/me/username", s.authorize(s.setUsername))
+	route("PUT /v1/me/nickname", s.authorize(s.setNickname))
+	route("POST /v1/auth/logout", s.authorize(s.logout))
+	route("PUT /v1/auth/password", s.authorize(s.changePassword))
+	route("POST /v1/auth/revoke-all", s.authorize(s.revokeAll))
+	route("GET /v1/me/sessions", s.authorize(s.listSessions))
+	route("DELETE /v1/me/sessions/{id}", s.authorize(s.revokeSession))
+	route("POST /v1/me/sessions/revoke-others", s.authorize(s.revokeOtherSessions))
+	route("PUT /v1/keys", s.authorize(s.putKeys))
+	route("POST /v1/keys/{username}/claim", s.authorize(s.claimKeys))
+	route("POST /v1/messages", s.authorize(s.sendMessage))
+	route("GET /v1/messages", s.authorize(s.messages))
+	route("GET /v1/chats/state", s.authorize(s.chatState))
+	route("GET /v1/me/chat-folders", s.authorize(s.getChatFolders))
+	route("PUT /v1/me/chat-folders", s.authorize(s.putChatFolders))
+	route("PUT /v1/me/chat-reads", s.authorize(s.markManyChatsRead))
+	route("PUT /v1/chats/{username}/read", s.authorize(s.markChatRead))
+	route("PUT /v1/chats/{username}/mute", s.authorize(s.setChatMute))
+	route("GET /v1/me/hidden-messages", s.authorize(s.hiddenMessages))
+	route("DELETE /v1/me/messages/{seq}", s.authorize(s.hideMessage))
+	route("PUT /v1/messages/{seq}/reaction", s.authorize(s.setReaction))
+	route("PUT /v1/messages/{seq}/pin", s.authorize(s.setMessagePin))
+	route("GET /v1/messages/changes", s.authorize(s.messageChanges))
+	route("PATCH /v1/messages/{seq}", s.authorize(s.changeMessage))
+	route("POST /v1/messages/{seq}/edit", s.authorize(s.changeMessage))
+	route("DELETE /v1/messages/{seq}", s.authorize(s.changeMessage))
+	route("PUT /v1/me/encryption-key/v3", s.authorize(s.putAndroidKey))
+	route("GET /v1/encryption-keys/v3/{identifier}", s.authorize(s.androidKey))
+	route("GET /v1/events", s.authorize(s.events))
+	route("GET /v1/me", s.authorize(s.userProfile))
+	route("PUT /v1/me/encryption-key", s.authorize(s.putAndroidKey))
+	route("GET /v1/encryption-keys/{identifier}", s.authorize(s.androidKey))
+	route("GET /v1/users/{identifier}", s.authorize(s.userProfile))
+	route("GET /v1/users/id/{identifier}", s.authorize(s.userProfile))
+	route("PUT /v1/me/privacy", s.authorize(s.setPrivacy))
+	route("POST /v1/me/presence", s.authorize(s.heartbeat))
+	route("POST /v1/files/{username}", s.authorize(s.upload))
+	route("GET /v1/file/{id}", s.authorize(s.download))
+}
+
+func (s *service) routes() http.Handler {
+	mux, route := compactRouter()
+	s.bindRoutes(route)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
@@ -358,7 +381,7 @@ func (s *service) routes() http.Handler {
 			reject(w, 403, "invalid_origin")
 			return
 		}
-		m.ServeHTTP(w, r)
+		mux.ServeHTTP(w, r)
 	})
 }
 
@@ -1246,7 +1269,206 @@ func (s *service) chatState(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	write(w, 200, map[string]any{"reads": reads, "reactions": reactions, "pinned": pinned})
+	peerIDs := map[string]int{}
+	peerRows, err := s.db.QueryContext(ctx, `
+		SELECT p.owner,p.id FROM profiles p JOIN (
+			SELECT recipient AS peer FROM messages WHERE sender=?
+			UNION SELECT sender FROM messages WHERE recipient=?
+		) visible ON visible.peer=p.owner`, owner, owner)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	for peerRows.Next() {
+		var handle string
+		var id int
+		if err = peerRows.Scan(&handle, &id); err != nil {
+			break
+		}
+		peerIDs[handle] = id
+	}
+	if err == nil {
+		err = peerRows.Err()
+	}
+	peerRows.Close()
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	folders, err := s.loadChatFolders(ctx, owner)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	mutes, err := s.chatMutes(ctx, owner)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, map[string]any{"reads": reads, "reactions": reactions, "pinned": pinned, "chat_folders": folders, "chat_peer_ids": peerIDs, "chat_mutes": mutes})
+}
+
+type chatFolder struct {
+	ID           int    `json:"id"`
+	Title        string `json:"title"`
+	Icon         string `json:"icon"`
+	Color        int    `json:"color"`
+	IncludeAll   bool   `json:"include_all"`
+	HideRead     bool   `json:"hide_read"`
+	HideArchived bool   `json:"hide_archived"`
+	Included     []int  `json:"included"`
+	Excluded     []int  `json:"excluded"`
+	Pinned       []int  `json:"pinned"`
+}
+
+type chatFolders struct {
+	Revision    int64        `json:"revision"`
+	AllPosition int          `json:"all_position"`
+	TabStyle    string       `json:"tab_style"`
+	Counters    bool         `json:"counters"`
+	EditButton  bool         `json:"edit_button"`
+	Folders     []chatFolder `json:"folders"`
+}
+
+func (s *service) loadChatFolders(ctx context.Context, owner string) (chatFolders, error) {
+	result := chatFolders{TabStyle: "text", Counters: true, EditButton: true, Folders: []chatFolder{}}
+	var data []byte
+	err := s.db.QueryRowContext(ctx, `SELECT body FROM chat_folder_settings WHERE owner=(SELECT id FROM profiles WHERE owner=?)`, owner).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return result, nil
+	}
+	if err != nil {
+		return result, err
+	}
+	err = json.Unmarshal(data, &result)
+	return result, err
+}
+
+func (s *service) getChatFolders(w http.ResponseWriter, r *http.Request) {
+	settings, err := s.loadChatFolders(r.Context(), active(r).owner)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, settings)
+}
+
+func (s *service) markManyChatsRead(w http.ResponseWriter, r *http.Request) {
+	owner := active(r).owner
+	if !s.limit(w, r, "chat-state:"+owner, 240, 60) {
+		return
+	}
+	var in struct {
+		Seqs []int64 `json:"seqs"`
+	}
+	if !readJSON(w, r, 32<<10, &in) {
+		return
+	}
+	if len(in.Seqs) == 0 || len(in.Seqs) > 900 {
+		reject(w, 400, "invalid_read_marker")
+		return
+	}
+	for _, seq := range in.Seqs {
+		if seq <= 0 {
+			reject(w, 400, "invalid_read_marker")
+			return
+		}
+	}
+	data, err := json.Marshal(in.Seqs)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	_, err = s.db.ExecContext(r.Context(), `INSERT INTO chat_reads(owner,peer,seq)
+		SELECT receiver.id,sender.id,max(m.seq) FROM messages m
+		JOIN profiles receiver ON receiver.owner=m.recipient JOIN profiles sender ON sender.owner=m.sender
+		WHERE m.recipient=? AND m.seq IN (SELECT value FROM json_each(?))
+		GROUP BY receiver.id,sender.id
+		ON CONFLICT(owner,peer) DO UPDATE SET seq=max(seq,excluded.seq)`, owner, string(data))
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (settings *chatFolders) validate() bool {
+	if settings.Revision < 0 || settings.Revision >= 1<<53 || settings.Folders == nil ||
+		len(settings.Folders) > 20 || settings.AllPosition < 0 || settings.AllPosition > len(settings.Folders) {
+		return false
+	}
+	switch settings.TabStyle {
+	case "text", "icon", "icon_text":
+	default:
+		return false
+	}
+	ids := make(map[int]bool, len(settings.Folders))
+	for i := range settings.Folders {
+		f := &settings.Folders[i]
+		f.Title = strings.TrimSpace(f.Title)
+		n := len([]rune(f.Title))
+		if f.ID <= 0 || f.ID > 2147483647 || ids[f.ID] || n < 1 || n > 12 ||
+			strings.ContainsFunc(f.Title, unicode.IsControl) || f.Color < -1 || f.Color > 6 ||
+			(!f.IncludeAll && len(f.Included) == 0 && len(f.Pinned) == 0) {
+			return false
+		}
+		ids[f.ID] = true
+		switch f.Icon {
+		case "Folder", "Work", "Personal", "Unread", "Favorite", "Study", "Games", "Travel":
+		default:
+			return false
+		}
+		for _, members := range [][]int{f.Included, f.Excluded, f.Pinned} {
+			if len(members) > 200 {
+				return false
+			}
+			seen := make(map[int]bool, len(members))
+			for _, id := range members {
+				if id < 100 || id > 999 || seen[id] {
+					return false
+				}
+				seen[id] = true
+			}
+		}
+	}
+	return true
+}
+
+func (s *service) putChatFolders(w http.ResponseWriter, r *http.Request) {
+	owner := active(r).owner
+	if !s.limit(w, r, "folders:"+owner, 120, 60) {
+		return
+	}
+	var settings chatFolders
+	if !readJSON(w, r, 160<<10, &settings) {
+		return
+	}
+	if !settings.validate() {
+		reject(w, 400, "invalid_folders")
+		return
+	}
+	expected := settings.Revision
+	settings.Revision++
+	body, err := json.Marshal(settings)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	// Revision zero inserts the first state; later updates only replace the revision the client edited.
+	result, err := s.db.ExecContext(r.Context(), `INSERT INTO chat_folder_settings(owner,revision,body)
+		SELECT id,?,? FROM profiles WHERE owner=? AND (?=0 OR EXISTS(
+			SELECT 1 FROM chat_folder_settings WHERE owner=profiles.id AND revision=?))
+		ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,body=excluded.body
+		WHERE chat_folder_settings.revision=?`, settings.Revision, body, owner, expected, expected, expected)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if count, _ := result.RowsAffected(); count != 1 {
+		reject(w, 409, "folder_revision_conflict")
+		return
+	}
+	write(w, 200, settings)
 }
 
 func (s *service) markChatRead(w http.ResponseWriter, r *http.Request) {
@@ -1495,9 +1717,12 @@ func (s *service) messages(w http.ResponseWriter, r *http.Request) {
 	}
 	const fields = `m.seq,m.sender,m.recipient,m.client_id,m.body,m.attachment,m.created,coalesce(v.revision,1),coalesce(v.changed_at,0),
 		coalesce((SELECT target FROM message_replies WHERE seq=m.seq),0)`
-	const visible = ` FROM messages m LEFT JOIN message_versions v ON v.seq=m.seq WHERE m.seq>? AND coalesce(v.deleted,0)=0 `
+	const visible = ` FROM messages m LEFT JOIN message_versions v ON v.seq=m.seq
+		WHERE m.seq>? AND coalesce(v.deleted,0)=0 AND NOT EXISTS (
+			SELECT 1 FROM message_hides h WHERE h.seq=m.seq AND h.owner=(SELECT id FROM profiles WHERE owner=?)
+		) `
 	rows, err := s.db.QueryContext(r.Context(), `SELECT `+fields+visible+` AND m.sender=?
-     UNION ALL SELECT `+fields+visible+` AND m.recipient=? ORDER BY 1 LIMIT ?`, after, owner, after, owner, limit+1)
+     UNION ALL SELECT `+fields+visible+` AND m.recipient=? ORDER BY 1 LIMIT ?`, after, owner, owner, after, owner, owner, limit+1)
 	if err != nil {
 		internal(w, err)
 		return
@@ -1867,10 +2092,10 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		reply.Online = &online
 	}
 	if avatar {
-		reply.AvatarURL = s.origin + "/v1/avatars/" + reply.Username
+		reply.AvatarURL = s.origin + compactResource("/v1/avatars/{identifier}", reply.Username)
 	}
 	if background {
-		reply.BackgroundURL = s.origin + "/v1/profile-backgrounds/" + reply.Username
+		reply.BackgroundURL = s.origin + compactResource("/v1/profile-backgrounds/{identifier}", reply.Username)
 	}
 	if appearance {
 		reply.ProfileTextX = &textX
@@ -2229,7 +2454,7 @@ func (s *service) putAvatar(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	write(w, 200, map[string]string{"avatar_url": s.origin + "/v1/avatars/" + owner})
+	write(w, 200, map[string]string{"avatar_url": s.origin + compactResource("/v1/avatars/{identifier}", owner)})
 }
 
 func (s *service) deleteAvatar(w http.ResponseWriter, r *http.Request) {
@@ -2294,7 +2519,7 @@ func (s *service) putProfileBackground(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	write(w, 200, map[string]string{"background_url": s.origin + "/v1/profile-backgrounds/" + owner})
+	write(w, 200, map[string]string{"background_url": s.origin + compactResource("/v1/profile-backgrounds/{identifier}", owner)})
 }
 
 func (s *service) deleteProfileBackground(w http.ResponseWriter, r *http.Request) {
@@ -2452,6 +2677,7 @@ func (s *service) changeMessage(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Revision   int64  `json:"revision"`
 		Ciphertext []byte `json:"ciphertext"`
+		Caption    bool   `json:"caption"`
 	}
 	if !removing {
 		if !readJSON(w, r, 100<<10, &in) {
@@ -2498,8 +2724,12 @@ func (s *service) changeMessage(w http.ResponseWriter, r *http.Request) {
 			reject(w, 409, "message_revision_conflict")
 			return
 		}
-		if item.Attachment != "" {
+		if item.Attachment != "" && !in.Caption {
 			reject(w, 409, "attachment_edit_unsupported")
+			return
+		}
+		if item.Attachment == "" && in.Caption {
+			reject(w, 400, "invalid_message")
 			return
 		}
 	}
