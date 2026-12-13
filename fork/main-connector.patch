@@ -224,7 +224,7 @@ new file mode 100644
 index 0000000..94fde1a
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainPrivacyScreen.kt
-@@ -0,0 +1,103 @@
+@@ -0,0 +1,102 @@
 +package dev.kyralabs.pingogram.navigation
 +
 +import androidx.compose.foundation.layout.Column
@@ -298,7 +298,6 @@ index 0000000..94fde1a
 +                failed -> TextButton(onClick = { attempt++ }) { Text("Повторить загрузку") }
 +                showOnline == null -> CircularProgressIndicator(Modifier.padding(16.dp))
 +                else -> ListItem(
-+                    headlineContent = { Text("Показывать, когда я в сети") },
 +                    trailingContent = {
 +                        Switch(
 +                            checked = showOnline == true,
@@ -319,7 +318,7 @@ index 0000000..94fde1a
 +                            },
 +                        )
 +                    },
-+                )
++                ) { Text("Показывать, когда я в сети") }
 +            }
 +            TextButton(onClick = onPassword) { Text("Облачный пароль") }
 +            TextButton(onClick = onDevices) { Text("Устройства") }
