@@ -13,14 +13,23 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-        with:
-          path: release
-          persist-credentials: false
-      - uses: actions/checkout@v4
-        with:
-          ref: main
-          path: production
+      - name: Retrieve pinned server source and release overlay
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY"
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/zipball/9b9f74b52a841a238f598255562a8e0a6ec0c0cb5810deb4c05ea7f689c5a1d8" -o production.zip
+          curl -fsSL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$api/zipball/0438b3a3e002b3ad73967b71b973495dec5b99963d768b2cd580461876499931" -o release.zip
+          mkdir source-unzip release-unzip
+          unzip -q production.zip -d source-unzip
+          unzip -q release.zip -d release-unzip
+          mv source-unzip/* production
+          mv release-unzip/* release
+          git -C production init -q
+          git -C production add -A
+          git -C production -c user.name='CI Base' -c user.email='ci@example.invalid' commit -qm 'Pinned production snapshot'
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25.x'
@@ -32,8 +41,6 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          expected=9b9f74b52a841a238f598255562a8e0a6ec0c0cb5810deb4c05ea7f689c5a1d8
-          test "$(git rev-parse HEAD)" = "$expected"
           git apply --check ../release/server/release-0.4.2.patch
           git apply ../release/server/release-0.4.2.patch
           go test -count=1 ./...
@@ -70,11 +77,36 @@ jobs:
           git diff --cached --check
       - name: Publish the server-only commit for CtrlFree Git autodeploy
         working-directory: production
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
           set -euo pipefail
-          expected=9b9f74b52a841a238f598255562a8e0a6ec0c0cb5810deb4c05ea7f689c5a1d8
-          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$expected"
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Deploy yechat server 0.4.2 with voice calls'
-          git push origin HEAD:refs/heads/main
-          git show -s --format='%H %s'
+          python3 - <<'PY'
+          import base64, json, os
+          from pathlib import Path
+          from urllib.request import Request, urlopen
+          expected = "9b9f74b52a841a238f598255562a8e0a6ec0c0cb5810deb4c05ea7f689c5a1d8"
+          repo = os.environ["GITHUB_REPOSITORY"]
+          assert repo.lower() == "insurgut/main"
+          url = os.environ["GITHUB_API_URL"] + "/repos/" + repo
+          headers = {"Authorization":"Bearer "+os.environ["GH_TOKEN"], "Accept":"application/vnd.github+json", "Content-Type":"application/json", "User-Agent":"yechat-ci"}
+          def call(method, suffix, payload=None):
+              data = json.dumps(payload).encode() if payload is not None else None
+              with urlopen(Request(url+suffix, data=data, headers=headers, method=method), timeout=75) as r:
+                  return json.load(r)
+          assert call("GET", "/git/ref/heads/main")["object"]["sha"] == expected, "main changed, no deploy"
+          base = call("GET", "/git/commits/"+expected)["tree"]["sha"]
+          names = ["README.md","main.go","routes.json","run.py","x.xz","call_ice.go","call_ice_test.go","call_privacy.go","calls.go","calls_test.go","profile_privacy.go","profile_privacy_test.go","stories.go","stories_test.go"]
+          items = []
+          for name in names:
+              data = base64.b64encode(Path(name).read_bytes()).decode()
+              blob = call("POST", "/git/blobs", {"content":data, "encoding":"base64"})["sha"]
+              items.append({"path":name, "mode":"100644", "type":"blob", "sha":blob})
+          tree = call("POST", "/git/trees", {"base_tree":base, "tree":items})["sha"]
+          sha = call("POST", "/git/commits", {"message":"Deploy yechat server 0.4.2 with voice calls", "tree":tree, "parents":[expected]})["sha"]
+          assert call("GET", "/git/ref/heads/main")["object"]["sha"] == expected, "main changed, no deploy"
+          result = call("PATCH", "/git/refs/heads/main", {"sha":sha, "force":False})
+          assert result["object"]["sha"] == sha
+          print("Published server commit",sha)
+          PY
