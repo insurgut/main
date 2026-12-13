@@ -1,15 +1,12 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index bdfec84..3cee370 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
-@@ -19,7 +19,9 @@ android {
+@@ -19,7 +19,7 @@ android {
      namespace = "dev.kyralabs.pingogram"
  
      defaultConfig {
 -        applicationId = "dev.kyralabs.pingogram"
 +        applicationId = "dev.lisurgut.yechat"
-+        versionCode = 4
-+        versionName = "0.4.1"
          // Whether the launch extras of BenchmarkOverrides are read: only in the builds :benchmark runs, below.
          buildConfigField("boolean", "BENCHMARK_OVERRIDES", "false")
      }
