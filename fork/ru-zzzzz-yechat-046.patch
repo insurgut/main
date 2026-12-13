@@ -1,0 +1,313 @@
+diff --git a/app/src/foss/AndroidManifest.xml b/app/src/foss/AndroidManifest.xml
+index 1ce30e402ac0d27a175c40d35078b42afb9f258c..0f6264af908f9ace8a0a76d4b327ab515985de34 100644
+--- a/app/src/foss/AndroidManifest.xml
++++ b/app/src/foss/AndroidManifest.xml
+@@ -24,7 +24,8 @@
+         <service
+             android:name=".background.KeepConnectedService"
+             android:exported="false"
+-            android:foregroundServiceType="specialUse">
++            android:foregroundServiceType="specialUse"
++            android:stopWithTask="false">
+             <property
+                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                 android:value="Keeps the persistent connection of this messaging app open while the user has turned on its Keep connected setting, so that new messages arrive and notify immediately without a push service. Off by default; the ongoing notification lets the user turn it off." />
+diff --git a/app/src/foss/res/values/strings.xml b/app/src/foss/res/values/strings.xml
+index b995dab174d2860eee74a14685035cee65156c61..186001918373f0680022ea08a06ed8b46103b033 100644
+--- a/app/src/foss/res/values/strings.xml
++++ b/app/src/foss/res/values/strings.xml
+@@ -3,9 +3,9 @@
+     <!-- "Keep connected" (foss builds): the channel of its ongoing notification, in Android's notification settings.
+          Never "Telegram" (CLAUDE.md rule 2). -->
+     <string name="keep_connected_channel">Connection</string>
+-    <string name="keep_connected_channel_description">Shown while Pingogram stays connected in the background</string>
++    <string name="keep_connected_channel_description">Shown while yechat stays connected in the background</string>
+     <string name="keep_connected_notification_title">Connected for new messages</string>
+-    <string name="keep_connected_notification_text">Pingogram stays connected in the background, so messages arrive at once</string>
++    <string name="keep_connected_notification_text">yechat stays connected in the background, so messages arrive at once</string>
+     <!-- The notification's action that turns "Keep connected" off. -->
+     <string name="keep_connected_turn_off">Turn off</string>
+     <!-- UnifiedPush (foss builds, docs/adr/0043-unifiedpush-for-foss.md): the push app ended or refused Pingogram's
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/MainActivity.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/MainActivity.kt
+index 6bec384bccd750ada3d1ea9ab312c601f6d492fd..db72a0814303675a42817e77b7a9e464f745161d 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/MainActivity.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/MainActivity.kt
+@@ -37,6 +37,7 @@ import dev.kyralabs.pingogram.core.common.Dispatcher
+ import dev.kyralabs.pingogram.core.common.FirstFrameGate
+ import dev.kyralabs.pingogram.core.common.PingogramDispatchers.IO
+ import dev.kyralabs.pingogram.core.data.di.Accounts
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayWindow
+ import dev.kyralabs.pingogram.core.domain.model.AppearanceSettings
+ import dev.kyralabs.pingogram.core.domain.repository.ChatLockRepository
+ import dev.kyralabs.pingogram.core.domain.repository.LockState
+@@ -327,6 +328,16 @@ class MainActivity : ComponentActivity() {
+             }
+         }
+ 
++    override fun onResume() {
++        super.onResume()
++        MainRelayWindow.setVisible(true)
++    }
++
++    override fun onPause() {
++        MainRelayWindow.setVisible(false)
++        super.onPause()
++    }
++
+     override fun onStart() {
+         super.onStart()
+         viewModel.onAppShown()
+diff --git a/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibNotificationRepository.kt b/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibNotificationRepository.kt
+index 9da6ae158ccfbf37aebe645cca6600a11a8c51b3..86d6f6bc6229ba1e9f963c63926f0e8e6e5e5765 100644
+--- a/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibNotificationRepository.kt
++++ b/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibNotificationRepository.kt
+@@ -14,8 +14,11 @@ import dev.kyralabs.pingogram.core.domain.model.NotificationGroup
+ import dev.kyralabs.pingogram.core.domain.repository.NotificationRepository
+ import dev.kyralabs.pingogram.core.tdlib.AuthState
+ import dev.kyralabs.pingogram.core.tdlib.TdlibClient
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayWindow
+ import kotlinx.collections.immutable.PersistentMap
+ import kotlinx.collections.immutable.persistentListOf
++import kotlinx.collections.immutable.persistentSetOf
+ import kotlinx.collections.immutable.persistentMapOf
+ import kotlinx.collections.immutable.toImmutableList
+ import kotlinx.collections.immutable.toPersistentMap
+@@ -24,6 +27,7 @@ import kotlinx.coroutines.flow.Flow
+ import kotlinx.coroutines.flow.combine
+ import kotlinx.coroutines.flow.distinctUntilChanged
+ import kotlinx.coroutines.flow.filter
++import kotlinx.coroutines.flow.flowOf
+ import kotlinx.coroutines.flow.launchIn
+ import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.flow.onEach
+@@ -67,8 +71,12 @@ class TdlibNotificationRepository
+         }
+ 
+         override val notifications: Flow<ActiveNotifications> =
+-            combine(store.state, openChats.chatIds) { cache, openChatIds ->
+-                ActiveNotifications(cache.groups, openChatIds, cache.isRestored)
++            combine(
++                store.state,
++                openChats.chatIds,
++                if (client is MainRelayClient) MainRelayWindow.isVisible else flowOf(true),
++            ) { cache, openChatIds, windowVisible ->
++                ActiveNotifications(cache.groups, if (windowVisible) openChatIds else persistentSetOf(), cache.isRestored)
+             }.distinctUntilChanged()
+ 
+         override val hasPendingNotifications: Flow<Boolean> =
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+index f4f995d6576ebe009362dc338976e2f287a886e5..83874a563fb5246a028d0bc9d64d1274d3995504 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+@@ -118,7 +118,7 @@ class MainRelayClient internal constructor(
+                         if (snapshot != null && networkType !is TdApi.NetworkTypeNone) {
+                             if (syncStep(markOffline = false) {
+                                     val foreground = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+-                                    publish(relay.pollChatState(openChat, foreground))
++                                    publish(relay.pollChatState(openChat.takeIf { MainRelayWindow.isVisible.value }, foreground))
+                                 }) {
+                                 lastChatSync = now
+                             }
+@@ -332,7 +332,13 @@ class MainRelayClient internal constructor(
+             }
+             val prior = old?.history?.get(chat.username).orEmpty().filter { it.seq > 0 }.associateBy { it.seq }
+             val after = view.history[chat.username].orEmpty().filter { it.seq > 0 }.associateBy { it.seq }
+-            if (old != null) notifications.update(view, chat, prior.keys, after.values, openChat == chat.username)
++            if (old != null) {
++                notifications.update(
++                    view, chat, prior.keys, after.values,
++                    open = hideBackgroundAlert(openChat, chat.username, MainRelayWindow.isVisible.value),
++                    knownChat = oldChat?.username == chat.username,
++                )
++            }
+             if (oldChat?.markedUnread != chat.markedUnread) {
+                 events.emit(TdApi.UpdateChatIsMarkedAsUnread(id, chat.markedUnread))
+             }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayNotifications.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayNotifications.kt
+index 2aac34c3f60be4eb9cabb7e7ac6960b36d4584be..ca1a0a9ccc47a9e64fec54fb135ec2c6c9485fe2 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayNotifications.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayNotifications.kt
+@@ -8,7 +8,6 @@ internal class MainRelayNotifications(
+     private val emit: suspend (TdApi.Update) -> Unit,
+ ) {
+     private val notifications = mutableMapOf<Int, LinkedHashMap<Int, Long>>()
+-    private var nextId = 1
+ 
+     fun settings(scope: TdApi.NotificationSettingsScope): TdApi.ScopeNotificationSettings {
+         val saved = relay.notificationSettings(scope.constructor)
+@@ -38,7 +37,14 @@ internal class MainRelayNotifications(
+         for (scope in scopes) save(scope, TdApi.ScopeNotificationSettings(0, -1, true, true, false, -1, true, false, false))
+     }
+ 
+-    suspend fun update(view: AccountView, chat: Conversation, previous: Set<Long>, current: Collection<Message>, open: Boolean) {
++    suspend fun update(
++        view: AccountView,
++        chat: Conversation,
++        previous: Set<Long>,
++        current: Collection<Message>,
++        open: Boolean,
++        knownChat: Boolean,
++    ) {
+         val group = chat.profileId
+         val settings = settings(TdApi.NotificationSettingsScopePrivateChats())
+         val muted = chat.muteUntil > System.currentTimeMillis() / 1000 || (!chat.explicitlyUnmuted && settings.muteFor > 0)
+@@ -50,8 +56,12 @@ internal class MainRelayNotifications(
+         val unread = current.filter { !it.mine && it.seq > chat.readByMe }
+         val unreadIds = unread.map { it.seq }.toSet()
+         val removed = saved.filterValues { it !in unreadIds }.keys.toMutableList()
+-        val additions = unread.filter { it.seq !in previous }.takeLast(10).map { item ->
+-            val id = nextId++
++        val additions = unread.filter {
++            notifyNewUnread(!it.mine, it.seq, chat.readByMe, knownChat, previous) && it.seq !in saved.values
++        }.takeLast(10).map { item ->
++            // The same message keeps its ID across process restarts, so swiping an old group
++            // cannot hide a newer message after Android restarts the background service.
++            val id = notificationId(item.seq)
+             saved[id] = item.seq
+             TdApi.Notification(id, item.time.toInt(), false,
+                 TdApi.NotificationTypeNewMessage(view.messageFor(group.toLong(), item, media), settings.showPreview))
+@@ -66,6 +76,8 @@ internal class MainRelayNotifications(
+         ))
+     }
+ 
++    private fun notificationId(seq: Long): Int = seq.coerceIn(1, Int.MAX_VALUE.toLong()).toInt()
++
+     suspend fun dismiss(group: Int, maxId: Int, exact: Boolean = false) {
+         val saved = notifications[group] ?: return
+         val removed = saved.keys.filter { id -> if (exact) id == maxId else id <= maxId }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayWindow.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayWindow.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..ef158ee3cd23941055c686d88a5f6d7851abae70
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayWindow.kt
+@@ -0,0 +1,25 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.asStateFlow
++
++/** Immediate activity visibility, without the process lifecycle's pause debounce. */
++object MainRelayWindow {
++    private val showingChatWindow = MutableStateFlow(false)
++    val isVisible = showingChatWindow.asStateFlow()
++
++    fun setVisible(visible: Boolean) {
++        showingChatWindow.value = visible
++    }
++}
++
++internal fun hideBackgroundAlert(openPeer: String?, incomingPeer: String, windowVisible: Boolean): Boolean =
++    windowVisible && openPeer == incomingPeer
++
++internal fun notifyNewUnread(
++    incoming: Boolean,
++    seq: Long,
++    lastRead: Long,
++    wasKnown: Boolean,
++    oldMessages: Set<Long>,
++): Boolean = incoming && seq > lastRead && (!wasKnown || seq !in oldMessages)
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/MainRelayWindowTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/MainRelayWindowTest.kt
+new file mode 100644
+index 0000000000000000000000000000000000000000..0b9d339c874f40c083dc57789f4f1e5619a12510
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/MainRelayWindowTest.kt
+@@ -0,0 +1,25 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class MainRelayWindowTest {
++    @Test fun activeConversationDoesNotSuppressBackgroundAlerts() {
++        assertTrue(hideBackgroundAlert("alice", "alice", windowVisible = true))
++        assertFalse(hideBackgroundAlert("alice", "alice", windowVisible = false))
++        assertFalse(hideBackgroundAlert("bob", "alice", windowVisible = true))
++    }
++
++    @Test fun firstMessageIsNotLostWhenItsSenderIdArrivesLater() {
++        val alreadyInHistory = setOf(100L)
++        assertTrue(notifyNewUnread(true, 100, 0, false, alreadyInHistory))
++        assertFalse(notifyNewUnread(true, 100, 0, true, alreadyInHistory))
++    }
++
++    @Test fun readMessagesAndOurOwnMessagesNeverAlert() {
++        assertFalse(notifyNewUnread(true, 100, 100, false, emptySet()))
++        assertFalse(notifyNewUnread(false, 101, 100, false, emptySet()))
++        assertTrue(notifyNewUnread(true, 101, 100, true, setOf(100L)))
++    }
++}
+diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/NotificationSettingsScreen.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/NotificationSettingsScreen.kt
+index 76cbe947621bc25ae9623dd07fcfe0e08e9dd007..c1704bd9effa97626e4b6754f5da7d106d673fa9 100644
+--- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/NotificationSettingsScreen.kt
++++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/NotificationSettingsScreen.kt
+@@ -33,6 +33,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import dev.kyralabs.pingogram.core.common.result.DomainError
+ import dev.kyralabs.pingogram.core.domain.model.NotificationScope
+ import dev.kyralabs.pingogram.core.notifications.PingogramChannel
++import dev.kyralabs.pingogram.core.ui.component.LocalPrivateChatBackend
+ import dev.kyralabs.pingogram.core.ui.component.GrowingVisibility
+ import dev.kyralabs.pingogram.core.ui.component.LocalIsDemo
+ import dev.kyralabs.pingogram.core.ui.component.StateCrossfade
+@@ -230,7 +231,8 @@ internal fun NotificationSettingsScreen(
+             BackgroundGroup(
+                 keepConnected = state.keepConnected,
+                 onKeepConnectedChange = { onEvent(NotificationSettingsEvent.SetKeepConnected(it)) },
+-                unifiedPush = unifiedPush,
++                // The inherited distributor targets a different transport, not yeчат's relay.
++                unifiedPush = if (LocalPrivateChatBackend.current) UnifiedPushSettingsUiState() else unifiedPush,
+                 onUnifiedPushEvent = onUnifiedPushEvent,
+             )
+         }
+diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/NotificationSettingsViewModel.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/NotificationSettingsViewModel.kt
+index b8bd27d828d12ba709fcaf640fb10976d08c2001..ce69f61dfb6dc649d682b17d4cc8e9841a227a7c 100644
+--- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/NotificationSettingsViewModel.kt
++++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/NotificationSettingsViewModel.kt
+@@ -78,6 +78,7 @@ class NotificationSettingsViewModel
+ 
+         /** Android's side as last checked; null until the screen reported it. */
+         private var access: NotificationSettingsEvent.AccessChecked? = null
++        private var enableBackgroundWhenAllowed = false
+ 
+         private var loadJob: Job? = null
+ 
+@@ -125,6 +126,10 @@ class NotificationSettingsViewModel
+ 
+                 is NotificationSettingsEvent.AccessChecked -> {
+                     access = event
++                    if (enableBackgroundWhenAllowed && event.notificationsEnabled) {
++                        enableBackgroundWhenAllowed = false
++                        setKeepConnected(true)
++                    }
+                     mutableUiState.update {
+                         it.copy(
+                             notificationsBlocked = !event.notificationsEnabled,
+@@ -250,6 +255,12 @@ class NotificationSettingsViewModel
+ 
+         private fun setKeepConnected(enabled: Boolean) {
+             if (!uiState.value.isKeepConnectedOffered) return
++            if (enabled && access?.notificationsEnabled == false) {
++                enableBackgroundWhenAllowed = true
++                turnOnNotifications()
++                return
++            }
++            enableBackgroundWhenAllowed = false
+             viewModelScope.launch {
+                 keepConnectedRepository.setKeepConnected(enabled).onFailure {
+                     effectChannel.trySend(NotificationSettingsEffect.ShowError(it))
+diff --git a/feature/settings/src/main/res/values-ru/strings.xml b/feature/settings/src/main/res/values-ru/strings.xml
+index 65906fdd9c68bf6c3bc2c476be4966a3450da9b8..a5a0c9b13f99a622f099851ce0b3b7a5186c0fa8 100644
+--- a/feature/settings/src/main/res/values-ru/strings.xml
++++ b/feature/settings/src/main/res/values-ru/strings.xml
+@@ -594,8 +594,8 @@
+     <string name="settings_notifications_section_accounts">Аккаунты</string>
+     <string name="settings_notifications_all_accounts">Уведомления от всех аккаунтов</string>
+     <string name="settings_notifications_all_accounts_summary">Выключите, чтобы получать уведомления только от аккаунта, которым вы пользуетесь. Звонки на любой аккаунт по-прежнему звонят.</string>
+-    <string name="settings_keep_connected">Постоянное соединение</string>
+-    <string name="settings_keep_connected_summary">Оставаться на связи в фоне, чтобы новые сообщения приходили сразу. Расходует больше заряда и показывает уведомление, пока включено.</string>
++    <string name="settings_keep_connected">Фоновые уведомления</string>
++    <string name="settings_keep_connected_summary">Получать сообщения, даже когда yeчат свёрнут или убран из недавних. Android показывает тихое уведомление подключения. После принудительной остановки открой yeчат снова.</string>
+     <string name="settings_notifications_reset">Сбросить все настройки уведомлений</string>
+     <string name="settings_notifications_reset_summary">Включить уведомления во всех чатах и вернуть настройки по умолчанию</string>
+     <string name="settings_notifications_resetting">Сброс настроек уведомлений</string>
