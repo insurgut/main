@@ -1,3 +1,63 @@
+diff --git a/README.md b/README.md
+index 36695ed..b9c512a 100644
+--- a/README.md
++++ b/README.md
+@@ -1,38 +1,17 @@
+-# MAIN 0.3.11
+-
+-Клиент Android подключается к `https://main.ctrlfr.ee`. Для сборки нужны JDK 17 или 21, Android SDK 37 и Gradle 9.8.1. Из каталога `android` запусти `gradle assembleDebug`.
+-
+-## Сервер на CtrlFree
+-
+-Точка входа Go — `go run main.go`. Для шаблона Python 3 на Linux x86‑64 возьми `run.py`, `x.xz` и `requirements.txt` вместе из артефакта **MAIN-0.3.11-server**, затем запусти `python3 run.py`. Сервер принимает `CTRLFREE_DOMAIN=main.ctrlfr.ee`, `CTRLFREE_URL=https://main.ctrlfr.ee` и `CTRLFREE_PORT=8000`. При обновлении сохрани прежний постоянный `DATA_DIR` с базой и ключом. После запуска `GET /healthz` вернёт `{"status":"ok","version":"0.3.11"}`.
+-
+-## API
+-
+-| Метод и путь | Назначение |
+-| --- | --- |
+-| `POST /v1/auth/enroll` | Создать временную настройку TOTP по `username` |
+-| `POST /v1/auth/activate` | Подтвердить регистрацию через `ticket` и `code` |
+-| `POST /v1/auth/login/start` | Проверить `username` и `code`, выдать сессию или `requires_password` и `ticket` |
+-| `POST /v1/auth/login/password` | Завершить вход через `ticket` и `password` |
+-| `GET /v1/me`, `GET /v1/users/{identifier}` | Профиль с `avatar_url`, если загружена аватарка |
+-| `GET /v1/avatars/{identifier}` | Получить PNG по юзернейму для экрана входа |
+-| `PUT`, `DELETE /v1/me/avatar` | Сохранить или убрать аватарку |
+-| `PUT /v1/me/nickname` | Изменить отображаемый ник через `nickname` |
+-| `PUT /v1/auth/password` | Изменить облачный пароль через `code`, `current_password` и `new_password`. Пустой новый пароль снимает пароль |
+-| `PATCH /v1/messages/{seq}` | Изменить своё сообщение через `revision` и `ciphertext`. Для клиентов без PATCH есть `POST /v1/messages/{seq}/edit` |
+-| `DELETE /v1/messages/{seq}` | Удалить своё сообщение у участников чата |
+-| `GET /v1/messages/changes?after=0` | Получить изменения и удаления с курсором |
+-| `POST /v1/messages` | Отправить сообщение. Необязательный `reply_to` ссылается на сообщение в той же переписке |
+-| `GET /v1/chats/state?peer=alice` | Прочтение по чатам, реакции и личное закрепление для выбранной переписки |
+-| `PUT /v1/chats/{username}/read` | Пометить входящие прочитанными до `seq` |
+-| `PUT /v1/me/chat-reads` | Прочитать входящие в нескольких чатах до переданных `seqs` |
+-| `GET /v1/me/chat-folders` | Получить личные папки, их порядок и оформление вкладок |
+-| `PUT /v1/me/chat-folders` | Сохранить личные папки при совпадении `revision`. При конфликте сервер вернёт 409 |
+-| `PUT /v1/messages/{seq}/reaction` | Заменить свою реакцию. Пустая строка `emoji` удаляет реакцию |
+-| `PUT /v1/messages/{seq}/pin` | Закрепить или открепить сообщение у себя через `pinned` |
+-
+-## Android
+-
+-«Создать 2FA» в регистрации начинает настройку и передаёт запись в Aegis. Если Aegis отсутствует, кнопка открывает его страницу в Google Play. Для другого TOTP-приложения можно скопировать ключ вручную и подтвердить настройку свежим кодом.
+-
+-Новая сборка устанавливается отдельно от 0.2.0. Существующий аккаунт и его TOTP можно использовать для входа. Прежняя локальная история и ключи чатов в эту версию не переносятся. Для переписки через новый протокол обоим участникам нужна новая версия.
++# yeчат 0.4.0
++
++## Запуск сервера
++
++Для запуска из исходников используй `go run .`. Архив для Linux x86-64 запускается через `python3 run.py`.
++
++Сервер принимает `CTRLFREE_DOMAIN=main.ctrlfr.ee`, `CTRLFREE_URL=https://main.ctrlfr.ee` и `CTRLFREE_PORT=8000`. Для обновления существующего экземпляра укажи его текущий постоянный `DATA_DIR`.
++
++`GET /v1/15a9` возвращает версию сервера и состояние базы.
++
++## Адреса API
++
++Сервер вычисляет короткий идентификатор из первых четырёх шестнадцатеричных цифр SHA-256 исходного шаблона. При наличии параметра его значение остаётся сегментом после короткого идентификатора. Методы, которые используют один шаблон, имеют общий короткий адрес.
++
++В архиве сервера файл `routes.json` содержит полную таблицу методов, исходных шаблонов и опубликованных адресов. Клиент yeчат 0.4.0 использует ту же таблицу. Клиенты с адресами из 0.3.11 требуют обновления перед подключением.
++
++Редактирование подписи к вложению использует те же методы изменения сообщения. Клиент передаёт `caption: true`, текущую ревизию и зашифрованные метаданные с новой подписью. Привязка файла остаётся прежней.
 diff --git a/account_actions.go b/account_actions.go
 new file mode 100644
 index 0000000..75f8873
@@ -285,7 +345,7 @@ index 0000000..35d8460
 +	}
 +}
 diff --git a/f_test.go b/f_test.go
-index c55e75e..e43fb52 100644
+index c55e75e..b6dee3e 100644
 --- a/f_test.go
 +++ b/f_test.go
 @@ -162,7 +162,7 @@ func (f *fixture) request(method, path, token string, body any, status int, out
@@ -297,7 +357,26 @@ index c55e75e..e43fb52 100644
  	if token != "" {
  		req.Header.Set("Authorization", "Bearer "+token)
  	}
-@@ -345,7 +345,7 @@ func TestRelay(t *testing.T) {
+@@ -338,6 +338,18 @@ func TestRelay(t *testing.T) {
+ 		t.Fatal("invalid decrypted attachment")
+ 	}
+ 	f.request("GET", "/v1/file/"+uploaded.ID, eve, nil, 404, nil)
++	edit := map[string]any{
++		"revision": 1, "ciphertext": encrypt(t, receiver.Recipient(), []byte("updated caption envelope")),
++	}
++	editPath := fmt.Sprintf("/v1/messages/%d/edit", sent.Seq)
++	f.request("POST", editPath, alice, edit, 409, nil)
++	edit["caption"] = true
++	f.request("POST", editPath, bob, edit, 404, nil)
++	var edited message
++	f.request("POST", editPath, alice, edit, 200, &edited)
++	if edited.Revision != 2 || edited.Attachment != uploaded.ID {
++		t.Fatal("caption update changed the attachment")
++	}
+ 
+ 	sHTTP := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+ 		r.Host = "relay.example"
+@@ -345,7 +357,7 @@ func TestRelay(t *testing.T) {
  	}))
  	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
  	defer cancel()
@@ -306,7 +385,7 @@ index c55e75e..e43fb52 100644
  	if err != nil {
  		sHTTP.Close()
  		t.Fatal(err)
-@@ -414,7 +414,7 @@ func TestConcurrentLogin(t *testing.T) {
+@@ -414,7 +426,7 @@ func TestConcurrentLogin(t *testing.T) {
  		wait.Add(1)
  		go func() {
  			defer wait.Done()
@@ -315,7 +394,7 @@ index c55e75e..e43fb52 100644
  			rec := httptest.NewRecorder()
  			handler.ServeHTTP(rec, req)
  			results <- rec.Code
-@@ -615,7 +615,7 @@ func TestStagedLoginProfilesAndRevisions(t *testing.T) {
+@@ -615,7 +627,7 @@ func TestStagedLoginProfilesAndRevisions(t *testing.T) {
  	f.request("PUT", "/v1/me/avatar", alice, imageBytes.Bytes(), 200, nil)
  	var profile map[string]any
  	f.request("GET", "/v1/users/alice", bob, nil, 200, &profile)
@@ -325,7 +404,7 @@ index c55e75e..e43fb52 100644
  	}
  	var avatar []byte
 diff --git a/main.go b/main.go
-index efaf082..a008be4 100644
+index efaf082..289fd17 100644
 --- a/main.go
 +++ b/main.go
 @@ -49,6 +49,13 @@ CREATE INDEX IF NOT EXISTS enrollments_expiry ON enrollments(expires);
@@ -531,6 +610,30 @@ index efaf082..a008be4 100644
  }
  
  func (s *service) deleteProfileBackground(w http.ResponseWriter, r *http.Request) {
+@@ -2652,6 +2677,7 @@ func (s *service) changeMessage(w http.ResponseWriter, r *http.Request) {
+ 	var in struct {
+ 		Revision   int64  `json:"revision"`
+ 		Ciphertext []byte `json:"ciphertext"`
++		Caption    bool   `json:"caption"`
+ 	}
+ 	if !removing {
+ 		if !readJSON(w, r, 100<<10, &in) {
+@@ -2698,10 +2724,14 @@ func (s *service) changeMessage(w http.ResponseWriter, r *http.Request) {
+ 			reject(w, 409, "message_revision_conflict")
+ 			return
+ 		}
+-		if item.Attachment != "" {
++		if item.Attachment != "" && !in.Caption {
+ 			reject(w, 409, "attachment_edit_unsupported")
+ 			return
+ 		}
++		if item.Attachment == "" && in.Caption {
++			reject(w, 400, "invalid_message")
++			return
++		}
+ 	}
+ 	item.Revision++
+ 	item.EditedAt = s.stamp()
 diff --git a/routes.go b/routes.go
 new file mode 100644
 index 0000000..7ce3454

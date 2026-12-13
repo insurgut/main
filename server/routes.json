@@ -1,0 +1,262 @@
+[
+  {
+    "method": "GET",
+    "operation": "/healthz",
+    "path": "/v1/15a9"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/auth/enroll",
+    "path": "/v1/02d5"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/auth/activate",
+    "path": "/v1/ff78"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/auth/login",
+    "path": "/v1/701a"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/auth/login/start",
+    "path": "/v1/fe6e"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/auth/login/password",
+    "path": "/v1/59fe"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/avatars/{identifier}",
+    "path": "/v1/8240/{identifier}"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/profile-backgrounds/{identifier}",
+    "path": "/v1/9d58/{identifier}"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/me/avatar",
+    "path": "/v1/a51d"
+  },
+  {
+    "method": "DELETE",
+    "operation": "/v1/me/avatar",
+    "path": "/v1/a51d"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/me/profile/background",
+    "path": "/v1/a333"
+  },
+  {
+    "method": "DELETE",
+    "operation": "/v1/me/profile/background",
+    "path": "/v1/a333"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/me/profile/layout",
+    "path": "/v1/5b73"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/me/status",
+    "path": "/v1/1fb1"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/me/username",
+    "path": "/v1/8911"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/me/nickname",
+    "path": "/v1/c4d0"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/auth/logout",
+    "path": "/v1/97fd"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/auth/password",
+    "path": "/v1/02d3"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/auth/revoke-all",
+    "path": "/v1/b403"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/me/sessions",
+    "path": "/v1/8fae"
+  },
+  {
+    "method": "DELETE",
+    "operation": "/v1/me/sessions/{id}",
+    "path": "/v1/517e/{id}"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/me/sessions/revoke-others",
+    "path": "/v1/1ec8"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/keys",
+    "path": "/v1/5077"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/keys/{username}/claim",
+    "path": "/v1/9141/{username}"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/messages",
+    "path": "/v1/c64f"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/messages",
+    "path": "/v1/c64f"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/chats/state",
+    "path": "/v1/6bf3"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/me/chat-folders",
+    "path": "/v1/dd27"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/me/chat-folders",
+    "path": "/v1/dd27"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/me/chat-reads",
+    "path": "/v1/86d5"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/chats/{username}/read",
+    "path": "/v1/8397/{username}"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/chats/{username}/mute",
+    "path": "/v1/ab8f/{username}"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/me/hidden-messages",
+    "path": "/v1/ef85"
+  },
+  {
+    "method": "DELETE",
+    "operation": "/v1/me/messages/{seq}",
+    "path": "/v1/c725/{seq}"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/messages/{seq}/reaction",
+    "path": "/v1/2b2f/{seq}"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/messages/{seq}/pin",
+    "path": "/v1/418c/{seq}"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/messages/changes",
+    "path": "/v1/4411"
+  },
+  {
+    "method": "PATCH",
+    "operation": "/v1/messages/{seq}",
+    "path": "/v1/86f0/{seq}"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/messages/{seq}/edit",
+    "path": "/v1/f7d9/{seq}"
+  },
+  {
+    "method": "DELETE",
+    "operation": "/v1/messages/{seq}",
+    "path": "/v1/86f0/{seq}"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/me/encryption-key/v3",
+    "path": "/v1/7c3e"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/encryption-keys/v3/{identifier}",
+    "path": "/v1/bca0/{identifier}"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/events",
+    "path": "/v1/b20c"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/me",
+    "path": "/v1/ab62"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/me/encryption-key",
+    "path": "/v1/c349"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/encryption-keys/{identifier}",
+    "path": "/v1/1acb/{identifier}"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/users/{identifier}",
+    "path": "/v1/6e1f/{identifier}"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/users/id/{identifier}",
+    "path": "/v1/bc0a/{identifier}"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/me/privacy",
+    "path": "/v1/3b6c"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/me/presence",
+    "path": "/v1/a33a"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/files/{username}",
+    "path": "/v1/6c1d/{username}"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/file/{id}",
+    "path": "/v1/f041/{id}"
+  }
+]

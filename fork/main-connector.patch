@@ -1,13 +1,15 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index bdfec84..a8a9f15 100644
+index bdfec84..aac04f2 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
-@@ -19,7 +19,7 @@ android {
+@@ -19,7 +19,9 @@ android {
      namespace = "dev.kyralabs.pingogram"
  
      defaultConfig {
 -        applicationId = "dev.kyralabs.pingogram"
 +        applicationId = "dev.lisurgut.yechat"
++        versionCode = 4
++        versionName = "0.4.0"
          // Whether the launch extras of BenchmarkOverrides are read: only in the builds :benchmark runs, below.
          buildConfigField("boolean", "BENCHMARK_OVERRIDES", "false")
      }
@@ -73,6 +75,22 @@ index 4880cb7..2fd8c7c 100644
      <!-- The launcher label of debug builds, so they are told apart from the release installed beside them. -->
 -    <string name="app_name" translatable="false">Pingogram Debug</string>
 +    <string name="app_name" translatable="false">yeчат</string>
+ </resources>
+diff --git a/app/src/foss/res/values-ru/strings.xml b/app/src/foss/res/values-ru/strings.xml
+index 045e125..014b492 100644
+--- a/app/src/foss/res/values-ru/strings.xml
++++ b/app/src/foss/res/values-ru/strings.xml
+@@ -1,3 +1,11 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources>
++    <string name="keep_connected_channel">Подключение</string>
++    <string name="keep_connected_channel_description">Уведомление о подключении yeчат в фоне</string>
++    <string name="keep_connected_notification_text">yeчат подключён в фоне, чтобы сообщения приходили сразу</string>
++    <string name="keep_connected_notification_title">Получение новых сообщений</string>
++    <string name="keep_connected_turn_off">Отключить</string>
++    <string name="unified_push_checking">Проверка новых сообщений</string>
++    <string name="unified_push_lost_text">Приложение доставки уведомлений отключило yeчат. Включи уведомления заново в настройках или оставь yeчат подключённым в фоне.</string>
++    <string name="unified_push_lost_title">Доставка уведомлений прервана</string>
  </resources>
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
 index 97cc4d3..1baaf40 100644
@@ -162,12 +180,34 @@ index 434da74..f3c188a 100644
  
  private const val ANDROID_NAMESPACE = "http://schemas.android.com/apk/res/android"
 +internal const val DEFAULT_APP_LANGUAGE = "ru"
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/LinkNavigation.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/LinkNavigation.kt
+index 8f684e6..5223cc4 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/LinkNavigation.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/LinkNavigation.kt
+@@ -22,7 +22,7 @@ import dev.kyralabs.pingogram.core.navigation.ChatFoldersRoute
+ import dev.kyralabs.pingogram.core.navigation.ChatInviteRoute
+ import dev.kyralabs.pingogram.core.navigation.ChatRoute
+ import dev.kyralabs.pingogram.core.navigation.DataStorageRoute
+-import dev.kyralabs.pingogram.core.navigation.EditProfileRoute
++import dev.kyralabs.pingogram.core.navigation.ProfileRoute
+ import dev.kyralabs.pingogram.core.navigation.LanguageRoute
+ import dev.kyralabs.pingogram.core.navigation.MiniAppRoute
+ import dev.kyralabs.pingogram.core.navigation.MyQrCodeRoute
+@@ -106,7 +106,7 @@ internal fun NavHostController.openLinkTarget(
+         is LinkTarget.BotStart -> openLinkedChat(LinkTarget.Chat(target.chatId), fromOutside, besideList)
+         is LinkTarget.ChatInfo -> navigateToChatInfo(target.chatId)
+         is LinkTarget.UserProfile -> navigateToProfile(target.userId)
+-        LinkTarget.EditProfile -> navigate(EditProfileRoute) { launchSingleTop = true }
++        LinkTarget.EditProfile -> navigate(ProfileRoute(0)) { launchSingleTop = true }
+         LinkTarget.Contacts -> navigateToTopLevelDestination(TopLevelDestination.Contacts)
+         is LinkTarget.Settings -> openSettings(target.page)
+         is LinkTarget.NewChat -> navigate(NewChatRoute) { launchSingleTop = true }
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
 new file mode 100644
-index 0000000..feb78ed
+index 0000000..b72bd42
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
-@@ -0,0 +1,420 @@
+@@ -0,0 +1,440 @@
 +package dev.kyralabs.pingogram.navigation
 +
 +import android.content.Context
@@ -252,6 +292,7 @@ index 0000000..feb78ed
 +    onBack: () -> Unit,
 +    onChat: (Long) -> Unit,
 +    editImmediately: Boolean = false,
++    openPassword: Boolean = false,
 +) {
 +    val relay = activeMainRelay()
 +    var data by remember(relay, userId) { mutableStateOf<ProfileCardData?>(null) }
@@ -270,7 +311,7 @@ index 0000000..feb78ed
 +
 +    val loaded = data
 +    if (loaded != null && relay != null) {
-+        ProfileCardScreen(loaded, relay, onBack, onChat, editImmediately) { data = it }
++        ProfileCardScreen(loaded, relay, onBack, onChat, editImmediately, openPassword) { data = it }
 +    } else {
 +        Box(Modifier.fillMaxSize().safeDrawingPadding()) {
 +            FilledTonalIconButton(onClick = onBack, modifier = Modifier.padding(12.dp)) {
@@ -308,6 +349,7 @@ index 0000000..feb78ed
 +    onBack: () -> Unit,
 +    onChat: (Long) -> Unit,
 +    editImmediately: Boolean,
++    openPassword: Boolean,
 +    onSaved: (ProfileCardData) -> Unit,
 +) {
 +    val person = data.person
@@ -326,7 +368,7 @@ index 0000000..feb78ed
 +    var backgroundUri by remember(person.id) { mutableStateOf<Uri?>(null) }
 +    var backgroundPreview by remember(person.id) { mutableStateOf<Bitmap?>(null) }
 +    var backgroundChanged by remember(person.id) { mutableStateOf(false) }
-+    var passwordOpen by remember(person.id) { mutableStateOf(false) }
++    var passwordOpen by remember(person.id) { mutableStateOf(openPassword && data.own) }
 +    var error by remember(person.id) { mutableStateOf<String?>(null) }
 +    val entrance = remember(person.id) { Animatable(0f) }
 +    LaunchedEffect(person.id) {
@@ -433,6 +475,22 @@ index 0000000..feb78ed
 +                                }
 +                            }
 +                        }
++                        if (!editing) {
++                            Surface(
++                                Modifier.align(Alignment.BottomEnd).size(27.dp),
++                                shape = CircleShape,
++                                color = MaterialTheme.colorScheme.surface,
++                            ) {
++                                Box(Modifier.padding(3.dp), contentAlignment = Alignment.Center) {
++                                    when (person.status) {
++                                        "online" -> Box(Modifier.fillMaxSize().background(Color(0xFF35C759), CircleShape))
++                                        "dnd" -> Icon(painterResource(UiR.drawable.ic_bedtime), "Не беспокоить", tint = Color(0xFFFF9F0A))
++                                        "custom" -> Text(person.statusEmoji, style = MaterialTheme.typography.labelSmall)
++                                        else -> Icon(painterResource(UiR.drawable.ic_do_not_disturb_on), "Не в сети", tint = MaterialTheme.colorScheme.outline)
++                                    }
++                                }
++                            }
++                        }
 +                        if (editing) {
 +                            FilledTonalIconButton(
 +                                onClick = { pickAvatar.launch("image/*") },
@@ -491,7 +549,7 @@ index 0000000..feb78ed
 +            }
 +        }
 +        Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-+            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
++            if (!passwordOpen) error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 +            if (editing) {
 +                OutlinedTextField(
 +                    value = draftName, onValueChange = { draftName = it.take(32) },
@@ -522,7 +580,7 @@ index 0000000..feb78ed
 +        }
 +    }
 +    if (passwordOpen) {
-+        CloudPasswordDialog(person.hasPassword, busy, onClose = { passwordOpen = false }) { code, current, next ->
++        CloudPasswordDialog(person.hasPassword, busy, error, onClose = { passwordOpen = false }) { code, current, next ->
 +            run {
 +                relay.saveCloudPassword(code, current, next)
 +                onSaved(relay.profileCard(null))
@@ -556,6 +614,7 @@ index 0000000..feb78ed
 +private fun CloudPasswordDialog(
 +    hasPassword: Boolean,
 +    busy: Boolean,
++    error: String?,
 +    onClose: () -> Unit,
 +    onSave: (String, String, String) -> Unit,
 +) {
@@ -576,6 +635,7 @@ index 0000000..feb78ed
 +                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
 +                OutlinedTextField(code, { code = it.filter { ch -> ch in '0'..'9' }.take(6) }, label = { Text("Код из Google Authenticator") },
 +                    singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
++                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 +            }
 +        },
 +        confirmButton = {
@@ -934,31 +994,49 @@ index 499e63b..aad1b70 100644
  
  /** Pushes the profile of user [userId], unless it is shown already. */
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
-index 40b7d47..9160fe3 100644
+index 40b7d47..a551fb2 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
-@@ -2,6 +2,8 @@ package dev.kyralabs.pingogram.navigation
+@@ -2,6 +2,11 @@ package dev.kyralabs.pingogram.navigation
  
  import androidx.navigation.NavGraphBuilder
  import androidx.navigation.NavHostController
++import androidx.navigation.compose.composable
 +import dev.kyralabs.pingogram.core.navigation.EditProfileRoute
 +import dev.kyralabs.pingogram.core.navigation.ProfileRoute
++import dev.kyralabs.pingogram.core.navigation.TwoStepVerificationRoute
++import dev.kyralabs.pingogram.core.navigation.YeChatCloudPasswordRoute
  import dev.kyralabs.pingogram.feature.calls.navigation.recentCallsScreen
  import dev.kyralabs.pingogram.feature.scanner.ScanPurpose
  import dev.kyralabs.pingogram.feature.scanner.navigation.navigateToQrScanner
-@@ -15,7 +17,11 @@ import dev.kyralabs.pingogram.feature.settings.navigation.settingsScreen
+@@ -15,7 +20,16 @@ import dev.kyralabs.pingogram.feature.settings.navigation.settingsScreen
   * Settings home opens too.
   */
  internal fun NavGraphBuilder.settings(navController: NavHostController) {
 -    val open = { route: Any -> navController.navigate(route) { launchSingleTop = true } }
 +    val open = { route: Any ->
-+        navController.navigate(if (route == EditProfileRoute) ProfileRoute(0) else route) {
++        val destination = when (route) {
++            EditProfileRoute -> ProfileRoute(0)
++            TwoStepVerificationRoute -> YeChatCloudPasswordRoute
++            else -> route
++        }
++        navController.navigate(destination) {
 +            launchSingleTop = true
 +        }
 +    }
      val scanQrCode = { forDeviceLogin: Boolean ->
          navController.navigateToQrScanner(if (forDeviceLogin) ScanPurpose.DeviceLogin else ScanPurpose.Any)
      }
+@@ -27,6 +41,9 @@ internal fun NavGraphBuilder.settings(navController: NavHostController) {
+         onTwoStepVerificationDone = { navController.popBackStackAfterTwoStepVerification(it) },
+         onScanQrCode = scanQrCode,
+     )
++    composable<YeChatCloudPasswordRoute> {
++        MainProfileCardRoute(userId = null, onBack = { navController.popBackStack() }, onChat = {}, openPassword = true)
++    }
+     // Recent calls, from the Contacts tab (LocalRecentCallsLauncher, provided by PingogramApp).
+     recentCallsScreen(onBack = { navController.popBackStack() })
+ }
 diff --git a/app/src/main/res/drawable/ic_launcher_foreground.xml b/app/src/main/res/drawable/ic_launcher_foreground.xml
 index 13fa269..9fda52d 100644
 --- a/app/src/main/res/drawable/ic_launcher_foreground.xml
@@ -1062,6 +1140,32 @@ index 0000000..47df033
 +  <path d="M29,41 L41,62 M50,41 L36,69 Q33,75 27,75 M60,54 H80 C80,46 76,41 70,41 C63,41 59,47 59,55 C59,63 63,68 71,68 Q76,68 80,64" fill="none" stroke="currentColor"
 +        stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
 +</svg>
+diff --git a/build-logic/convention/src/main/kotlin/AndroidLocalesConventionPlugin.kt b/build-logic/convention/src/main/kotlin/AndroidLocalesConventionPlugin.kt
+index eb3091b..e5932eb 100644
+--- a/build-logic/convention/src/main/kotlin/AndroidLocalesConventionPlugin.kt
++++ b/build-logic/convention/src/main/kotlin/AndroidLocalesConventionPlugin.kt
+@@ -34,6 +34,7 @@ class AndroidLocalesConventionPlugin : Plugin<Project> {
+                 )
+             val shipped =
+                 providers.of(ShippedLanguagesSource::class.java) { parameters.stringFiles.from(stringFiles) }
++                    .map { (it + "ru").distinct() }
+ 
+             pluginManager.withPlugin("com.android.application") {
+                 extensions.configure<ApplicationExtension> {
+diff --git a/core/navigation/src/main/kotlin/dev/kyralabs/pingogram/core/navigation/MainRoutes.kt b/core/navigation/src/main/kotlin/dev/kyralabs/pingogram/core/navigation/MainRoutes.kt
+index fee339c..f59d8e0 100644
+--- a/core/navigation/src/main/kotlin/dev/kyralabs/pingogram/core/navigation/MainRoutes.kt
++++ b/core/navigation/src/main/kotlin/dev/kyralabs/pingogram/core/navigation/MainRoutes.kt
+@@ -332,6 +332,9 @@ data class PrivacyExceptionsRoute(
+ @Serializable
+ data object TwoStepVerificationRoute
+ 
++@Serializable
++data object YeChatCloudPasswordRoute
++
+ /**
+  * One of 2-step verification's flows (setting, changing or removing the password, the recovery email, a forgotten
+  * password), pushed above [TwoStepVerificationRoute]; [flow] is the flow's name.
 diff --git a/core/tdlib/build.gradle.kts b/core/tdlib/build.gradle.kts
 index 048f2f2..a8178a5 100644
 --- a/core/tdlib/build.gradle.kts
@@ -1144,10 +1248,10 @@ index 8943013..239a0cf 100644
      fun parametersProvider(provider: AndroidTdlibParametersProvider): TdlibParametersProvider
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
 new file mode 100644
-index 0000000..57177aa
+index 0000000..0533d56
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
-@@ -0,0 +1,914 @@
+@@ -0,0 +1,954 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -1523,8 +1627,13 @@ index 0000000..57177aa
 +        return snapshot()
 +    }
 +
-+    @Synchronized fun readProfile(id: Long): Person =
-+        Person.read(authorized("GET", "/v1/users/id/$id"))
++    @Synchronized fun readProfile(id: Long): Person {
++        val data = authorized("GET", "/v1/users/id/$id")
++        val profile = Person.read(data)
++        contacts.put(profile.username, data)
++        save()
++        return profile
++    }
 +
 +    @Synchronized fun sessions(): List<JSONObject> =
 +        authorized("GET", "/v1/me/sessions").items("items").objects()
@@ -1717,6 +1826,28 @@ index 0000000..57177aa
 +            }
 +        }
 +        require(declaredSize <= (80L shl 20)) { "Можно отправить файл размером до 80 МБ." }
++        val metadata = resolver.openInputStream(uri)?.use { uploadMedia(peer, it, displayName, mime, caption) }
++            ?: error("Файл недоступен.")
++        return send(peer, caption.take(2048), metadata, replyTo)
++    }
++
++    @Synchronized fun forwardMedia(peer: String, message: Message, caption: String, origin: String): AccountView {
++        require(handlePattern.matches(peer) && peer != name)
++        val old = requireNotNull(message.media)
++        val file = File.createTempFile("yechat-forward-", ".bin", context.cacheDir)
++        try {
++            openMedia(message, file)
++            val metadata = file.inputStream().use {
++                uploadMedia(peer, it, old.optString("name", "Файл"), old.optString("mime"), caption)
++            }
++            if (origin.isNotBlank()) metadata.put("forwarded_from", origin.take(80))
++            return send(peer, caption.take(2048), metadata, forwardedFrom = origin)
++        } finally {
++            file.delete()
++        }
++    }
++
++    private fun uploadMedia(peer: String, input: InputStream, displayName: String, mime: String, caption: String): JSONObject {
 +        ensureKeys()
 +        keyFor(peer)
 +        val key = ByteArray(32).also { java.security.SecureRandom().nextBytes(it) }
@@ -1724,14 +1855,12 @@ index 0000000..57177aa
 +        aes.init(Cipher.ENCRYPT_MODE, javax.crypto.spec.SecretKeySpec(key, "AES"))
 +        val encrypted = File.createTempFile("main-upload-", ".bin", context.cacheDir)
 +        try {
-+            var total = 0L
-+            resolver.openInputStream(uri)?.use { input -> CipherOutputStream(encrypted.outputStream(), aes).use { output -> total = copyLimited(input, output, 80L shl 20) } } ?: error("Файл недоступен.")
++            val total = CipherOutputStream(encrypted.outputStream(), aes).use { output -> copyLimited(input, output, 80L shl 20) }
 +            require(total > 0) { "Файл пуст." }
 +            val id = Wire.upload("/v1/files/$peer", token, encrypted).getString("attachment_id")
 +            val safeName = displayName.replace(Regex("[\\r\\n\\u0000-\\u001f]"), " ").take(160).ifBlank { "Файл" }
-+            val media = json("id" to id, "mime" to mime, "name" to safeName, "size" to total, "caption" to caption.take(2048),
++            return json("id" to id, "mime" to mime.take(120).ifBlank { "application/octet-stream" }, "name" to safeName, "size" to total, "caption" to caption.take(2048),
 +                "key" to Base64.getEncoder().encodeToString(key), "iv" to Base64.getEncoder().encodeToString(aes.iv))
-+            return send(peer, caption.take(2048), media, replyTo)
 +        } finally {
 +            key.fill(0)
 +            encrypted.delete()
@@ -1818,6 +1947,21 @@ index 0000000..57177aa
 +        return snapshot()
 +    }
 +
++    @Synchronized fun editCaption(peer: String, message: Message, caption: String): AccountView {
++        require(message.mine && message.seq > 0 && caption.length <= 2048) { "Подпись может содержать до 2048 символов." }
++        val metadata = JSONObject(requireNotNull(message.media).toString()).put("caption", caption)
++        val sealed = Encryption.seal(
++            keys, keyFor(peer), name, peer, message.id, message.version + 1, metadata.toString(), "main-media-v1",
++        )
++        val answer = authorized("POST", "/v1/messages/${message.seq}/edit", json(
++            "revision" to message.version, "ciphertext" to sealed, "caption" to true,
++        ))
++        val local = peers.node(peer).node("history").getJSONObject(message.id)
++        local.put("text", caption).put("media", metadata).put("version", answer.getInt("revision")).put("edited", true)
++        save()
++        return snapshot()
++    }
++
 +    @Synchronized fun delete(peer: String, message: Message, forEveryone: Boolean = true): AccountView {
 +        require(message.seq > 0 && (!forEveryone || message.mine))
 +        val path = if (forEveryone) "/v1/messages/${message.seq}" else "/v1/me/messages/${message.seq}"
@@ -1862,7 +2006,7 @@ index 0000000..57177aa
 +        } else null
 +        val text = media?.optString("caption") ?: forwarded?.optString("text") ?: plaintext
 +        history.put(id,json("media" to media,"id" to id,"seq" to item.getLong("seq"),"reply_to" to item.optLong("reply_to"),"text" to text,"time" to item.getLong("created_at"),
-+            "forwarded_from" to forwarded?.optString("from")?.take(80).orEmpty(),
++            "forwarded_from" to (forwarded?.optString("from") ?: media?.optString("forwarded_from")).orEmpty().take(80),
 +            "mine" to false,"version" to version,"edited" to (version>1)))
 +    }
 +
@@ -2169,10 +2313,10 @@ index 0000000..4c25c6e
 +}.orEmpty()
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
 new file mode 100644
-index 0000000..fe5caa1
+index 0000000..a0cdf5e
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
-@@ -0,0 +1,623 @@
+@@ -0,0 +1,638 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -2297,6 +2441,7 @@ index 0000000..fe5caa1
 +        val me = checkNotNull(snapshot?.me) { "Войди в аккаунт." }
 +        val own = userId == null || userId == me.id.toLong()
 +        val person = if (own) relay.updateSelf().me else relay.readProfile(requireNotNull(userId))
++        relay.restore()?.let { publish(it) }
 +        cardData(person, own)
 +    }
 +
@@ -2307,8 +2452,8 @@ index 0000000..fe5caa1
 +        require(edit.name.length <= 32) { "Имя должно быть не длиннее 32 символов." }
 +        if (username != me.username && !relay.usernameIsAvailable(username)) error("Этот юзернейм занят.")
 +        if (edit.avatar != null) {
-+            publish(relay.avatar(edit.avatar))
 +            media.invalidateAvatar(me.username)
++            publish(relay.avatar(edit.avatar))
 +        }
 +        if (edit.backgroundChanged) publish(relay.profileBackground(edit.background))
 +        if (edit.name != me.nickname) publish(relay.nickname(edit.name))
@@ -2426,7 +2571,7 @@ index 0000000..fe5caa1
 +            } catch (error: Failure) {
 +                TdResult.Failure(TdError(error.status, error.message))
 +            } catch (_: Exception) {
-+                TdResult.Failure(TdError(503, "MAIN operation failed"))
++                TdResult.Failure(TdError(503, "Не удалось выполнить операцию"))
 +            }
 +        }
 +    }
@@ -2442,7 +2587,7 @@ index 0000000..fe5caa1
 +            if (kept()) setAuth(TdApi.AuthorizationStateWaitPhoneNumber())
 +            return TdApi.Ok()
 +        }
-+        if (view == null) return TdApi.Error(401, "MAIN sign-in required")
++        if (view == null) return TdApi.Error(401, "Войди в аккаунт")
 +        return when (function) {
 +            is TdApi.GetMe -> userFor(view.me.id.toLong(),view.me.username,view.me,media)
 +            is TdApi.GetActiveSessions -> TdApi.Sessions(
@@ -2494,7 +2639,7 @@ index 0000000..fe5caa1
 +            }
 +            is TdApi.SetUsername -> {
 +                val username = normalize(function.username)
-+                if (!handlePattern.matches(username)) return TdApi.Error(400, "Invalid username")
++                if (!handlePattern.matches(username)) return TdApi.Error(400, "Недопустимый юзернейм")
 +                publish(relay.username(username))
 +                TdApi.Ok()
 +            }
@@ -2507,7 +2652,7 @@ index 0000000..fe5caa1
 +            }
 +            is TdApi.GetUser -> view.userFor(function.userId, media)
 +            is TdApi.GetUserFullInfo -> {
-+                if (view.handleFor(function.userId) == null) return TdApi.Error(404, "User unavailable")
++                if (view.handleFor(function.userId) == null) return TdApi.Error(404, "Пользователь недоступен")
 +                TdApi.UserFullInfo()
 +            }
 +            is TdApi.GetChat -> view.getChat(function.chatId, media)
@@ -2527,7 +2672,7 @@ index 0000000..fe5caa1
 +                TdApi.Chats(ids.size, ids)
 +            }
 +            is TdApi.AddRecentlyFoundChat -> {
-+                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Chat unavailable")
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
 +                publish(relay.rememberPerson(peer))
 +                TdApi.Ok()
 +            }
@@ -2556,7 +2701,7 @@ index 0000000..fe5caa1
 +            is TdApi.LoadChats -> {
 +                for (chat in view.chats.filter { it.profileId > 0 }) emitChat(view,chat.profileId.toLong(),chat.username,chat)
 +                events.emit(TdApi.UpdateChatFolders(view.folders.folders.map { it.info() }.toTypedArray(),view.folders.allPosition,false))
-+                TdApi.Error(404,"End of chat list")
++                TdApi.Error(404,"Список чатов закончился")
 +            }
 +            is TdApi.GetChatHistory -> {
 +                val history = view.historyFor(function.chatId).asReversed()
@@ -2566,14 +2711,14 @@ index 0000000..fe5caa1
 +            }
 +            is TdApi.GetMessage -> view.findMessage(function.chatId,function.messageId)?.let {
 +                view.messageFor(function.chatId,it,media)
-+            } ?: TdApi.Error(404,"Message unavailable")
++            } ?: TdApi.Error(404,"Сообщение недоступно")
 +            is TdApi.GetMessageProperties -> {
 +                val message = view.findMessage(function.chatId, function.messageId)
-+                    ?: return TdApi.Error(404, "Message unavailable")
++                    ?: return TdApi.Error(404, "Сообщение недоступно")
 +                TdApi.MessageProperties().apply {
 +                    canBeReplied = true
-+                    canBeEdited = message.mine && message.media == null && message.forwardedFrom.isBlank()
-+                    canBeForwarded = message.media == null
++                    canBeEdited = message.mine && message.forwardedFrom.isBlank()
++                    canBeForwarded = true
 +                    canBePinned = view.chatStateAvailable
 +                    canBeDeletedForAllUsers = message.mine
 +                    canBeDeletedOnlyForSelf = true
@@ -2594,7 +2739,7 @@ index 0000000..fe5caa1
 +            }
 +            is TdApi.RemoveMessageReaction -> {
 +                val emoji = (function.reactionType as? TdApi.ReactionTypeEmoji)?.emoji ?: return unsupported()
-+                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Chat unavailable")
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
 +                val reacts = view.chatDetails?.takeIf { it.peer == peer }?.reactions?.get(function.messageId).orEmpty()
 +                if (reacts.none { it.mine && it.emoji == emoji }) return TdApi.Ok()
 +                changeReaction(view, function.chatId, function.messageId, "")
@@ -2603,25 +2748,25 @@ index 0000000..fe5caa1
 +            is TdApi.UnpinChatMessage -> pinMessage(view, function.chatId, function.messageId, false)
 +            is TdApi.GetRepliedMessage -> view.findMessage(function.chatId,function.messageId)?.replyTo?.let {
 +                view.findMessage(function.chatId,it)
-+            }?.let { view.messageFor(function.chatId,it,media) } ?: TdApi.Error(404,"Reply unavailable")
++            }?.let { view.messageFor(function.chatId,it,media) } ?: TdApi.Error(404,"Ответ недоступен")
 +            is TdApi.SendMessage -> {
 +                if(function.options?.schedulingState != null || function.topicId != null) return unsupported()
-+                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404,"Chat unavailable")
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404,"Чат недоступен")
 +                val reply = (function.replyTo as? TdApi.InputMessageReplyToMessage)?.messageId ?: 0L
 +                val sent = sendContent(peer, function.inputMessageContent, reply) ?: return unsupported()
 +                publish(sent)
 +                val previous = view.history[peer].orEmpty().map { it.id }.toSet()
 +                val message = sent.history[peer]?.lastOrNull { it.mine && it.seq > 0 && it.id !in previous }
-+                    ?: return TdApi.Error(503,"Message not confirmed")
++                    ?: return TdApi.Error(503,"Отправка не подтверждена")
 +                sent.messageFor(function.chatId,message,media)
 +            }
-+            is TdApi.GetFile -> media.file(function.fileId) ?: TdApi.Error(404, "File unavailable")
++            is TdApi.GetFile -> media.file(function.fileId) ?: TdApi.Error(404, "Файл недоступен")
 +            is TdApi.ForwardMessages -> {
 +                if (function.options?.schedulingState != null || function.topicId != null) return unsupported()
 +                val target = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
 +                val source = view.handleFor(function.fromChatId) ?: return TdApi.Error(404, "Чат недоступен")
 +                val messages = function.messageIds.map { view.findMessage(function.fromChatId, it) }
-+                if (messages.any { it == null || it.media != null || it.text.isBlank() }) return unsupported()
++                if (messages.any { it == null || it.media == null && it.text.isBlank() }) return unsupported()
 +                val results = ArrayList<TdApi.Message>(messages.size)
 +                for (message in messages.filterNotNull()) {
 +                    val origin = when {
@@ -2631,7 +2776,11 @@ index 0000000..fe5caa1
 +                        else -> "@$source"
 +                    }
 +                    val before = snapshot?.history?.get(target).orEmpty().map { it.id }.toSet()
-+                    val current = relay.send(target, message.text, forwardedFrom = origin)
++                    val current = if (message.media == null) {
++                        relay.send(target, message.text, forwardedFrom = origin)
++                    } else {
++                        relay.forwardMedia(target, message, if (function.removeCaption) "" else message.text, origin)
++                    }
 +                    publish(current)
 +                    val forwarded = current.history[target]?.lastOrNull { it.mine && it.seq > 0 && it.id !in before }
 +                        ?: return TdApi.Error(503, "Пересылка не подтверждена")
@@ -2640,12 +2789,12 @@ index 0000000..fe5caa1
 +                TdApi.Messages(results.size, results.toTypedArray())
 +            }
 +            is TdApi.DownloadFile -> {
-+                val file = media.fetch(function.fileId) ?: return TdApi.Error(404, "File unavailable")
++                val file = media.fetch(function.fileId) ?: return TdApi.Error(404, "Файл недоступен")
 +                events.emit(TdApi.UpdateFile(file))
 +                file
 +            }
 +            is TdApi.DeleteMessages -> {
-+                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404,"Chat unavailable")
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404,"Чат недоступен")
 +                val selected = function.messageIds.map { view.findMessage(function.chatId,it) }
 +                if (selected.any { it == null || function.revoke && !it.mine }) return unsupported()
 +                for (message in selected.filterNotNull()) publish(relay.delete(peer, message, function.revoke))
@@ -2653,17 +2802,27 @@ index 0000000..fe5caa1
 +            }
 +            is TdApi.EditMessageText -> {
 +                val text = function.inputMessageContent as? TdApi.InputMessageText ?: return unsupported()
-+                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Chat unavailable")
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
 +                val message = view.findMessage(function.chatId, function.messageId)
-+                    ?: return TdApi.Error(404, "Message unavailable")
++                    ?: return TdApi.Error(404, "Сообщение недоступно")
 +                if (!message.mine || message.media != null || message.forwardedFrom.isNotBlank()) return unsupported()
 +                val edited = relay.edit(peer, message, text.text.text)
 +                publish(edited)
 +                edited.findMessage(function.chatId, function.messageId)?.let { edited.messageFor(function.chatId, it, media) }
-+                    ?: TdApi.Error(503, "Edit not confirmed")
++                    ?: TdApi.Error(503, "Редактирование не подтверждено")
++            }
++            is TdApi.EditMessageCaption -> {
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
++                val message = view.findMessage(function.chatId, function.messageId)
++                    ?: return TdApi.Error(404, "Сообщение недоступно")
++                if (!message.mine || message.media == null || function.showCaptionAboveMedia) return unsupported()
++                val edited = relay.editCaption(peer, message, function.caption?.text.orEmpty())
++                publish(edited)
++                edited.findMessage(function.chatId, function.messageId)?.let { edited.messageFor(function.chatId, it, media) }
++                    ?: TdApi.Error(503, "Редактирование не подтверждено")
 +            }
 +            is TdApi.ToggleChatIsPinned -> {
-+                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Chat unavailable")
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
 +                if (function.chatList !is TdApi.ChatListMain) return unsupported()
 +                publish(relay.pinChat(peer, function.isPinned))
 +                TdApi.Ok()
@@ -2680,26 +2839,26 @@ index 0000000..fe5caa1
 +                TdApi.Ok()
 +            }
 +            is TdApi.AddChatToList -> {
-+                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Chat unavailable")
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
 +                if (function.chatList is TdApi.ChatListFolder) return unsupported()
 +                publish(relay.archiveChat(peer, function.chatList is TdApi.ChatListArchive))
 +                TdApi.Ok()
 +            }
 +            is TdApi.DeleteChatHistory -> {
-+                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Chat unavailable")
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
 +                if (function.revoke) return unsupported()
 +                publish(relay.deleteChat(peer))
 +                TdApi.Ok()
 +            }
 +            is TdApi.ViewMessages -> {
-+                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404,"Chat unavailable")
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404,"Чат недоступен")
 +                val seq = function.messageIds.maxOrNull() ?: return TdApi.Ok()
 +                val last = view.history[peer].orEmpty().lastOrNull { !it.mine && it.seq in 1..seq }
 +                if (last != null && view.chatStateAvailable) publish(relay.markRead(peer,last.seq))
 +                TdApi.Ok()
 +            }
 +            is TdApi.GetChatFolder -> view.folders.folders.firstOrNull { it.id==function.chatFolderId }?.tdFolder()
-+                ?: TdApi.Error(404,"Folder unavailable")
++                ?: TdApi.Error(404,"Папка недоступна")
 +            is TdApi.CreateChatFolder -> {
 +                if (!view.foldersAvailable) return unsupported()
 +                val id = generateSequence { kotlin.random.Random.nextInt(1,Int.MAX_VALUE) }
@@ -2723,7 +2882,7 @@ index 0000000..fe5caa1
 +            is TdApi.ReorderChatFolders -> {
 +                if (!view.foldersAvailable) return unsupported()
 +                val order = function.chatFolderIds.toList().toMutableList()
-+                if (order.toSet() != view.folders.folders.map { it.id }.toSet()) return TdApi.Error(400,"Invalid folder order")
++                if (order.toSet() != view.folders.folders.map { it.id }.toSet()) return TdApi.Error(400,"Неверный порядок папок")
 +                order.add(function.mainChatListPosition.coerceIn(0,order.size),0)
 +                publish(relay.saveFolders(view.folders.reorder(order)))
 +                TdApi.Ok()
@@ -2746,7 +2905,7 @@ index 0000000..fe5caa1
 +
 +    private suspend fun changeReaction(view: AccountView, id: Long, seq: Long, emoji: String): TdApi.Object {
 +        if (!view.chatStateAvailable) return unsupported()
-+        val peer = view.handleFor(id) ?: return TdApi.Error(404, "Chat unavailable")
++        val peer = view.handleFor(id) ?: return TdApi.Error(404, "Чат недоступен")
 +        publish(relay.changeReaction(peer, seq, emoji))
 +        return TdApi.Ok()
 +    }
@@ -2755,10 +2914,10 @@ index 0000000..fe5caa1
 +        val user = try {
 +            relay.lookup(username)
 +        } catch (error: Failure) {
-+            if (error.status == 404) return TdApi.Error(404, "User unavailable")
++            if (error.status == 404) return TdApi.Error(404, "Пользователь недоступен")
 +            throw error
 +        }
-+        val updated = relay.restore() ?: return TdApi.Error(401, "MAIN sign-in required")
++        val updated = relay.restore() ?: return TdApi.Error(401, "Войди в аккаунт")
 +        snapshot = updated
 +        val chat = updated.chats.firstOrNull { it.username == user.username }
 +        emitChat(updated, user.id.toLong(), user.username, chat)
@@ -2789,7 +2948,7 @@ index 0000000..fe5caa1
 +
 +    private suspend fun pinMessage(view: AccountView, id: Long, seq: Long, pinned: Boolean): TdApi.Object {
 +        if (!view.chatStateAvailable) return unsupported()
-+        val peer = view.handleFor(id) ?: return TdApi.Error(404, "Chat unavailable")
++        val peer = view.handleFor(id) ?: return TdApi.Error(404, "Чат недоступен")
 +        publish(relay.pinMessage(peer, seq, pinned))
 +        return TdApi.Ok()
 +    }
