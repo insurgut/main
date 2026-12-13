@@ -1,4 +1,4 @@
-name: yeчат 0.4.0 APK
+name: yeчат 0.4.1 APK
 
 on:
   push:
@@ -42,10 +42,10 @@ jobs:
           printf 'TELEGRAM_API_ID=0\nTELEGRAM_API_HASH=00000000000000000000000000000000\n' > secrets.properties
       - name: Assemble APK
         working-directory: upstream
-        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug --stacktrace --no-daemon
+        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug -Pversion=0.4.1 --stacktrace --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-0.4.0-arm64
+          name: yechat-0.4.1-arm64
           path: upstream/app/build/outputs/apk/foss/debug/*arm64-v8a*.apk
           if-no-files-found: error
 
@@ -66,6 +66,7 @@ jobs:
           unzip -q main.zip -d main-source
           mv main-source/* server
           git -C server apply "$PWD"/overlay/*/server/compact-api.patch
+          git -C server apply "$PWD"/overlay/*/server/chat-actions.patch
       - uses: actions/setup-go@v5
         with:
           go-version: '1.25.x'
@@ -83,9 +84,9 @@ jobs:
           sed -E "s/(digest = \x22)[0-9a-f]{64}(\x22)/\1${digest}\2/" run.py > dist/run.py
           cp requirements.txt README.md dist/
           cp ../overlay/*/server/routes.json dist/
-          (cd dist && zip -q yechat-server-0.4.0-linux-amd64.zip run.py x.xz requirements.txt routes.json README.md)
+          (cd dist && zip -q yechat-server-0.4.1-linux-amd64.zip run.py x.xz requirements.txt routes.json README.md)
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-0.4.0-server-linux-amd64
-          path: server/dist/yechat-server-0.4.0-linux-amd64.zip
+          name: yechat-0.4.1-server-linux-amd64
+          path: server/dist/yechat-server-0.4.1-linux-amd64.zip
           if-no-files-found: error

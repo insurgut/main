@@ -1,5 +1,5 @@
 diff --git a/app/build.gradle.kts b/app/build.gradle.kts
-index bdfec84..aac04f2 100644
+index bdfec84..3cee370 100644
 --- a/app/build.gradle.kts
 +++ b/app/build.gradle.kts
 @@ -19,7 +19,9 @@ android {
@@ -9,7 +9,7 @@ index bdfec84..aac04f2 100644
 -        applicationId = "dev.kyralabs.pingogram"
 +        applicationId = "dev.lisurgut.yechat"
 +        versionCode = 4
-+        versionName = "0.4.0"
++        versionName = "0.4.1"
          // Whether the launch extras of BenchmarkOverrides are read: only in the builds :benchmark runs, below.
          buildConfigField("boolean", "BENCHMARK_OVERRIDES", "false")
      }
@@ -898,6 +898,28 @@ index 0000000..db0047e
 +    }
 +    return false
 +}
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/NewChatNavigation.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/NewChatNavigation.kt
+index e7e76d1..bb7d5fb 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/NewChatNavigation.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/NewChatNavigation.kt
+@@ -9,7 +9,7 @@ import dev.kyralabs.pingogram.core.navigation.NewGroupRoute
+ import dev.kyralabs.pingogram.feature.chats.navigation.newChannelScreens
+ import dev.kyralabs.pingogram.feature.chats.navigation.newChatScreen
+ import dev.kyralabs.pingogram.feature.chats.navigation.newGroupScreens
+-import dev.kyralabs.pingogram.feature.contacts.navigation.navigateToNewContact
++import dev.kyralabs.pingogram.core.navigation.SearchRoute
+ 
+ /**
+  * New chat and the flows it opens, creating a group or a channel. A contact's chat takes the New chat screen's place,
+@@ -28,7 +28,7 @@ internal fun NavGraphBuilder.newChatScreens(navController: NavHostController) {
+         onOpenChat = openChatInPlaceOfNewChat,
+         onNewGroup = { navController.navigate(NewGroupRoute) { launchSingleTop = true } },
+         onNewChannel = { navController.navigate(NewChannelRoute) { launchSingleTop = true } },
+-        onAddContact = { navController.navigateToNewContact() },
++        onAddContact = { navController.navigate(SearchRoute) { launchSingleTop = true } },
+     )
+     newGroupScreens(navController, onOpenChat = openChatInPlaceOfNewChat)
+     newChannelScreens(navController, onOpenChat = openChatInPlaceOfNewChat)
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/PingogramNavHost.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/PingogramNavHost.kt
 index 192d7da..a230f37 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/PingogramNavHost.kt
@@ -1037,6 +1059,59 @@ index 40b7d47..a551fb2 100644
      // Recent calls, from the Contacts tab (LocalRecentCallsLauncher, provided by PingogramApp).
      recentCallsScreen(onBack = { navController.popBackStack() })
  }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
+index d922699..899dbf8 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
+@@ -58,6 +58,7 @@ import dev.kyralabs.pingogram.core.ui.component.LocalMiniAppSettingsLauncher
+ import dev.kyralabs.pingogram.core.ui.component.LocalNavigationBarInsets
+ import dev.kyralabs.pingogram.core.ui.component.LocalNavigationBarVisibility
+ import dev.kyralabs.pingogram.core.ui.component.LocalPollStatisticsLauncher
++import dev.kyralabs.pingogram.core.ui.component.LocalPrivateChatBackend
+ import dev.kyralabs.pingogram.core.ui.component.LocalRecentCallsLauncher
+ import dev.kyralabs.pingogram.core.ui.component.LocalTabReselection
+ import dev.kyralabs.pingogram.core.ui.component.LocalWebViewUpdateLauncher
+@@ -71,8 +72,6 @@ import dev.kyralabs.pingogram.core.ui.preview.PingogramPreviews
+ import dev.kyralabs.pingogram.core.ui.transition.LocalSharedTransitionScope
+ import dev.kyralabs.pingogram.core.ui.transition.ProvideSharedTransitionScope
+ import dev.kyralabs.pingogram.feature.auth.ui.AuthProgressScreen
+-import dev.kyralabs.pingogram.feature.calls.navigation.navigateToRecentCalls
+-import dev.kyralabs.pingogram.feature.chat.navigation.navigateToBookmarks
+ import dev.kyralabs.pingogram.feature.chat.navigation.navigateToPinnedMessages
+ import dev.kyralabs.pingogram.feature.chat.ui.pinned.LocalPinnedMessagesLauncher
+ import dev.kyralabs.pingogram.feature.chat.ui.share.ShareInbox
+@@ -80,7 +79,6 @@ import dev.kyralabs.pingogram.feature.chats.navigation.ChatListHeaderActions
+ import dev.kyralabs.pingogram.feature.chats.navigation.GlobalSearchState
+ import dev.kyralabs.pingogram.feature.chats.navigation.navigateToDownloads
+ import dev.kyralabs.pingogram.feature.chats.navigation.rememberGlobalSearchState
+-import dev.kyralabs.pingogram.feature.contacts.navigation.navigateToNewContact
+ import dev.kyralabs.pingogram.feature.feedback.navigation.navigateToFeedback
+ import dev.kyralabs.pingogram.feature.profile.navigation.navigateToPollStatistics
+ import dev.kyralabs.pingogram.link.LinkDispatcher
+@@ -195,10 +193,8 @@ fun PingogramApp(
+     val chatComing = rememberChatComing(chatToOpen, shareToOpen)
+     val newChatOpen by rememberNewChatOpen(navController)
+     val openNewChat = remember(navController) { { navController.navigate(NewChatRoute) { launchSingleTop = true } } }
+-    val openNewContact = remember(navController) { { navController.navigateToNewContact() } }
++    val openNewContact = openSearch
+     val openFeedback = remember(navController) { { navController.navigateToFeedback() } }
+-    val openRecentCalls = remember(navController) { { navController.navigateToRecentCalls() } }
+-    val openBookmarks = remember(navController) { { navController.navigateToBookmarks() } }
+     val openDownloads = remember(navController) { { navController.navigateToDownloads() } }
+     val openPollStatistics: (Long, Long) -> Unit =
+         remember(navController) { { chatId, messageId -> navController.navigateToPollStatistics(chatId, messageId) } }
+@@ -241,8 +237,9 @@ fun PingogramApp(
+                             LocalNavigationBarVisibility provides navigationBarVisibility,
+                             LocalTabReselection provides tabReselection,
+                             LocalFeedbackLauncher provides openFeedback,
+-                            LocalRecentCallsLauncher provides openRecentCalls,
+-                            LocalBookmarksLauncher provides openBookmarks,
++                            LocalPrivateChatBackend provides true,
++                            LocalRecentCallsLauncher provides null,
++                            LocalBookmarksLauncher provides null,
+                             LocalDownloadsLauncher provides openDownloads,
+                             LocalPollStatisticsLauncher provides openPollStatistics,
+                             LocalPinnedMessagesLauncher provides openPinnedMessages,
 diff --git a/app/src/main/res/drawable/ic_launcher_foreground.xml b/app/src/main/res/drawable/ic_launcher_foreground.xml
 index 13fa269..9fda52d 100644
 --- a/app/src/main/res/drawable/ic_launcher_foreground.xml
@@ -1248,10 +1323,10 @@ index 8943013..239a0cf 100644
      fun parametersProvider(provider: AndroidTdlibParametersProvider): TdlibParametersProvider
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
 new file mode 100644
-index 0000000..0533d56
+index 0000000..b51185a
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
-@@ -0,0 +1,954 @@
+@@ -0,0 +1,1085 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -1338,14 +1413,17 @@ index 0000000..0533d56
 +    }
 +}
 +internal data class Message(val seq: Long, val id: String, val text: String, val time: Long, val mine: Boolean, val version: Int, val edited: Boolean, val pending: Boolean, val media: JSONObject? = null, val replyTo: Long = 0, val forwardedFrom: String = "")
-+internal data class Conversation(val username: String, val latest: Message, val contact: Person?, val pinned: Boolean = false, val archived: Boolean = false, val unread: Int = 0, val readByPeer: Long = 0, val readByMe: Long = 0, val profileId: Int = 0, val muteUntil: Long = 0)
++internal data class Conversation(val username: String, val latest: Message, val contact: Person?, val pinned: Boolean = false, val archived: Boolean = false, val unread: Int = 0, val readByPeer: Long = 0, val readByMe: Long = 0, val profileId: Int = 0, val muteUntil: Long = 0, val markedUnread: Boolean = false)
 +internal data class Reaction(val emoji: String, val mine: Boolean)
-+internal data class ChatDetails(val peer: String, val pin: Long, val reactions: Map<Long, List<Reaction>>)
++internal data class ChatDetails(val peer: String, val pin: Long, val reactions: Map<Long, List<Reaction>>, val typing: Boolean = false)
++internal data class MainDraft(val text: String, val reply: Long, val date: Int)
++internal data class MainAttachment(val uri: Uri, val caption: String, val kind: String = "", val duration: Int = 0, val width: Int = 0, val height: Int = 0)
 +internal data class AccountView(
 +    val me: Person, val chats: List<Conversation>, val history: Map<String,List<Message>>,
 +    val people: Map<String,Person>, val recent: List<Person> = emptyList(),
 +    val chatDetails: ChatDetails? = null, val chatStateAvailable: Boolean = false,
 +    val folders: MainFolders = MainFolders(), val foldersAvailable: Boolean = false,
++    val drafts: Map<String, MainDraft> = emptyMap(),
 +)
 +class Enrollment internal constructor(
 +    internal val ticket: String,
@@ -1781,6 +1859,37 @@ index 0000000..0533d56
 +        return snapshot()
 +    }
 +
++    @Synchronized fun forgetRecent(peer: String?): AccountView {
++        val old = account.items("recent")
++        val updated = JSONArray()
++        if (peer != null) {
++            for (index in 0 until old.length()) {
++                val value = old.getString(index)
++                if (value != peer) updated.put(value)
++            }
++        }
++        account.put("recent", updated)
++        save()
++        return snapshot()
++    }
++
++    @Synchronized fun saveDraft(peer: String, text: String, reply: Long): AccountView {
++        val drafts = account.node("drafts")
++        if (text.isEmpty() && reply == 0L) {
++            drafts.remove(peer)
++        } else {
++            drafts.put(peer, json("text" to text, "reply" to reply, "date" to System.currentTimeMillis() / 1000))
++        }
++        save()
++        return snapshot()
++    }
++
++    @Synchronized fun clearDrafts(): AccountView {
++        account.remove("drafts")
++        save()
++        return snapshot()
++    }
++
 +    @Synchronized fun pinChat(peer: String, pinned: Boolean): AccountView {
 +        peers.node(peer).put("pinned", pinned); save(); return snapshot()
 +    }
@@ -1792,12 +1901,20 @@ index 0000000..0533d56
 +        return snapshot()
 +    }
 +
-+    @Synchronized fun deleteChat(peer: String): AccountView {
++    @Synchronized fun deleteChat(peer: String, removeFromList: Boolean = true): AccountView {
 +        val history = peers.optJSONObject(peer)?.optJSONObject("history")
 +        var maxSeq = 0L
 +        history?.keys()?.asSequence()?.forEach { id -> maxSeq = max(maxSeq, history.optJSONObject(id)?.optLong("seq") ?: 0L) }
-+        account.node("hidden_chats").put(peer, maxSeq)
-+        peers.remove(peer); save(); return snapshot()
++        val hidden = account.node("hidden_chats")
++        hidden.put(peer, max(maxSeq, hidden.optLong(peer)))
++        if (removeFromList) {
++            peers.remove(peer)
++            account.node("drafts").remove(peer)
++        } else {
++            peers.node(peer).put("history", JSONObject()).put("empty_chat_time", System.currentTimeMillis() / 1000)
++        }
++        save()
++        return snapshot()
 +    }
 +
 +    private fun keyFor(peer: String): JSONObject {
@@ -1806,8 +1923,31 @@ index 0000000..0533d56
 +        return authorized("GET", "/v1/encryption-keys/v3/$peer").also { data.put("key", it) }
 +    }
 +
-+    @Synchronized fun sendMedia(peer: String, uri: Uri, caption: String = "", replyTo: Long = 0): AccountView {
++    @Synchronized fun sendMedia(peer: String, attachment: MainAttachment, replyTo: Long = 0): AccountView {
++        flush()
++        val metadata = prepareAttachment(peer, attachment)
++        return send(peer, attachment.caption.take(2048), metadata, replyTo)
++    }
++
++    @Synchronized fun sendAlbum(peer: String, items: List<MainAttachment>, replyTo: Long): AccountView {
++        require(items.size in 1..10)
++        flush()
++        val albumId = (UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE).coerceAtLeast(1)
++        val uploads = items.map { item ->
++            prepareAttachment(peer, item).put("album_id", albumId)
++        }
++        val queued = uploads.mapIndexed { index, metadata ->
++            createOutgoing(peer, items[index].caption.take(2048), metadata, replyTo)
++        }
++        account.items("outbox").put(json("items" to JSONArray(queued)))
++        save()
++        flush()
++        return snapshot()
++    }
++
++    private fun prepareAttachment(peer: String, attachment: MainAttachment): JSONObject {
 +        require(handlePattern.matches(peer) && peer != name)
++        val (uri, caption, kind, duration, width, height) = attachment
 +        val resolver = context.contentResolver
 +        val local = uri.path?.takeIf { uri.scheme == "file" }?.let(::File)
 +        val localType = local?.extension?.lowercase(Locale.ROOT)?.let(android.webkit.MimeTypeMap.getSingleton()::getMimeTypeFromExtension)
@@ -1828,7 +1968,7 @@ index 0000000..0533d56
 +        require(declaredSize <= (80L shl 20)) { "Можно отправить файл размером до 80 МБ." }
 +        val metadata = resolver.openInputStream(uri)?.use { uploadMedia(peer, it, displayName, mime, caption) }
 +            ?: error("Файл недоступен.")
-+        return send(peer, caption.take(2048), metadata, replyTo)
++        return metadata.put("kind", kind).put("duration", duration).put("width", width).put("height", height)
 +    }
 +
 +    @Synchronized fun forwardMedia(peer: String, message: Message, caption: String, origin: String): AccountView {
@@ -1839,6 +1979,9 @@ index 0000000..0533d56
 +            openMedia(message, file)
 +            val metadata = file.inputStream().use {
 +                uploadMedia(peer, it, old.optString("name", "Файл"), old.optString("mime"), caption)
++            }
++            listOf("kind", "duration", "width", "height").forEach { key ->
++                if (old.has(key)) metadata.put(key, old.get(key))
 +            }
 +            if (origin.isNotBlank()) metadata.put("forwarded_from", origin.take(80))
 +            return send(peer, caption.take(2048), metadata, forwardedFrom = origin)
@@ -1897,9 +2040,16 @@ index 0000000..0533d56
 +    }
 +
 +    @Synchronized fun send(peer: String, text: String, media: JSONObject? = null, replyTo: Long = 0, forwardedFrom: String = ""): AccountView {
++        flush()
++        account.items("outbox").put(createOutgoing(peer, text, media, replyTo, forwardedFrom))
++        save()
++        flush()
++        return snapshot()
++    }
++
++    private fun createOutgoing(peer: String, text: String, media: JSONObject?, replyTo: Long, forwardedFrom: String = ""): JSONObject {
 +        require(handlePattern.matches(peer) && peer != name && (media != null || text.isNotBlank()) && text.toByteArray().size <= 8192) { "Сообщение пустое или слишком длинное." }
 +        ensureKeys()
-+        account.node("hidden_chats").remove(peer)
 +        val id = UUID.randomUUID().toString()
 +        val format = when {
 +            media != null -> "main-media-v1"
@@ -1920,22 +2070,35 @@ index 0000000..0533d56
 +            record.put("media", media)
 +            outgoing.put("attachment_id", media.getString("id"))
 +        }
-+        account.items("outbox").put(outgoing)
-+        save()
-+        flush()
-+        return snapshot()
++        return outgoing
 +    }
 +
 +    private fun flush() {
 +        val pending = account.items("outbox")
 +        while (pending.length() > 0) {
 +            val next = pending.getJSONObject(0)
-+            val reply = authorized("POST", "/v1/messages", next)
-+            val local = peers.node(next.getString("recipient")).node("history").getJSONObject(next.getString("client_id"))
-+            local.put("seq", reply.getLong("seq")).put("time", reply.getLong("created_at")).put("pending",false)
++            val batch = next.optJSONArray("items")
++            if (batch == null) {
++                confirmOutgoing(authorized("POST", "/v1/messages", next))
++            } else {
++                val sent = try {
++                    authorized("POST", "/v1/messages/batch", next).getJSONArray("items").objects()
++                } catch (error: Failure) {
++                    if (error.status != 404 || error.code.isNotEmpty()) throw error
++                    // Servers predating album batches can still deliver the encrypted items.
++                    batch.objects().map { authorized("POST", "/v1/messages", it) }
++                }
++                check(sent.map { it.getString("client_id") } == batch.objects().map { it.getString("client_id") })
++                sent.forEach(::confirmOutgoing)
++            }
 +            pending.remove(0)
 +            save()
 +        }
++    }
++
++    private fun confirmOutgoing(reply: JSONObject) {
++        val local = peers.node(reply.getString("recipient")).node("history").getJSONObject(reply.getString("client_id"))
++        local.put("seq", reply.getLong("seq")).put("time", reply.getLong("created_at")).put("pending", false)
 +    }
 +
 +    @Synchronized fun edit(peer: String, message: Message, text: String): AccountView {
@@ -1980,7 +2143,6 @@ index 0000000..0533d56
 +        val itemSeq = item.optLong("seq")
 +        if (account.node("hidden_messages").has(itemSeq.toString())) return
 +        if (itemSeq <= hidden.optLong(remote, -1L)) return
-+        if (hidden.has(remote)) hidden.remove(remote)
 +        val id=item.getString("client_id")
 +        val history=peers.node(remote).node("history")
 +        val old=history.optJSONObject(id)
@@ -2051,6 +2213,29 @@ index 0000000..0533d56
 +        return snapshot()
 +    }
 +
++    @Synchronized fun markUnread(peer: String, active: Boolean): AccountView {
++        if (account.has("server_unread")) {
++            authorized("PUT", "/v1/chats/$peer/unread", json("active" to active))
++        }
++        val unread = account.node("chat_unread")
++        if (active) unread.put(peer, true) else unread.remove(peer)
++        save()
++        return snapshot()
++    }
++
++    private var previousTypingPeer: String? = null
++    private var previousTypingTime = 0L
++
++    @Synchronized fun typing(peer: String, active: Boolean) {
++        if (!account.has("server_unread") || peers.optJSONObject(peer)?.optJSONObject("history")?.length() == 0 || !peers.has(peer)) return
++        val now = android.os.SystemClock.elapsedRealtime()
++        if (active && previousTypingPeer == peer && now - previousTypingTime < 3_000) return
++        if (!active && previousTypingPeer != peer) return
++        authorized("PUT", "/v1/chats/$peer/typing", json("active" to active))
++        previousTypingPeer = peer.takeIf { active }
++        previousTypingTime = now
++    }
++
 +    private fun syncChatState(peer: String?) {
 +        val selected = peer?.takeIf { handlePattern.matches(it) && it != name }
 +        val result = try {
@@ -2069,6 +2254,15 @@ index 0000000..0533d56
 +        if (mutes.toString() != account.node("chat_mutes").toString()) {
 +            account.put("chat_mutes", mutes)
 +            dirty = true
++        }
++        result.optJSONArray("chat_unread")?.let { entries ->
++            val unread = JSONObject()
++            for (index in 0 until entries.length()) unread.put(entries.getString(index), true)
++            if (!account.has("server_unread") || unread.toString() != account.node("chat_unread").toString()) {
++                account.put("server_unread", true)
++                account.put("chat_unread", unread)
++                dirty = true
++            }
 +        }
 +        val folders = result.optJSONObject("chat_folders")
 +        foldersAvailable = folders != null
@@ -2101,7 +2295,7 @@ index 0000000..0533d56
 +                { reaction -> reaction.getLong("seq") },
 +                { reaction -> Reaction(reaction.getString("emoji"), reaction.optBoolean("mine")) },
 +            )
-+            ChatDetails(it, result.optLong("pinned"), reactions)
++            ChatDetails(it, result.optLong("pinned"), reactions, result.optBoolean("typing"))
 +        }
 +    }
 +
@@ -2185,10 +2379,21 @@ index 0000000..0533d56
 +                    d.optInt("version",1),d.optBoolean("edited"),d.optBoolean("pending"), d.optJSONObject("media"), d.optLong("reply_to"), d.optString("forwarded_from")) }
 +            }.sortedWith(compareBy<Message>{m->m.time}.thenBy{m->m.seq}).toList()
 +        }
-+        val chats=history.mapNotNull { (user,log)->log.lastOrNull()?.let {
++        val drafts = account.node("drafts").let { saved ->
++            saved.keys().asSequence().associateWith { peer ->
++                val draft = saved.getJSONObject(peer)
++                MainDraft(draft.getString("text"), draft.optLong("reply"), draft.optInt("date"))
++            }
++        }
++        val chats = (history.keys + drafts.keys).mapNotNull { user ->
++            val log = history[user].orEmpty()
++            val time = max(peers.optJSONObject(user)?.optLong("empty_chat_time") ?: 0, drafts[user]?.date?.toLong() ?: 0)
++            val preview = log.lastOrNull() ?: time.takeIf { it > 0 }?.let {
++                Message(0, "", "", it, true, 1, false, false)
++            } ?: return@mapNotNull null
 +            Conversation(
 +                user,
-+                it,
++                preview,
 +                people[user],
 +                peers.optJSONObject(user)?.optBoolean("pinned") == true,
 +                peers.optJSONObject(user)?.optBoolean("archived") == true,
@@ -2197,13 +2402,14 @@ index 0000000..0533d56
 +                account.node("read_mine").optLong(user),
 +                account.node("chat_peer_ids").optInt(user,people[user]?.id ?: 0),
 +                account.node("chat_mutes").optLong(user),
++                account.node("chat_unread").optBoolean(user),
 +            )
-+        } }.sortedWith(compareByDescending<Conversation>{it.pinned}.thenByDescending{it.latest.time})
++        }.sortedWith(compareByDescending<Conversation>{it.pinned}.thenByDescending{it.latest.time})
 +        val recentPeople = (0 until account.items("recent").length()).mapNotNull { index -> people[account.items("recent").optString(index)] }
 +        return AccountView(me,chats,history,people,recentPeople,
 +            chatDetails.takeIf { chatStateOwner == name }, chatStateAvailable && chatStateOwner == name,
 +            account.optJSONObject("chat_folders")?.let { runCatching { MainFolders.read(it) }.getOrNull() } ?: MainFolders(),
-+            foldersAvailable && chatStateOwner == name)
++            foldersAvailable && chatStateOwner == name, drafts)
 +    }
 +}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/FolderModels.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/FolderModels.kt
@@ -2313,10 +2519,10 @@ index 0000000..4c25c6e
 +}.orEmpty()
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
 new file mode 100644
-index 0000000..a0cdf5e
+index 0000000..bdcd472
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
-@@ -0,0 +1,638 @@
+@@ -0,0 +1,816 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -2379,6 +2585,8 @@ index 0000000..a0cdf5e
 +    private var snapshot: AccountView? = null
 +    private var openChat: String? = null
 +    private var lastFolders: MainFolders? = null
++    private var networkType: TdApi.NetworkType = TdApi.NetworkTypeOther()
++    private val options = mutableMapOf<String, TdApi.OptionValue>()
 +
 +    override val updates = events.asSharedFlow()
 +    override val authState = authorization.asStateFlow()
@@ -2394,7 +2602,7 @@ index 0000000..a0cdf5e
 +            }
 +            while (isActive) {
 +                lock.withLock {
-+                    if (snapshot != null) {
++                    if (snapshot != null && networkType !is TdApi.NetworkTypeNone) {
 +                        try {
 +                            publish(relay.poll(openChat))
 +                            setConnection(true)
@@ -2490,7 +2698,11 @@ index 0000000..a0cdf5e
 +    }
 +
 +    private suspend fun setConnection(ready: Boolean) {
-+        val next = if (ready) TdApi.ConnectionStateReady() else TdApi.ConnectionStateConnecting()
++        val next = when {
++            networkType is TdApi.NetworkTypeNone -> TdApi.ConnectionStateWaitingForNetwork()
++            ready -> TdApi.ConnectionStateReady()
++            else -> TdApi.ConnectionStateConnecting()
++        }
 +        val mapped = requireNotNull(ConnectionState.from(next))
 +        if (connection.value == mapped) return
 +        connection.value = mapped
@@ -2510,6 +2722,9 @@ index 0000000..a0cdf5e
 +            }
 +            val prior = old?.history?.get(chat.username).orEmpty().filter { it.seq > 0 }.associateBy { it.seq }
 +            val after = view.history[chat.username].orEmpty().filter { it.seq > 0 }.associateBy { it.seq }
++            if (oldChat?.markedUnread != chat.markedUnread) {
++                events.emit(TdApi.UpdateChatIsMarkedAsUnread(id, chat.markedUnread))
++            }
 +            if (oldChat != null) {
 +                for ((seq, message) in after) {
 +                    val previous = prior[seq]
@@ -2538,10 +2753,28 @@ index 0000000..a0cdf5e
 +            if (deleted.isNotEmpty()) events.emit(TdApi.UpdateDeleteMessages(id, deleted, true, false))
 +            events.emit(TdApi.UpdateChatLastMessage(id, null, emptyArray()))
 +        }
++        for (peer in (old?.drafts.orEmpty().keys + view.drafts.keys)) {
++            if (view.drafts[peer] == old?.drafts?.get(peer)) continue
++            val id = view.idFor(peer) ?: continue
++            val chat = view.getChat(id, media) as? TdApi.Chat ?: continue
++            events.emit(TdApi.UpdateChatDraftMessage(id, chat.draftMessage, chat.positions))
++        }
++        val previousTyping = old?.chatDetails?.takeIf { it.typing }?.peer
++        val typing = view.chatDetails?.takeIf { it.typing }?.peer
++        if (previousTyping != typing) {
++            previousTyping?.let { emitTyping(view, it, false) }
++            typing?.let { emitTyping(view, it, true) }
++        }
 +        if (lastFolders != view.folders) {
 +            lastFolders = view.folders
 +            events.emit(TdApi.UpdateChatFolders(view.folders.folders.map { it.info() }.toTypedArray(), view.folders.allPosition, false))
 +        }
++    }
++
++    private suspend fun emitTyping(view: AccountView, peer: String, typing: Boolean) {
++        val id = view.idFor(peer) ?: return
++        val action = if (typing) TdApi.ChatActionTyping() else TdApi.ChatActionCancel()
++        events.emit(TdApi.UpdateChatAction(id, null, TdApi.MessageSenderUser(id), action))
 +    }
 +
 +    private suspend fun emitIdentity(person: Person) {
@@ -2587,6 +2820,19 @@ index 0000000..a0cdf5e
 +            if (kept()) setAuth(TdApi.AuthorizationStateWaitPhoneNumber())
 +            return TdApi.Ok()
 +        }
++        when (function) {
++            is TdApi.SetNetworkType -> {
++                networkType = function.type
++                setConnection(networkType !is TdApi.NetworkTypeNone && view != null && connection.value == ConnectionState.Ready)
++                return TdApi.Ok()
++            }
++            is TdApi.SetOption -> {
++                options[function.name] = function.value
++                events.emit(TdApi.UpdateOption(function.name, function.value))
++                return TdApi.Ok()
++            }
++            else -> Unit
++        }
 +        if (view == null) return TdApi.Error(401, "Войди в аккаунт")
 +        return when (function) {
 +            is TdApi.GetMe -> userFor(view.me.id.toLong(),view.me.username,view.me,media)
@@ -2631,7 +2877,7 @@ index 0000000..a0cdf5e
 +            is TdApi.GetOption -> if (function.name == "my_id") {
 +                TdApi.OptionValueInteger(view.me.id.toLong())
 +            } else {
-+                TdApi.OptionValueEmpty()
++                options[function.name] ?: TdApi.OptionValueEmpty()
 +            }
 +            is TdApi.SetName -> {
 +                publish(relay.nickname(listOf(function.firstName, function.lastName).filter(String::isNotBlank).joinToString(" ")))
@@ -2655,6 +2901,16 @@ index 0000000..a0cdf5e
 +                if (view.handleFor(function.userId) == null) return TdApi.Error(404, "Пользователь недоступен")
 +                TdApi.UserFullInfo()
 +            }
++            is TdApi.GetPasswordState -> TdApi.PasswordState(view.me.hasPassword, "", false, false, null, "", 0)
++            is TdApi.GetUserProfilePhotos -> {
++                val user = view.userFor(function.userId, media) as? TdApi.User
++                    ?: return TdApi.Error(404, "Пользователь недоступен")
++                val photo = user.profilePhoto
++                val photos = if (photo == null || function.offset > 0 || function.limit == 0) emptyArray()
++                else arrayOf(TdApi.ChatPhoto(photo.id, 0, null,
++                    arrayOf(TdApi.PhotoSize("x", photo.big, 512, 512, intArrayOf())), null, null, null))
++                TdApi.ChatPhotos(if (photo == null) 0 else 1, photos)
++            }
 +            is TdApi.GetChat -> view.getChat(function.chatId, media)
 +            is TdApi.CreatePrivateChat -> view.getChat(function.userId, media)
 +            is TdApi.SearchPublicChat -> lookupChat(function.username)
@@ -2676,38 +2932,114 @@ index 0000000..a0cdf5e
 +                publish(relay.rememberPerson(peer))
 +                TdApi.Ok()
 +            }
++            is TdApi.RemoveRecentlyFoundChat -> {
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
++                publish(relay.forgetRecent(peer))
++                TdApi.Ok()
++            }
++            is TdApi.ClearRecentlyFoundChats -> {
++                publish(relay.forgetRecent(null))
++                TdApi.Ok()
++            }
++            is TdApi.GetChats -> view.listChats(function.chatList, function.limit)
++            is TdApi.GetTopChats -> view.listChats(TdApi.ChatListMain(), function.limit)
++            is TdApi.GetContacts -> view.listKnownPeople("")
++            is TdApi.SearchContacts -> view.listKnownPeople(function.query, function.limit)
++            is TdApi.GetRecommendedChatFolders -> TdApi.RecommendedChatFolders(emptyArray())
++            is TdApi.GetChatScheduledMessages -> TdApi.Messages(0, emptyArray())
++            is TdApi.GetChatSponsoredMessages -> TdApi.SponsoredMessages(emptyArray(), 0)
++            is TdApi.GetChatActiveStories -> TdApi.ChatActiveStories(function.chatId, TdApi.StoryListMain(), 0, false, 0, emptyArray())
++            is TdApi.GetInstalledStickerSets -> TdApi.StickerSets(0, emptyArray())
++            is TdApi.GetRecentStickers, is TdApi.GetFavoriteStickers, is TdApi.GetGreetingStickers,
++            is TdApi.GetCustomEmojiStickers -> TdApi.Stickers(emptyArray())
++            is TdApi.GetSavedAnimations -> TdApi.Animations(emptyArray())
++            is TdApi.SearchEmojis -> searchEmojiKeywords(function.text)
 +            is TdApi.SearchMessages -> {
-+                val found = view.chats.flatMap { chat ->
-+                    val id = chat.profileId.toLong()
-+                    view.historyFor(id).filter { it.text.contains(function.query, true) }
-+                        .map { view.messageFor(id, it, media) }
-+                }.sortedByDescending { it.id }
++                val found = if (function.chatTypeFilter == null || function.chatTypeFilter is TdApi.SearchMessagesChatTypeFilterPrivate) {
++                    view.listChats(function.chatList, Int.MAX_VALUE).chatIds.flatMap { id ->
++                        view.historyFor(id).filter {
++                            it.text.contains(function.query, true) &&
++                                (function.minDate == 0 || it.time >= function.minDate) &&
++                                (function.maxDate == 0 || it.time <= function.maxDate) &&
++                                view.matchesFilter(id, it, function.filter)
++                        }.map { view.messageFor(id, it, media) }
++                    }.sortedByDescending { it.id }
++                } else emptyList()
 +                val start = (function.offset.toIntOrNull() ?: 0).coerceIn(0, found.size)
-+                val page = found.drop(start).take(function.limit.coerceAtLeast(1))
++                val page = found.drop(start).take(function.limit.coerceIn(1, 100))
 +                val next = (start + page.size).takeIf { it < found.size }?.toString().orEmpty()
 +                TdApi.FoundMessages(found.size, page.toTypedArray(), next)
 +            }
 +            is TdApi.SearchChatMessages -> {
-+                val found = view.historyFor(function.chatId).asReversed().filter {
-+                    it.text.contains(function.query, true)
++                val id = function.chatId
++                val sender = (function.senderId as? TdApi.MessageSenderUser)?.userId
++                val found = view.historyFor(id).asReversed().filter {
++                    it.text.contains(function.query, true) &&
++                        view.matchesFilter(id, it, function.filter) &&
++                        (sender == null || sender == if (it.mine) view.me.id.toLong() else id)
 +                }
-+                val from = if (function.fromMessageId == 0L) 0 else
-+                    found.indexOfFirst { it.seq < function.fromMessageId }.takeIf { it >= 0 } ?: found.size
-+                val start = (from + function.offset).coerceIn(0, found.size)
-+                val page = found.drop(start).take(function.limit.coerceAtLeast(1))
-+                val next = if (start + page.size < found.size) page.lastOrNull()?.seq ?: 0L else 0L
-+                TdApi.FoundChatMessages(found.size, page.map { view.messageFor(function.chatId, it, media) }.toTypedArray(), next)
++                val start = pageStart(found, function.fromMessageId, function.offset)
++                val page = found.drop(start).take(function.limit.coerceIn(1, 100))
++                val next = if (start + page.size < found.size) found[start + page.size].seq else 0L
++                TdApi.FoundChatMessages(found.size, page.map { view.messageFor(id, it, media) }.toTypedArray(), next)
 +            }
++            is TdApi.GetChatMessageCount -> TdApi.Count(
++                view.historyFor(function.chatId).count { view.matchesFilter(function.chatId, it, function.filter) },
++            )
++            is TdApi.GetChatMessagePosition -> TdApi.Count(
++                view.historyFor(function.chatId).count {
++                    it.seq <= function.messageId && view.matchesFilter(function.chatId, it, function.filter)
++                },
++            )
++            is TdApi.GetChatMessageByDate -> view.historyFor(function.chatId).lastOrNull { it.time <= function.date }
++                ?.let { view.messageFor(function.chatId, it, media) } ?: TdApi.Error(404, "Сообщение недоступно")
++            is TdApi.ReadChatList -> {
++                if (view.chatStateAvailable) {
++                    val peers = view.listChats(function.chatList, Int.MAX_VALUE).chatIds.mapNotNull(view::handleFor)
++                    for (batch in peers.chunked(100)) publish(relay.markFoldersRead(batch))
++                }
++                TdApi.Ok()
++            }
++            is TdApi.GetChatPinnedMessage -> view.historyFor(function.chatId).lastOrNull {
++                view.matchesFilter(function.chatId, it, TdApi.SearchMessagesFilterPinned())
++            }?.let { view.messageFor(function.chatId, it, media) } ?: TdApi.Error(404, "Нет закреплённых сообщений")
 +            is TdApi.LoadChats -> {
-+                for (chat in view.chats.filter { it.profileId > 0 }) emitChat(view,chat.profileId.toLong(),chat.username,chat)
-+                events.emit(TdApi.UpdateChatFolders(view.folders.folders.map { it.info() }.toTypedArray(),view.folders.allPosition,false))
-+                TdApi.Error(404,"Список чатов закончился")
++                for (id in view.listChats(function.chatList, Int.MAX_VALUE).chatIds) {
++                    val chat = view.chats.first { it.profileId.toLong() == id }
++                    emitChat(view, id, chat.username, chat)
++                }
++                events.emit(TdApi.UpdateChatFolders(view.folders.folders.map { it.info() }.toTypedArray(), view.folders.allPosition, false))
++                TdApi.Error(404, "Список чатов закончился")
 +            }
 +            is TdApi.GetChatHistory -> {
 +                val history = view.historyFor(function.chatId).asReversed()
-+                val from = if (function.fromMessageId == 0L) 0 else history.indexOfFirst { it.seq == function.fromMessageId }
-+                val page = history.drop((from + function.offset).coerceAtLeast(0)).take(function.limit.coerceIn(0,100))
++                val page = history.drop(pageStart(history, function.fromMessageId, function.offset)).take(function.limit.coerceIn(0, 100))
 +                TdApi.Messages(history.size,page.map { view.messageFor(function.chatId,it,media) }.toTypedArray())
++            }
++            is TdApi.SetChatDraftMessage -> {
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
++                if (function.topicId != null) return unsupported()
++                val draft = function.draftMessage
++                val content = draft?.content as? TdApi.DraftMessageContentText
++                if (draft != null && content == null) return unsupported()
++                val reply = (draft?.replyTo as? TdApi.InputMessageReplyToMessage)?.messageId ?: 0L
++                publish(relay.saveDraft(peer, content?.text?.text.orEmpty(), reply))
++                TdApi.Ok()
++            }
++            is TdApi.ClearAllDraftMessages -> {
++                publish(relay.clearDrafts())
++                TdApi.Ok()
++            }
++            is TdApi.ToggleChatIsMarkedAsUnread -> {
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
++                publish(relay.markUnread(peer, function.isMarkedAsUnread))
++                TdApi.Ok()
++            }
++            is TdApi.SendChatAction -> {
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
++                val typing = function.action is TdApi.ChatActionTyping
++                if (typing || function.action is TdApi.ChatActionCancel) relay.typing(peer, typing)
++                TdApi.Ok()
 +            }
 +            is TdApi.GetMessage -> view.findMessage(function.chatId,function.messageId)?.let {
 +                view.messageFor(function.chatId,it,media)
@@ -2725,6 +3057,21 @@ index 0000000..a0cdf5e
 +                    canBeCopied = true
 +                    canBeSaved = true
 +                }
++            }
++            is TdApi.GetMessageAddedReactions -> {
++                val message = view.findMessage(function.chatId, function.messageId)
++                    ?: return TdApi.Error(404, "Сообщение недоступно")
++                val peer = view.handleFor(function.chatId)
++                val requested = (function.reactionType as? TdApi.ReactionTypeEmoji)?.emoji
++                val reactions = view.chatDetails?.takeIf { it.peer == peer }?.reactions?.get(message.seq).orEmpty()
++                    .filter { requested == null || it.emoji == requested }
++                val start = (function.offset.toIntOrNull() ?: 0).coerceIn(0, reactions.size)
++                val page = reactions.drop(start).take(function.limit.coerceAtLeast(0)).map { reaction ->
++                    val sender = if (reaction.mine) view.me.id.toLong() else function.chatId
++                    TdApi.AddedReaction(TdApi.ReactionTypeEmoji(reaction.emoji), TdApi.MessageSenderUser(sender), false, 0)
++                }
++                TdApi.AddedReactions(reactions.size, page.toTypedArray(),
++                    (start + page.size).takeIf { page.isNotEmpty() && it < reactions.size }?.toString().orEmpty())
 +            }
 +            is TdApi.GetMessageAvailableReactions -> {
 +                val reactions = if (view.chatStateAvailable) arrayOf("👍", "❤️", "😂", "🔥", "😢", "👎") else emptyArray()
@@ -2759,6 +3106,19 @@ index 0000000..a0cdf5e
 +                val message = sent.history[peer]?.lastOrNull { it.mine && it.seq > 0 && it.id !in previous }
 +                    ?: return TdApi.Error(503,"Отправка не подтверждена")
 +                sent.messageFor(function.chatId,message,media)
++            }
++            is TdApi.SendMessageAlbum -> {
++                if (function.options?.schedulingState != null || function.topicId != null) return unsupported()
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
++                val items = function.inputMessageContents.map { attachment(it) ?: return unsupported() }
++                if (items.isEmpty()) return TdApi.Error(400, "Выбери вложения")
++                val reply = (function.replyTo as? TdApi.InputMessageReplyToMessage)?.messageId ?: 0L
++                val album = relay.sendAlbum(peer, items, reply)
++                publish(album)
++                val previous = view.history[peer].orEmpty().map { it.id }.toSet()
++                val sent = album.historyFor(function.chatId).filter { it.mine && it.id !in previous }
++                if (sent.size != items.size) return TdApi.Error(503, "Отправка вложений не подтверждена")
++                TdApi.Messages(sent.size, sent.map { album.messageFor(function.chatId, it, media) }.toTypedArray())
 +            }
 +            is TdApi.GetFile -> media.file(function.fileId) ?: TdApi.Error(404, "Файл недоступен")
 +            is TdApi.ForwardMessages -> {
@@ -2796,7 +3156,8 @@ index 0000000..a0cdf5e
 +            is TdApi.DeleteMessages -> {
 +                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404,"Чат недоступен")
 +                val selected = function.messageIds.map { view.findMessage(function.chatId,it) }
-+                if (selected.any { it == null || function.revoke && !it.mine }) return unsupported()
++                if (selected.any { it == null }) return TdApi.Error(404, "Сообщение недоступно")
++                if (function.revoke && selected.filterNotNull().any { !it.mine }) return TdApi.Error(403, "Удалять у всех можно свои сообщения")
 +                for (message in selected.filterNotNull()) publish(relay.delete(peer, message, function.revoke))
 +                TdApi.Ok()
 +            }
@@ -2823,8 +3184,16 @@ index 0000000..a0cdf5e
 +            }
 +            is TdApi.ToggleChatIsPinned -> {
 +                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
-+                if (function.chatList !is TdApi.ChatListMain) return unsupported()
-+                publish(relay.pinChat(peer, function.isPinned))
++                val folderId = (function.chatList as? TdApi.ChatListFolder)?.chatFolderId
++                if (folderId == null) {
++                    publish(relay.pinChat(peer, function.isPinned))
++                } else {
++                    val folder = view.folders.folders.firstOrNull { it.id == folderId }
++                        ?: return TdApi.Error(404, "Папка недоступна")
++                    val id = function.chatId.toInt()
++                    val pinned = if (function.isPinned) (listOf(id) + folder.pinned).distinct() else folder.pinned - id
++                    publish(relay.saveFolders(view.folders.save(folder.copy(pinned = pinned))))
++                }
 +                TdApi.Ok()
 +            }
 +            is TdApi.SetChatNotificationSettings -> {
@@ -2847,7 +3216,7 @@ index 0000000..a0cdf5e
 +            is TdApi.DeleteChatHistory -> {
 +                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
 +                if (function.revoke) return unsupported()
-+                publish(relay.deleteChat(peer))
++                publish(relay.deleteChat(peer, function.removeFromChatList))
 +                TdApi.Ok()
 +            }
 +            is TdApi.ViewMessages -> {
@@ -2855,6 +3224,7 @@ index 0000000..a0cdf5e
 +                val seq = function.messageIds.maxOrNull() ?: return TdApi.Ok()
 +                val last = view.history[peer].orEmpty().lastOrNull { !it.mine && it.seq in 1..seq }
 +                if (last != null && view.chatStateAvailable) publish(relay.markRead(peer,last.seq))
++                if (view.chats.any { it.username == peer && it.markedUnread }) publish(relay.markUnread(peer, false))
 +                TdApi.Ok()
 +            }
 +            is TdApi.GetChatFolder -> view.folders.folders.firstOrNull { it.id==function.chatFolderId }?.tdFolder()
@@ -2899,7 +3269,7 @@ index 0000000..a0cdf5e
 +                setAuth(TdApi.AuthorizationStateWaitPhoneNumber())
 +                TdApi.Ok()
 +            }
-+            else -> unsupported()
++            else -> unsupported(function.javaClass.simpleName)
 +        }
 +    }
 +
@@ -2931,20 +3301,31 @@ index 0000000..a0cdf5e
 +        return TdApi.Chats(matches.size, matches.take(limit.coerceAtLeast(0)).map { it.profileId.toLong() }.toLongArray())
 +    }
 +
-+    private fun sendContent(peer: String, content: TdApi.InputMessageContent, reply: Long): AccountView? {
-+        fun upload(input: TdApi.InputFile, caption: TdApi.FormattedText?): AccountView? {
-+            val path = (input as? TdApi.InputFileLocal)?.path ?: return null
-+            return relay.sendMedia(peer, Uri.fromFile(File(path)), caption?.text.orEmpty(), reply)
++    private fun attachment(content: TdApi.InputMessageContent): MainAttachment? {
++        fun file(input: TdApi.InputFile, caption: TdApi.FormattedText?, kind: String = "", duration: Int = 0, width: Int = 0, height: Int = 0): MainAttachment? {
++            val path = when (input) {
++                is TdApi.InputFileLocal -> input.path
++                is TdApi.InputFileId -> media.fetch(input.id)?.local?.path
++                else -> null
++            }?.takeIf(String::isNotBlank) ?: return null
++            return MainAttachment(Uri.fromFile(File(path)), caption?.text.orEmpty(), kind, duration, width, height)
 +        }
 +        return when (content) {
-+            is TdApi.InputMessageText -> relay.send(peer, content.text.text, replyTo = reply)
-+            is TdApi.InputMessagePhoto -> upload(content.photo.photo, content.caption)
-+            is TdApi.InputMessageVideo -> upload(content.video.video, content.caption)
-+            is TdApi.InputMessageDocument -> upload(content.document.document, content.caption)
-+            is TdApi.InputMessageVoiceNote -> upload(content.voiceNote.voiceNote, content.caption)
++            is TdApi.InputMessagePhoto -> file(content.photo.photo, content.caption, "photo", width = content.photo.width, height = content.photo.height)
++            is TdApi.InputMessageVideo -> file(content.video.video, content.caption, "video", content.video.duration, content.video.width, content.video.height)
++            is TdApi.InputMessageDocument -> file(content.document.document, content.caption, "document")
++            is TdApi.InputMessageVoiceNote -> file(content.voiceNote.voiceNote, content.caption, "voice", content.voiceNote.duration)
++            is TdApi.InputMessageAudio -> file(content.audio.audio, content.caption, "audio", content.audio.duration)
++            is TdApi.InputMessageAnimation -> file(content.animation.animation, content.caption, "animation", content.animation.duration, content.animation.width, content.animation.height)
++            is TdApi.InputMessageVideoNote -> file(content.videoNote.videoNote, null, "video", content.videoNote.duration, content.videoNote.length, content.videoNote.length)
++            is TdApi.InputMessageSticker -> file(content.sticker.sticker, null)
 +            else -> null
 +        }
 +    }
++
++    private fun sendContent(peer: String, content: TdApi.InputMessageContent, reply: Long): AccountView? =
++        if (content is TdApi.InputMessageText) relay.send(peer, content.text.text, replyTo = reply)
++        else attachment(content)?.let { relay.sendMedia(peer, it, reply) }
 +
 +    private suspend fun pinMessage(view: AccountView, id: Long, seq: Long, pinned: Boolean): TdApi.Object {
 +        if (!view.chatStateAvailable) return unsupported()
@@ -2953,14 +3334,17 @@ index 0000000..a0cdf5e
 +        return TdApi.Ok()
 +    }
 +
-+    private fun unsupported() = TdApi.Error(501,"Эта операция пока не подключена к API MAIN.")
++    private fun unsupported(operation: String? = null): TdApi.Error {
++        if (operation != null) android.util.Log.w("YechatRelay", "Unsupported relay operation: $operation")
++        return TdApi.Error(501, "Эта функция пока недоступна в yeчат")
++    }
 +}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt
 new file mode 100644
-index 0000000..49579fe
+index 0000000..8287f46
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt
-@@ -0,0 +1,122 @@
+@@ -0,0 +1,137 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -2989,14 +3373,29 @@ index 0000000..49579fe
 +        val attachment = files.getValue(id)
 +        val file = describe(id, attachment)
 +        val mime = metadata.optString("mime", "application/octet-stream")
-+        if (mime in photoTypes) {
-+            val width = metadata.optInt("width", 640).coerceIn(1, 16_384)
-+            val height = metadata.optInt("height", 480).coerceIn(1, 16_384)
-+            val size = TdApi.PhotoSize("x", file, width, height, intArrayOf())
-+            return TdApi.MessagePhoto(TdApi.Photo(false, null, arrayOf(size)), null, caption, false, false, false)
-+        }
 +        val name = metadata.optString("name", "Вложение").take(160)
-+        return TdApi.MessageDocument(TdApi.Document(name, mime, null, null, file), caption)
++        val width = metadata.optInt("width").takeIf { it > 0 }?.coerceAtMost(16_384) ?: 640
++        val height = metadata.optInt("height").takeIf { it > 0 }?.coerceAtMost(16_384) ?: 480
++        val duration = metadata.optInt("duration").coerceIn(0, 86_400)
++        return when (val kind = metadata.optString("kind")) {
++            "video" -> TdApi.MessageVideo(
++                TdApi.Video(duration, width, height, name, mime, false, false, null, null, file),
++                emptyArray(), emptyArray(), null, 0, caption, false, false, false,
++            )
++            "animation" -> TdApi.MessageAnimation(
++                TdApi.Animation(duration, width, height, name, mime, false, null, null, file), caption, false, false, false,
++            )
++            "audio" -> TdApi.MessageAudio(
++                TdApi.Audio(duration, name, "", name, mime, null, null, emptyArray(), file), caption,
++            )
++            "voice" -> TdApi.MessageVoiceNote(TdApi.VoiceNote(duration, byteArrayOf(), mime, null, file), caption, true)
++            else -> if (kind == "photo" || mime in photoTypes) {
++                val size = TdApi.PhotoSize("x", file, width, height, intArrayOf())
++                TdApi.MessagePhoto(TdApi.Photo(false, null, arrayOf(size)), null, caption, false, false, false)
++            } else {
++                TdApi.MessageDocument(TdApi.Document(name, mime, null, null, file), caption)
++            }
++        }
 +    }
 +
 +    fun avatar(username: String): TdApi.File {
@@ -3085,10 +3484,10 @@ index 0000000..49579fe
 +}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
 new file mode 100644
-index 0000000..d5c1f45
+index 0000000..d9ea6e3
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,230 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import org.drinkless.tdlib.TdApi
@@ -3129,6 +3528,8 @@ index 0000000..d5c1f45
 +
 +internal fun AccountView.chatFor(id: Long, handle: String, chat: Conversation?, media: MainRelayMedia): TdApi.Chat = TdApi.Chat().apply {
 +    this.id = id
++    draftMessage = drafts[handle]?.toTdDraft()
++    isMarkedAsUnread = chat?.markedUnread == true
 +    type = TdApi.ChatTypePrivate(id)
 +    title = people[handle]?.title ?: "@$handle"
 +    photo = people[handle]?.takeIf { it.avatar }?.let {
@@ -3187,6 +3588,7 @@ index 0000000..d5c1f45
 +    senderTag = ""
 +    summaryLanguageCode = ""
 +    authorSignature = ""
++    mediaAlbumId = source.media?.optLong("album_id") ?: 0L
 +    val caption = TdApi.FormattedText(source.text, emptyArray())
 +    content = media.content(source, caption) ?: TdApi.MessageText(caption, null, null)
 +    if (source.forwardedFrom.isNotBlank()) {
@@ -3235,12 +3637,93 @@ index 0000000..d5c1f45
 +    return MainFolder(id,name.text.text,icon,colorId,includeContacts,excludeRead,excludeArchived,
 +        includedChatIds.map(Long::toInt),excludedChatIds.map(Long::toInt),pinnedChatIds.map(Long::toInt))
 +}
++
++internal fun AccountView.idFor(peer: String): Long? =
++    (people[peer]?.id ?: chats.firstOrNull { it.username == peer }?.profileId)?.toLong()?.takeIf { it > 0 }
++
++internal fun AccountView.listChats(list: TdApi.ChatList?, limit: Int): TdApi.Chats {
++    val members = when (list) {
++        is TdApi.ChatListMain -> chats.filterNot { it.archived }
++        is TdApi.ChatListArchive -> chats.filter { it.archived }
++        is TdApi.ChatListFolder -> folders.folders.firstOrNull { it.id == list.chatFolderId }?.chats(chats).orEmpty()
++        else -> chats
++    }.filter { it.profileId > 0 }.sortedWith(compareByDescending<Conversation> { it.pinned }.thenByDescending { it.latest.time })
++    return TdApi.Chats(members.size, members.take(limit.coerceAtLeast(0)).map { it.profileId.toLong() }.toLongArray())
++}
++
++internal fun AccountView.listKnownPeople(query: String, limit: Int = Int.MAX_VALUE): TdApi.Users {
++    val needle = query.trim().removePrefix("@")
++    val matches = people.values.filter {
++        it.id > 0 && it.id != me.id && (it.title.contains(needle, true) || it.username.contains(needle, true))
++    }.sortedBy { it.title.lowercase() }
++    return TdApi.Users(matches.size, matches.take(limit.coerceAtLeast(0)).map { it.id.toLong() }.toLongArray())
++}
++
++internal fun pageStart(messages: List<Message>, messageId: Long, offset: Int): Int {
++    if (messageId == 0L) return 0
++    val index = messages.indexOfFirst { it.seq <= messageId }.takeIf { it >= 0 } ?: messages.size
++    return (index.toLong() + offset).coerceIn(0, messages.size.toLong()).toInt()
++}
++
++private val urlPattern = Regex("(?i)(?:https?://|www\\.)\\S+")
++
++internal fun AccountView.matchesFilter(chatId: Long, message: Message, filter: TdApi.SearchMessagesFilter?): Boolean {
++    val mime = message.media?.optString("mime").orEmpty()
++    val kind = message.media?.optString("kind").orEmpty()
++    val photo = kind == "photo" || mime in setOf("image/jpeg", "image/png", "image/webp", "image/bmp", "image/heic", "image/heif")
++    val video = kind == "video"
++    val voice = kind == "voice"
++    val audio = kind == "audio"
++    val animation = kind == "animation"
++    return when (filter) {
++        null, is TdApi.SearchMessagesFilterEmpty -> true
++        is TdApi.SearchMessagesFilterPinned -> chatDetails?.let { it.peer == handleFor(chatId) && it.pin == message.seq } == true
++        is TdApi.SearchMessagesFilterPhoto -> photo
++        is TdApi.SearchMessagesFilterVideo -> video
++        is TdApi.SearchMessagesFilterPhotoAndVideo -> photo || video
++        is TdApi.SearchMessagesFilterAnimation -> animation
++        is TdApi.SearchMessagesFilterAudio -> audio
++        is TdApi.SearchMessagesFilterVoiceNote -> voice
++        is TdApi.SearchMessagesFilterDocument -> message.media != null && !photo && !video && !audio && !voice && !animation
++        is TdApi.SearchMessagesFilterUrl -> urlPattern.containsMatchIn(message.text)
++        is TdApi.SearchMessagesFilterMention -> message.text.contains("@${me.username}", ignoreCase = true)
++        is TdApi.SearchMessagesFilterUnreadMention -> !message.mine && message.seq >
++            (chats.firstOrNull { it.profileId.toLong() == chatId }?.readByMe ?: 0L) &&
++            message.text.contains("@${me.username}", ignoreCase = true)
++        else -> false
++    }
++}
++
++internal fun MainDraft.toTdDraft(): TdApi.DraftMessage = TdApi.DraftMessage(
++    reply.takeIf { it > 0 }?.let { TdApi.InputMessageReplyToMessage(it, null, 0, "") },
++    date, TdApi.DraftMessageContentText(TdApi.FormattedText(text, emptyArray()), null), 0, null,
++)
++
++private val emojiKeywords = mapOf(
++    "😀" to "улыбка радость smile happy", "😂" to "смех слёзы laugh tears",
++    "❤️" to "любовь сердце love heart", "👍" to "палец нравится like thumb",
++    "🔥" to "огонь fire", "🎉" to "праздник день рождения party birthday",
++    "🙏" to "спасибо просьба thanks please", "😢" to "грусть слёзы sad cry",
++    "🙃" to "вверх ногами upside down", "😍" to "влюблённость сердце heart love",
++    "👋" to "привет пока hello wave", "🤔" to "мысль думаю think",
++    "💀" to "череп skull", "🥺" to "глаза прошу pleading", "✅" to "галочка готово check",
++    "🌙" to "луна ночь moon night", "🐱" to "кошка кот cat", "🐶" to "собака пёс dog",
++)
++
++internal fun searchEmojiKeywords(query: String): TdApi.EmojiKeywords {
++    val needle = query.trim()
++    val result = emojiKeywords.mapNotNull { (emoji, keywords) ->
++        keywords.split(' ').firstOrNull { needle.isNotEmpty() && it.startsWith(needle, ignoreCase = true) }
++            ?.let { TdApi.EmojiKeyword(emoji, it) }
++    }
++    return TdApi.EmojiKeywords(result.toTypedArray())
++}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt
 new file mode 100644
-index 0000000..0304750
+index 0000000..a37ce5c
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt
-@@ -0,0 +1,68 @@
+@@ -0,0 +1,71 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +/** Public route identifiers match the first four hexadecimal digits of SHA-256 of the server route templates. */
@@ -3275,12 +3758,15 @@ index 0000000..0304750
 +        "/v1/me/status" to "1fb1",
 +        "/v1/me/username" to "8911",
 +        "/v1/messages" to "c64f",
++        "/v1/messages/batch" to "8a7f",
 +        "/v1/messages/changes" to "4411",
 +    )
 +    private val parameterized = listOf(
 +        Regex("/v1/avatars/([^/]+)") to "8240",
 +        Regex("/v1/chats/([^/]+)/mute") to "ab8f",
 +        Regex("/v1/chats/([^/]+)/read") to "8397",
++        Regex("/v1/chats/([^/]+)/unread") to "df87",
++        Regex("/v1/chats/([^/]+)/typing") to "1093",
 +        Regex("/v1/encryption-keys/v3/([^/]+)") to "bca0",
 +        Regex("/v1/encryption-keys/([^/]+)") to "1acb",
 +        Regex("/v1/file/([^/]+)") to "f041",
@@ -3309,3 +3795,143 @@ index 0000000..0304750
 +        error("Маршрут не зарегистрирован.")
 +    }
 +}
+diff --git a/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/LocalPrivateChatBackend.kt b/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/LocalPrivateChatBackend.kt
+new file mode 100644
+index 0000000..96fb789
+--- /dev/null
++++ b/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/LocalPrivateChatBackend.kt
+@@ -0,0 +1,6 @@
++package dev.kyralabs.pingogram.core.ui.component
++
++import androidx.compose.runtime.staticCompositionLocalOf
++
++/** Whether the current account uses the relay for private conversations. */
++val LocalPrivateChatBackend = staticCompositionLocalOf { false }
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/attach/AttachMenuSheet.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/attach/AttachMenuSheet.kt
+index 0275349..397aad3 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/attach/AttachMenuSheet.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/attach/AttachMenuSheet.kt
+@@ -34,6 +34,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
+ import androidx.compose.ui.text.style.TextAlign
+ import androidx.compose.ui.tooling.preview.Preview
+ import androidx.compose.ui.unit.Dp
++import dev.kyralabs.pingogram.core.ui.component.LocalPrivateChatBackend
+ import dev.kyralabs.pingogram.core.ui.component.PingogramBottomSheet
+ import dev.kyralabs.pingogram.core.ui.preview.PingogramPreview
+ import dev.kyralabs.pingogram.core.ui.preview.PingogramPreviews
+@@ -66,9 +67,12 @@ internal fun AttachMenuSheet(
+         remember(sheetState, scope) {
+             { option -> scope.launch { sheetState.hide() }.invokeOnCompletion { currentOnPick(option) } }
+         }
++    val visibleOptions = if (LocalPrivateChatBackend.current) {
++        options.filter { it == AttachOption.Gallery || it == AttachOption.Camera || it == AttachOption.File }.toImmutableList()
++    } else options
+     PingogramBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
+         AttachOptions(
+-            options = options,
++            options = visibleOptions,
+             onPick = choose,
+             modifier =
+                 Modifier
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/composer/ComposerButtons.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/composer/ComposerButtons.kt
+index 2f98cbb..9145ead 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/composer/ComposerButtons.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/composer/ComposerButtons.kt
+@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.semantics
+ import dev.kyralabs.pingogram.feature.chat.R
+ import dev.kyralabs.pingogram.feature.chat.ui.attach.AttachOption
+ import dev.kyralabs.pingogram.feature.chat.ui.bot.BotMenuButton
++import dev.kyralabs.pingogram.core.ui.component.LocalPrivateChatBackend
+ import dev.kyralabs.pingogram.core.ui.R as UiR
+ 
+ // The buttons of the composer: sending, with its menu of other ways to send, saving an edit, and those in the pill.
+@@ -59,7 +60,8 @@ internal fun SendButton(
+ ) {
+     var menuOpen by rememberSaveable { mutableStateOf(false) }
+     val haptics = LocalHapticFeedback.current
+-    val actions = sendActions(canSchedule, onSendSound, onSchedule, onSuggestPost)
++    val alternateSend = !LocalPrivateChatBackend.current
++    val actions = if (alternateSend) sendActions(canSchedule, onSendSound, onSchedule, onSuggestPost) else emptyList()
+     // The same lambda across recompositions, so the long-press gesture is not restarted.
+     val openMenu =
+         remember(haptics) {
+@@ -75,7 +77,7 @@ internal fun SendButton(
+                 Modifier
+                     .size(IconButtonDefaults.mediumContainerSize())
+                     .testTag(SEND_BUTTON_TEST_TAG)
+-                    .longPress(enabled, openMenu)
++                    .longPress(enabled && alternateSend, openMenu)
+                     .semantics { customActions = actions },
+             enabled = enabled,
+             shapes = sendShapes(),
+@@ -88,7 +90,7 @@ internal fun SendButton(
+             )
+         }
+         SendOptionsMenu(
+-            expanded = menuOpen,
++            expanded = menuOpen && alternateSend,
+             canSchedule = canSchedule,
+             onDismiss = { menuOpen = false },
+             onSendSound = onSendSound,
+@@ -204,6 +206,7 @@ internal fun SendOptionsMenu(
+     onSchedule: () -> Unit,
+     onSuggestPost: (() -> Unit)? = null,
+ ) {
++    if (LocalPrivateChatBackend.current) return
+     val sound = soundChoice()
+     DropdownMenu(expanded = expanded, onDismissRequest = onDismiss) {
+         DropdownMenuItem(
+diff --git a/feature/chats/src/main/kotlin/dev/kyralabs/pingogram/feature/chats/ui/NewChatScreen.kt b/feature/chats/src/main/kotlin/dev/kyralabs/pingogram/feature/chats/ui/NewChatScreen.kt
+index 0188309..61ecd18 100644
+--- a/feature/chats/src/main/kotlin/dev/kyralabs/pingogram/feature/chats/ui/NewChatScreen.kt
++++ b/feature/chats/src/main/kotlin/dev/kyralabs/pingogram/feature/chats/ui/NewChatScreen.kt
+@@ -35,6 +35,7 @@ import androidx.compose.ui.semantics.heading
+ import androidx.compose.ui.semantics.semantics
+ import androidx.compose.ui.tooling.preview.PreviewParameter
+ import androidx.compose.ui.unit.Dp
++import dev.kyralabs.pingogram.core.ui.component.LocalPrivateChatBackend
+ import dev.kyralabs.pingogram.core.ui.component.ContentSheet
+ import dev.kyralabs.pingogram.core.ui.component.DelayedLoadingIndicator
+ import dev.kyralabs.pingogram.core.ui.preview.PingogramPreview
+@@ -129,12 +130,13 @@ private fun NewChatList(
+     val maxWidth = MaterialTheme.sizes.contentMaxWidth
+     val motionScheme = MaterialTheme.motionScheme
+     val surface = MaterialTheme.colorScheme.surface
++    val actions = if (LocalPrivateChatBackend.current) listOf(NewChatAction.Contact) else NewChatAction.entries
+     LazyColumn(
+         modifier = modifier,
+         contentPadding = contentPadding,
+         horizontalAlignment = Alignment.CenterHorizontally,
+     ) {
+-        items(NewChatAction.entries, key = { it.name }, contentType = { ACTION_ROW }) { action ->
++        items(actions, key = { it.name }, contentType = { ACTION_ROW }) { action ->
+             NewChatActionRow(
+                 action = action,
+                 onClick = { onEvent(NewChatEvent.Action(action)) },
+@@ -210,7 +212,7 @@ private fun NewChatActionRow(
+             }
+         },
+         colors = colors.copy(containerColor = Color.Transparent, contentColor = colors.contentColor),
+-        content = { Text(stringResource(action.label)) },
++        content = { Text(stringResource(if (LocalPrivateChatBackend.current) R.string.yechat_find_by_username else action.label)) },
+     )
+ }
+ 
+diff --git a/feature/chats/src/main/res/values-ru/yechat_actions.xml b/feature/chats/src/main/res/values-ru/yechat_actions.xml
+new file mode 100644
+index 0000000..e5b4508
+--- /dev/null
++++ b/feature/chats/src/main/res/values-ru/yechat_actions.xml
+@@ -0,0 +1,3 @@
++<resources>
++    <string name="yechat_find_by_username">Найти по юзернейму</string>
++</resources>
+diff --git a/feature/chats/src/main/res/values/yechat_actions.xml b/feature/chats/src/main/res/values/yechat_actions.xml
+new file mode 100644
+index 0000000..e9da584
+--- /dev/null
++++ b/feature/chats/src/main/res/values/yechat_actions.xml
+@@ -0,0 +1,3 @@
++<resources>
++    <string name="yechat_find_by_username">Find by username</string>
++</resources>
