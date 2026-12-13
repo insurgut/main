@@ -260,7 +260,7 @@ func openService(root, domain, origin string) (*service, error) {
 		}
 	}()
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(schema + storySchema); err != nil {
+	if _, err = db.Exec(schema + storySchema + identityRecoverySchema); err != nil {
 		return nil, err
 	}
 	if _, err = db.Exec(`INSERT INTO profiles(id,owner)
@@ -340,7 +340,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.4.8"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.5.0"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -385,6 +385,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 	route("POST /v1/messages/{seq}/edit", s.authorize(s.changeMessage))
 	route("DELETE /v1/messages/{seq}", s.authorize(s.changeMessage))
 	route("PUT /v1/me/encryption-key/v3", s.authorize(s.putAndroidKey))
+	route("POST /v1/me/encryption-key/recover", s.authorize(s.recoverAndroidIdentity))
 	route("GET /v1/encryption-keys/v3/{identifier}", s.authorize(s.androidKey))
 	route("GET /v1/events", s.authorize(s.events))
 	route("GET /v1/me", s.authorize(s.userProfile))
@@ -812,12 +813,21 @@ func (s *service) login(w http.ResponseWriter, r *http.Request) {
 	s.commitSession(w, r, tx, in.Username, 200)
 }
 
-func (s *service) commitSession(w http.ResponseWriter, r *http.Request, tx *sql.Tx, name string, status int) {
+func (s *service) commitSession(w http.ResponseWriter, r *http.Request, tx *sql.Tx, name string, status int, recovery ...bool) {
 	token, digest := mintToken()
+	wantsRecovery := len(recovery) == 1 && recovery[0]
 	expires := s.stamp() + sessionLifetime
-	_, err := tx.ExecContext(r.Context(), `DELETE FROM sessions WHERE token IN (SELECT token FROM sessions WHERE owner=? ORDER BY expires DESC, rowid DESC LIMIT -1 OFFSET 7)`, name)
+	var err error
+	if wantsRecovery {
+		expires = s.stamp() + 180
+	} else {
+		_, err = tx.ExecContext(r.Context(), `DELETE FROM sessions WHERE token IN (SELECT token FROM sessions WHERE owner=? ORDER BY expires DESC, rowid DESC LIMIT -1 OFFSET 7)`, name)
+	}
 	if err == nil {
 		_, err = tx.ExecContext(r.Context(), `INSERT INTO sessions(token,owner,expires) VALUES(?,?,?)`, digest, name, expires)
+	}
+	if err == nil && wantsRecovery {
+		_, err = tx.ExecContext(r.Context(), `INSERT INTO identity_recovery_grants(token,expires) VALUES(?,?)`, digest, s.stamp()+180)
 	}
 	if err == nil {
 		err = tx.Commit()
@@ -1690,11 +1700,12 @@ func (s *service) changeChatMessageState(w http.ResponseWriter, r *http.Request,
 }
 
 type outgoingMessage struct {
-	Recipient  string `json:"recipient"`
-	ClientID   string `json:"client_id"`
-	Ciphertext []byte `json:"ciphertext"`
-	Attachment string `json:"attachment_id"`
-	ReplyTo    int64  `json:"reply_to"`
+	Recipient    string `json:"recipient"`
+	ClientID     string `json:"client_id"`
+	Ciphertext   []byte `json:"ciphertext"`
+	Attachment   string `json:"attachment_id"`
+	ReplyTo      int64  `json:"reply_to"`
+	RecipientKey string `json:"recipient_key"`
 }
 
 func (in outgoingMessage) valid(sender string) bool {
@@ -1789,6 +1800,15 @@ func (s *service) saveOutgoing(w http.ResponseWriter, ctx context.Context, tx *s
 	}
 	if !canStart {
 		reject(w, http.StatusForbidden, "new_chat_privacy")
+		return message{}, false, false
+	}
+	current, err := recipientIdentityCurrent(ctx, tx, in.Recipient, in.RecipientKey)
+	if err != nil {
+		internal(w, err)
+		return message{}, false, false
+	}
+	if !current {
+		reject(w, http.StatusConflict, "peer_key_changed")
 		return message{}, false, false
 	}
 	if in.Attachment != "" {
@@ -2413,6 +2433,7 @@ func (s *service) stepLogin(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Username string `json:"username"`
 		Code     string `json:"code"`
+		Recovery bool   `json:"key_recovery"`
 	}
 	if !readJSON(w, r, 1024, &in) {
 		return
@@ -2468,7 +2489,7 @@ func (s *service) stepLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(password) == 0 {
-		s.commitSession(w, r, tx, in.Username, 200)
+		s.commitSession(w, r, tx, in.Username, 200, in.Recovery)
 		return
 	}
 	ticket, digest := mintToken()
@@ -2493,6 +2514,7 @@ func (s *service) finishLogin(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Ticket   string `json:"ticket"`
 		Password string `json:"password"`
+		Recovery bool   `json:"key_recovery"`
 	}
 	if !readJSON(w, r, 2048, &in) {
 		return
@@ -2543,7 +2565,7 @@ func (s *service) finishLogin(w http.ResponseWriter, r *http.Request) {
 		reject(w, 401, "login_step_expired")
 		return
 	}
-	s.commitSession(w, r, tx, name, 200)
+	s.commitSession(w, r, tx, name, 200, in.Recovery)
 }
 
 func (s *service) avatar(w http.ResponseWriter, r *http.Request) {
@@ -2836,9 +2858,10 @@ func (s *service) changeMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	removing := r.Method == http.MethodDelete
 	var in struct {
-		Revision   int64  `json:"revision"`
-		Ciphertext []byte `json:"ciphertext"`
-		Caption    bool   `json:"caption"`
+		Revision     int64  `json:"revision"`
+		Ciphertext   []byte `json:"ciphertext"`
+		Caption      bool   `json:"caption"`
+		RecipientKey string `json:"recipient_key"`
 	}
 	if !removing {
 		if !readJSON(w, r, 100<<10, &in) {
@@ -2888,6 +2911,15 @@ func (s *service) changeMessage(w http.ResponseWriter, r *http.Request) {
 		}
 		if blocked {
 			reject(w, http.StatusForbidden, "communication_unavailable")
+			return
+		}
+		current, err := recipientIdentityCurrent(ctx, tx, item.Recipient, in.RecipientKey)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		if !current {
+			reject(w, http.StatusConflict, "peer_key_changed")
 			return
 		}
 		if item.Revision != in.Revision {

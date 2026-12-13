@@ -220,6 +220,11 @@
     "path": "/v1/7c3e"
   },
   {
+    "method": "POST",
+    "operation": "/v1/me/encryption-key/recover",
+    "path": "/v1/4d85"
+  },
+  {
     "method": "GET",
     "operation": "/v1/encryption-keys/v3/{identifier}",
     "path": "/v1/bca0/{identifier}"
