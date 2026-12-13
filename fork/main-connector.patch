@@ -1337,10 +1337,10 @@ index 0000000..4c25c6e
 +}.orEmpty()
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
 new file mode 100644
-index 0000000..28d2780
+index 0000000..b1c6bb2
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
-@@ -0,0 +1,313 @@
+@@ -0,0 +1,372 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import android.content.Context
@@ -1473,7 +1473,18 @@ index 0000000..28d2780
 +                    val previous = prior[seq]
 +                    val td = view.messageFor(id, message)
 +                    if (previous == null) events.emit(TdApi.UpdateNewMessage(td))
-+                    else if (previous.text != message.text) events.emit(TdApi.UpdateMessageContent(id, seq, td.content))
++                    else {
++                        if (previous.text != message.text) events.emit(TdApi.UpdateMessageContent(id, seq, td.content))
++                        val oldState = old?.chatDetails?.takeIf { it.peer == chat.username }
++                        val newState = view.chatDetails?.takeIf { it.peer == chat.username }
++                        if ((oldState?.pin == seq) != (newState?.pin == seq)) {
++                            events.emit(TdApi.UpdateMessageIsPinned(id, seq, td.isPinned))
++                        }
++                        if (oldState?.reactions?.get(seq).orEmpty() != newState?.reactions?.get(seq).orEmpty()) {
++                            val info = td.interactionInfo ?: TdApi.MessageInteractionInfo(0, 0, null, null)
++                            events.emit(TdApi.UpdateMessageInteractionInfo(id, seq, info))
++                        }
++                    }
 +                }
 +                val deleted = (prior.keys - after.keys).toLongArray()
 +                if (deleted.isNotEmpty()) events.emit(TdApi.UpdateDeleteMessages(id, deleted, true, false))
@@ -1551,6 +1562,38 @@ index 0000000..28d2780
 +            is TdApi.GetMessage -> view.findMessage(function.chatId,function.messageId)?.let {
 +                view.messageFor(function.chatId,it)
 +            } ?: TdApi.Error(404,"Message unavailable")
++            is TdApi.GetMessageProperties -> {
++                val message = view.findMessage(function.chatId, function.messageId)
++                    ?: return TdApi.Error(404, "Message unavailable")
++                TdApi.MessageProperties().apply {
++                    canBeReplied = true
++                    canBeEdited = message.mine && message.media == null
++                    canBePinned = view.chatStateAvailable
++                    canBeDeletedForAllUsers = message.mine
++                    canBeCopied = true
++                    canBeSaved = true
++                }
++            }
++            is TdApi.GetMessageAvailableReactions -> {
++                val reactions = if (view.chatStateAvailable) arrayOf("👍", "❤️", "😂", "🔥", "😢", "👎") else emptyArray()
++                TdApi.AvailableReactions(
++                    reactions.map { TdApi.AvailableReaction(TdApi.ReactionTypeEmoji(it), false) }.toTypedArray(),
++                    emptyArray(), emptyArray(), false, false, null,
++                )
++            }
++            is TdApi.AddMessageReaction -> {
++                val emoji = (function.reactionType as? TdApi.ReactionTypeEmoji)?.emoji ?: return unsupported()
++                changeReaction(view, function.chatId, function.messageId, emoji)
++            }
++            is TdApi.RemoveMessageReaction -> {
++                val emoji = (function.reactionType as? TdApi.ReactionTypeEmoji)?.emoji ?: return unsupported()
++                val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Chat unavailable")
++                val reacts = view.chatDetails?.takeIf { it.peer == peer }?.reactions?.get(function.messageId).orEmpty()
++                if (reacts.none { it.mine && it.emoji == emoji }) return TdApi.Ok()
++                changeReaction(view, function.chatId, function.messageId, "")
++            }
++            is TdApi.PinChatMessage -> pinMessage(view, function.chatId, function.messageId, true)
++            is TdApi.UnpinChatMessage -> pinMessage(view, function.chatId, function.messageId, false)
 +            is TdApi.GetRepliedMessage -> view.findMessage(function.chatId,function.messageId)?.replyTo?.let {
 +                view.findMessage(function.chatId,it)
 +            }?.let { view.messageFor(function.chatId,it) } ?: TdApi.Error(404,"Reply unavailable")
@@ -1561,7 +1604,9 @@ index 0000000..28d2780
 +                val reply = (function.replyTo as? TdApi.InputMessageReplyToMessage)?.messageId ?: 0L
 +                val sent = relay.send(peer,text.text.text,replyTo=reply)
 +                publish(sent)
-+                val message = sent.history[peer]?.lastOrNull { it.mine && it.seq > 0 } ?: return TdApi.Error(503,"Message not confirmed")
++                val previous = view.history[peer].orEmpty().map { it.id }.toSet()
++                val message = sent.history[peer]?.lastOrNull { it.mine && it.seq > 0 && it.id !in previous }
++                    ?: return TdApi.Error(503,"Message not confirmed")
 +                sent.messageFor(function.chatId,message)
 +            }
 +            is TdApi.DeleteMessages -> {
@@ -1652,14 +1697,28 @@ index 0000000..28d2780
 +        }
 +    }
 +
++    private suspend fun changeReaction(view: AccountView, id: Long, seq: Long, emoji: String): TdApi.Object {
++        if (!view.chatStateAvailable) return unsupported()
++        val peer = view.handleFor(id) ?: return TdApi.Error(404, "Chat unavailable")
++        publish(relay.changeReaction(peer, seq, emoji))
++        return TdApi.Ok()
++    }
++
++    private suspend fun pinMessage(view: AccountView, id: Long, seq: Long, pinned: Boolean): TdApi.Object {
++        if (!view.chatStateAvailable) return unsupported()
++        val peer = view.handleFor(id) ?: return TdApi.Error(404, "Chat unavailable")
++        publish(relay.pinMessage(peer, seq, pinned))
++        return TdApi.Ok()
++    }
++
 +    private fun unsupported() = TdApi.Error(501,"Эта операция пока не подключена к API MAIN.")
 +}
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
 new file mode 100644
-index 0000000..6e0dab5
+index 0000000..458ef5d
 --- /dev/null
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
-@@ -0,0 +1,114 @@
+@@ -0,0 +1,125 @@
 +package dev.kyralabs.pingogram.core.tdlib.main
 +
 +import org.drinkless.tdlib.TdApi
@@ -1734,6 +1793,8 @@ index 0000000..6e0dab5
 +    date = source.time.toInt()
 +    isOutgoing = source.mine
 +    isPinned = chatDetails?.let { it.pin == source.seq && it.peer == handleFor(peer) } == true
++    editDate = if (source.edited) date else 0
++    canBeSaved = true
 +    unreadReactions = emptyArray()
 +    senderTag = ""
 +    summaryLanguageCode = ""
@@ -1743,6 +1804,15 @@ index 0000000..6e0dab5
 +    if (source.replyTo > 0) replyTo = TdApi.MessageReplyToMessage().apply {
 +        chatId = peer
 +        messageId = source.replyTo
++    }
++    val reactions = chatDetails?.takeIf { it.peer == handleFor(peer) }?.reactions?.get(source.seq).orEmpty()
++    if (reactions.isNotEmpty()) {
++        val grouped = reactions.groupBy { it.emoji }.map { (emoji, reactions) ->
++            TdApi.MessageReaction(TdApi.ReactionTypeEmoji(emoji), reactions.size, reactions.any { it.mine }, null, emptyArray())
++        }
++        interactionInfo = TdApi.MessageInteractionInfo(
++            0, 0, null, TdApi.MessageReactions(grouped.toTypedArray(), false, emptyArray(), true),
++        )
 +    }
 +}
 +
