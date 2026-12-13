@@ -1,0 +1,959 @@
+diff --git a/README.md b/README.md
+index 33fe614..4f0b9f7 100644
+--- a/README.md
++++ b/README.md
+@@ -1,4 +1,4 @@
+-# yeчат 0.4.7
++# yeчат 0.4.8
+ 
+ ## Запуск сервера
+ 
+@@ -45,3 +45,8 @@
+ - После обрыва обновлённые Android-клиенты восстанавливают защищённое аудио в том же звонке.
+ - Реле допускает замену своего аудиосокета только для той же сессии и более новой попытки, а также проверяет канал контрольными пакетами. Для уже принятых защищённых звонков сервер сохраняет сессию до 120 секунд без связи.
+ - Формат зашифрованных кадров, данные и сессии учётных записей не менялись. Клиенты 0.4.3–0.4.6 продолжают подключаться.
++
++## yeчат 0.4.8
++
++- У историй есть синхронизация просмотра, стандартные реакции и анонимные счётчики для автора.
++- Можно разрешить начало новых диалогов только тем, кому владелец аккаунта уже писал. Выбранное ограничение проверяется на сервере.
+diff --git a/calls.go b/calls.go
+index fcc548a..e1d0eaa 100644
+--- a/calls.go
++++ b/calls.go
+@@ -204,6 +204,10 @@ func (s *service) handleCallStart(w http.ResponseWriter, r *http.Request) {
+ 		}
+ 		return
+ 	}
++	// Serialize admission with the block operation, which also ends live calls.
++	b := &s.calls
++	b.mu.Lock()
++	defer b.mu.Unlock()
+ 	allowed, err := s.callAudienceAllows(r, peer.Name, caller.Name)
+ 	if err != nil {
+ 		internal(w, err)
+@@ -213,9 +217,6 @@ func (s *service) handleCallStart(w http.ResponseWriter, r *http.Request) {
+ 		reject(w, 404, "call_unavailable")
+ 		return
+ 	}
+-	b := &s.calls
+-	b.mu.Lock()
+-	defer b.mu.Unlock()
+ 	now := s.stamp()
+ 	b.reap(now)
+ 	if b.current[caller.ID] != "" || b.current[peer.ID] != "" {
+diff --git a/chat_actions.go b/chat_actions.go
+index 1f75924..be92168 100644
+--- a/chat_actions.go
++++ b/chat_actions.go
+@@ -82,6 +82,9 @@ func (s *service) chatActivity(ctx context.Context, owner, peer string) ([]strin
+ 	err = s.db.QueryRowContext(ctx, `SELECT EXISTS(
+ 		SELECT 1 FROM chat_typing WHERE owner=(SELECT id FROM profiles WHERE owner=?)
+ 		AND peer=(SELECT id FROM profiles WHERE owner=?) AND expires>?
++		AND NOT EXISTS (SELECT 1 FROM profile_blocks b
++		  WHERE (b.owner=chat_typing.owner AND b.blocked=chat_typing.peer)
++		  OR (b.owner=chat_typing.peer AND b.blocked=chat_typing.owner))
+ 	)`, peer, owner, s.stamp()).Scan(&typing)
+ 	return unread, typing, err
+ }
+@@ -127,6 +130,17 @@ func (s *service) setChatActivity(w http.ResponseWriter, r *http.Request, activi
+ 		internal(w, err)
+ 		return
+ 	}
++	if activity == "typing" && *in.Active {
++		blocked, err := profilePairBlocked(ctx, s.db, owner, peer)
++		if err != nil {
++			internal(w, err)
++			return
++		}
++		if blocked {
++			reject(w, http.StatusNotFound, "chat_unavailable")
++			return
++		}
++	}
+ 	switch {
+ 	case activity == "typing" && *in.Active:
+ 		_, err = s.db.ExecContext(ctx, `INSERT INTO chat_typing(owner,peer,expires) VALUES(?,?,?)
+diff --git a/main.go b/main.go
+index 9940f53..4c5fd2e 100644
+--- a/main.go
++++ b/main.go
+@@ -68,6 +68,15 @@ CREATE TABLE IF NOT EXISTS profile_privacy (
+  owner TEXT PRIMARY KEY REFERENCES accounts(name), presence TEXT NOT NULL, avatar TEXT NOT NULL, background TEXT NOT NULL,
+  status TEXT NOT NULL, bio TEXT NOT NULL, calls TEXT NOT NULL, about TEXT NOT NULL DEFAULT ''
+ );
++CREATE TABLE IF NOT EXISTS profile_blocks (
++ owner INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
++ blocked INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
++ CHECK(owner <> blocked), PRIMARY KEY(owner, blocked)
++);
++CREATE TABLE IF NOT EXISTS profile_inbound_privacy (
++ owner INTEGER PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE,
++ allow_new_chats INTEGER NOT NULL DEFAULT 1 CHECK(allow_new_chats IN (0,1))
++);
+ CREATE TABLE IF NOT EXISTS profile_status (owner TEXT PRIMARY KEY REFERENCES accounts(name), mode TEXT NOT NULL DEFAULT 'auto', emoji TEXT NOT NULL DEFAULT '', last_active INTEGER NOT NULL DEFAULT 0);
+ CREATE TABLE IF NOT EXISTS android_keys_v3 (owner TEXT PRIMARY KEY REFERENCES accounts(name), encryption TEXT NOT NULL, signature TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS presence_sessions (token BLOB PRIMARY KEY REFERENCES sessions(token) ON DELETE CASCADE, expires INTEGER NOT NULL);
+@@ -331,7 +340,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
+ 			reject(w, 503, "unavailable")
+ 			return
+ 		}
+-		write(w, 200, map[string]string{"status": "ok", "version": "0.4.7"})
++		write(w, 200, map[string]string{"status": "ok", "version": "0.4.8"})
+ 	})
+ 	route("POST /v1/auth/enroll", s.enroll)
+ 	route("POST /v1/auth/activate", s.activate)
+@@ -383,6 +392,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
+ 	route("GET /v1/encryption-keys/{identifier}", s.authorize(s.androidKey))
+ 	route("GET /v1/users/{identifier}", s.authorize(s.userProfile))
+ 	route("GET /v1/users/id/{identifier}", s.authorize(s.userProfile))
++	routingOwnerBlocks(s, route)
+ 	route("GET /v1/me/privacy", s.authorize(s.profilePrivacySettings))
+ 	route("PUT /v1/me/privacy", s.authorize(s.setPrivacy))
+ 	route("POST /v1/me/presence", s.authorize(s.heartbeat))
+@@ -1241,7 +1251,9 @@ func (s *service) chatState(w http.ResponseWriter, r *http.Request) {
+ 	rows, err := s.db.QueryContext(ctx, `
+ 		SELECT p.owner, c.seq, 1 FROM chat_reads c JOIN profiles p ON p.id=c.peer WHERE c.owner=(SELECT id FROM profiles WHERE owner=?)
+ 		UNION ALL
+-		SELECT p.owner, c.seq, 0 FROM chat_reads c JOIN profiles p ON p.id=c.owner WHERE c.peer=(SELECT id FROM profiles WHERE owner=?)`, owner, owner)
++		SELECT p.owner, c.seq, 0 FROM chat_reads c JOIN profiles p ON p.id=c.owner WHERE c.peer=(SELECT id FROM profiles WHERE owner=?)
++		AND NOT EXISTS (SELECT 1 FROM profile_blocks b
++		  WHERE (b.owner=c.owner AND b.blocked=c.peer) OR (b.owner=c.peer AND b.blocked=c.owner))`, owner, owner)
+ 	if err != nil {
+ 		internal(w, err)
+ 		return
+@@ -1652,6 +1664,14 @@ func (s *service) changeChatMessageState(w http.ResponseWriter, r *http.Request,
+ 		reject(w, 404, "message_unavailable")
+ 		return
+ 	}
++	if err == nil && shared {
++		var blocked bool
++		blocked, err = profilePairBlocked(ctx, tx, owner, peer)
++		if blocked && err == nil {
++			reject(w, http.StatusForbidden, "communication_unavailable")
++			return
++		}
++	}
+ 	if err == nil {
+ 		err = change(ctx, tx, ownerID, peerID, seq)
+ 	}
+@@ -1747,6 +1767,30 @@ func (s *service) saveOutgoing(w http.ResponseWriter, ctx context.Context, tx *s
+ 		internal(w, err)
+ 		return message{}, false, false
+ 	}
++	blocked, err := profilePairBlocked(ctx, tx, sender, in.Recipient)
++	if err != nil {
++		internal(w, err)
++		return message{}, false, false
++	}
++	if blocked {
++		reject(w, http.StatusForbidden, "communication_unavailable")
++		return message{}, false, false
++	}
++	// Match “Кому я писал”: an inbound stranger message never grants caller eligibility.
++	var canStart bool
++	err = tx.QueryRowContext(ctx, `SELECT
++		COALESCE((SELECT ip.allow_new_chats FROM profile_inbound_privacy ip
++		   JOIN profiles p ON p.id=ip.owner WHERE p.owner=?),1)
++		OR EXISTS(SELECT 1 FROM messages WHERE sender=? AND recipient=?)`,
++		in.Recipient, in.Recipient, sender).Scan(&canStart)
++	if err != nil {
++		internal(w, err)
++		return message{}, false, false
++	}
++	if !canStart {
++		reject(w, http.StatusForbidden, "new_chat_privacy")
++		return message{}, false, false
++	}
+ 	if in.Attachment != "" {
+ 		err = tx.QueryRowContext(ctx, `SELECT 1 FROM files f WHERE f.id=? AND f.owner=? AND f.recipient=? AND f.ready=1 AND f.expires>?
+   AND NOT EXISTS(SELECT 1 FROM messages m WHERE m.attachment=f.id)`, in.Attachment, sender, in.Recipient, s.stamp()).Scan(&exists)
+@@ -1901,6 +1945,15 @@ func (s *service) upload(w http.ResponseWriter, r *http.Request) {
+ 		internal(w, err)
+ 		return
+ 	}
++	blocked, err := profilePairBlocked(ctx, tx, sess.owner, target)
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	if blocked {
++		reject(w, http.StatusForbidden, "communication_unavailable")
++		return
++	}
+ 	var ownerBytes, diskBytes int64
+ 	err = tx.QueryRowContext(ctx, `SELECT COALESCE(sum(size),0) FROM files WHERE owner=?`, sess.owner).Scan(&ownerBytes)
+ 	if err == nil {
+@@ -2129,6 +2182,7 @@ type profileInfo struct {
+ 	LastSeen      int64           `json:"last_seen,omitempty"`
+ 	About         string          `json:"about,omitempty"`
+ 	Privacy       *profilePrivacy `json:"privacy,omitempty"`
++	BlockedByMe   bool            `json:"blocked_by_me,omitempty"`
+ }
+ 
+ const presenceLifetime = 45
+@@ -2194,6 +2248,13 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+ 	ctx := r.Context()
++	if !self && owner != reply.Username {
++		reply.BlockedByMe, err = profileBlockedBy(ctx, s.db, owner, reply.Username)
++		if err != nil {
++			internal(w, err)
++			return
++		}
++	}
+ 	allowed := map[string]bool{}
+ 	for _, audience := range []string{prefs.Presence, prefs.Avatar, prefs.Background, prefs.Status, prefs.Bio} {
+ 		if _, exists := allowed[audience]; exists {
+@@ -2820,6 +2881,15 @@ func (s *service) changeMessage(w http.ResponseWriter, r *http.Request) {
+ 			write(w, 200, item)
+ 			return
+ 		}
++		blocked, err := profilePairBlocked(ctx, tx, owner, item.Recipient)
++		if err != nil {
++			internal(w, err)
++			return
++		}
++		if blocked {
++			reject(w, http.StatusForbidden, "communication_unavailable")
++			return
++		}
+ 		if item.Revision != in.Revision {
+ 			reject(w, 409, "message_revision_conflict")
+ 			return
+diff --git a/profile_privacy.go b/profile_privacy.go
+index 0354d77..f14cd02 100644
+--- a/profile_privacy.go
++++ b/profile_privacy.go
+@@ -17,23 +17,25 @@ const (
+ )
+ 
+ type profilePrivacy struct {
+-	Presence   string `json:"presence"`
+-	Avatar     string `json:"avatar"`
+-	Background string `json:"background"`
+-	Status     string `json:"status"`
+-	Bio        string `json:"bio"`
+-	Calls      string `json:"calls"`
++	Presence      string `json:"presence"`
++	Avatar        string `json:"avatar"`
++	Background    string `json:"background"`
++	Status        string `json:"status"`
++	Bio           string `json:"bio"`
++	Calls         string `json:"calls"`
++	AllowNewChats bool   `json:"allow_new_chats"`
+ }
+ 
+ type privacyUpdate struct {
+-	ShowOnline *bool   `json:"show_online"`
+-	Presence   *string `json:"presence"`
+-	Avatar     *string `json:"avatar"`
+-	Background *string `json:"background"`
+-	Status     *string `json:"status"`
+-	Bio        *string `json:"bio"`
+-	Calls      *string `json:"calls"`
+-	About      *string `json:"about"`
++	ShowOnline    *bool   `json:"show_online"`
++	Presence      *string `json:"presence"`
++	Avatar        *string `json:"avatar"`
++	Background    *string `json:"background"`
++	Status        *string `json:"status"`
++	Bio           *string `json:"bio"`
++	Calls         *string `json:"calls"`
++	About         *string `json:"about"`
++	AllowNewChats *bool   `json:"allow_new_chats"`
+ }
+ 
+ type privacyReader interface {
+@@ -46,9 +48,11 @@ func readPrivacyRow(ctx context.Context, q privacyReader, owner string) (profile
+ 	err := q.QueryRowContext(ctx, `SELECT
+  COALESCE(v.presence,CASE WHEN p.show_online=1 THEN 'everyone' ELSE 'nobody' END),
+  COALESCE(v.avatar,'everyone'),COALESCE(v.background,'everyone'),COALESCE(v.status,'everyone'),
+- COALESCE(v.bio,'everyone'),COALESCE(v.calls,'messaged'),COALESCE(v.about,'')
+- FROM profiles p LEFT JOIN profile_privacy v ON v.owner=p.owner WHERE p.owner=?`, owner).
+-		Scan(&p.Presence, &p.Avatar, &p.Background, &p.Status, &p.Bio, &p.Calls, &about)
++ COALESCE(v.bio,'everyone'),COALESCE(v.calls,'messaged'),COALESCE(v.about,''),
++ COALESCE(inbound.allow_new_chats,1)
++ FROM profiles p LEFT JOIN profile_privacy v ON v.owner=p.owner
++ LEFT JOIN profile_inbound_privacy inbound ON inbound.owner=p.id WHERE p.owner=?`, owner).
++		Scan(&p.Presence, &p.Avatar, &p.Background, &p.Status, &p.Bio, &p.Calls, &about, &p.AllowNewChats)
+ 	return p, about, err
+ }
+ 
+@@ -86,6 +90,12 @@ func (s *service) profileAudienceAllows(ctx context.Context, owner, viewer, audi
+ 	if owner != "" && owner == viewer {
+ 		return true, nil
+ 	}
++	if viewer != "" {
++		blocked, err := profilePairBlocked(ctx, s.db, owner, viewer)
++		if err != nil || blocked {
++			return false, err
++		}
++	}
+ 	switch audience {
+ 	case audienceEveryone:
+ 		return true, nil
+@@ -116,7 +126,7 @@ func (s *service) setPrivacy(w http.ResponseWriter, r *http.Request) {
+ 		return
+ 	}
+ 	fields := []*string{in.Presence, in.Avatar, in.Background, in.Status, in.Bio, in.Calls}
+-	provided := in.ShowOnline != nil || in.About != nil
++	provided := in.ShowOnline != nil || in.About != nil || in.AllowNewChats != nil
+ 	for _, v := range fields {
+ 		if v == nil {
+ 			continue
+@@ -183,6 +193,12 @@ func (s *service) setPrivacy(w http.ResponseWriter, r *http.Request) {
+ 		_, err = tx.ExecContext(ctx, `DELETE FROM presence_sessions WHERE token IN (SELECT token FROM sessions WHERE owner=?);
+    UPDATE profile_status SET last_active=0 WHERE owner=?`, owner, owner)
+ 	}
++	if err == nil && in.AllowNewChats != nil {
++		p.AllowNewChats = *in.AllowNewChats
++		_, err = tx.ExecContext(ctx, `INSERT INTO profile_inbound_privacy(owner,allow_new_chats)
++           SELECT id,? FROM profiles WHERE owner=?
++           ON CONFLICT(owner) DO UPDATE SET allow_new_chats=excluded.allow_new_chats`, p.AllowNewChats, owner)
++	}
+ 	if err == nil {
+ 		err = tx.Commit()
+ 	}
+diff --git a/profile_privacy_test.go b/profile_privacy_test.go
+index cc8417f..0872490 100644
+--- a/profile_privacy_test.go
++++ b/profile_privacy_test.go
+@@ -90,3 +90,32 @@ func TestPrivacyMigrationClearsOnlyLegacyActivity(t *testing.T) {
+ 		t.Fatal("consented activity lost on restart")
+ 	}
+ }
++
++func TestNewChatPrivacyChecksDirectAndBatchSends(t *testing.T) {
++	f := newChatActionFixture(t)
++	alice, _ := f.signup("alice", "")
++	bob, _ := f.signup("bob", "")
++	stranger, _ := f.signup("stranger", "")
++	req := f.request
++	msg := func(recipient, id string) outgoingMessage {
++		return outgoingMessage{Recipient: recipient, ClientID: id, Ciphertext: random(32)}
++	}
++	oneSided := msg("alice", "stranger-before-0001")
++	req("POST", "/v1/messages", stranger, oneSided, 201, nil)
++	req("POST", "/v1/messages", alice, msg("bob", "alice-to-bob-00001"), 201, nil)
++	var state struct { Privacy profilePrivacy `json:"privacy"` }
++	req("GET", "/v1/me/privacy", alice, nil, 200, &state)
++	if !state.Privacy.AllowNewChats { t.Fatal("existing accounts must retain open defaults") }
++	req("PUT", "/v1/me/privacy", alice, map[string]bool{"allow_new_chats": false}, 200, &state)
++	if state.Privacy.AllowNewChats { t.Fatal("setting was not persisted") }
++	var problem map[string]string
++	req("POST", "/v1/messages", stranger, msg("alice", "stranger-after-00001"), 403, &problem)
++	if problem["error"] != "new_chat_privacy" { t.Fatalf("wrong rejection: %v", problem) }
++	item := msg("alice", "stranger-album-00001")
++	item.Attachment = "kLdyhxah4QbK2HtP2O6GFQ"
++	req("POST", "/v1/messages/batch", stranger, map[string][]outgoingMessage{"items": {item}}, 403, nil)
++	req("POST", "/v1/messages", stranger, oneSided, 200, nil)
++	req("POST", "/v1/messages", bob, msg("alice", "bob-previously-0001"), 201, nil)
++	req("PUT", "/v1/me/privacy", alice, map[string]bool{"allow_new_chats": true}, 200, nil)
++	req("POST", "/v1/messages", stranger, msg("alice", "stranger-restored-01"), 201, nil)
++}
+diff --git a/routes.json b/routes.json
+index 6fcf828..890f76f 100644
+--- a/routes.json
++++ b/routes.json
+@@ -309,6 +309,11 @@
+     "operation": "/v1/stories/{story}",
+     "path": "/v1/5c86/{story}"
+   },
++  {
++    "method": "POST",
++    "operation": "/v1/stories/{story}",
++    "path": "/v1/5c86/{story}"
++  },
+   {
+     "method": "DELETE",
+     "operation": "/v1/stories/{story}",
+@@ -323,5 +328,20 @@
+     "method": "GET",
+     "operation": "/v1/calls/{id}/audio",
+     "path": "/v1/dd29/{id}"
++  },
++  {
++    "method": "GET",
++    "operation": "/v1/me/blocks",
++    "path": "/v1/f724"
++  },
++  {
++    "method": "PUT",
++    "operation": "/v1/me/blocks/{id}",
++    "path": "/v1/3cff/{id}"
++  },
++  {
++    "method": "DELETE",
++    "operation": "/v1/me/blocks/{id}",
++    "path": "/v1/3cff/{id}"
+   }
+ ]
+diff --git a/stories.go b/stories.go
+index 646a16d..29aa337 100644
+--- a/stories.go
++++ b/stories.go
+@@ -38,36 +38,42 @@ CREATE TABLE IF NOT EXISTS story_audience (
+  viewer INTEGER NOT NULL REFERENCES profiles(id),
+  PRIMARY KEY(story,viewer)
+ );
+-`
++` + storyActivitySchema
+ 
+ // 'contacts' is a send-time snapshot of people with whom the author has
+ // exchanged messages both ways. A public story is still visible only to
+ // signed-in accounts, and its author can explicitly exclude people.
+-const storyVisible = `(st.owner = me.id OR
+- CASE WHEN st.audience = 'everyone' THEN NOT EXISTS(
++const storyVisible = `(st.owner = me.id OR (NOT EXISTS(
++ SELECT 1 FROM profile_blocks b WHERE (b.owner=st.owner AND b.blocked=me.id) OR (b.owner=me.id AND b.blocked=st.owner))
++ AND CASE WHEN st.audience = 'everyone' THEN NOT EXISTS(
+  SELECT 1 FROM story_audience a WHERE a.story=st.id AND a.viewer=me.id)
+- ELSE EXISTS(SELECT 1 FROM story_audience a WHERE a.story=st.id AND a.viewer=me.id) END)`
++ ELSE EXISTS(SELECT 1 FROM story_audience a WHERE a.story=st.id AND a.viewer=me.id) END))`
+ const storyFrom = ` FROM stories st JOIN profiles p ON st.owner=p.id
+  JOIN profiles me ON me.owner=? WHERE st.expires>? AND ` + storyVisible
+-const storyFields = `st.id, p.id, p.owner, st.created, st.expires, st.audience, st.caption, st.width, st.height, st.bytes`
++const storyFields = `st.id, p.id, p.owner, st.created, st.expires, st.audience, st.caption, st.width, st.height, st.bytes` + storyActivityFields
+ 
+ type storySummary struct {
+-	ID       int    `json:"id"`
+-	OwnerID  int    `json:"owner_id"`
+-	Username string `json:"username"`
+-	Created  int64  `json:"created"`
+-	Expires  int64  `json:"expires"`
+-	Audience string `json:"audience"`
+-	Caption  string `json:"caption"`
+-	Width    int    `json:"width"`
+-	Height   int    `json:"height"`
+-	Size     int64  `json:"size"`
++	ID          int    `json:"id"`
++	OwnerID     int    `json:"owner_id"`
++	Username    string `json:"username"`
++	Created     int64  `json:"created"`
++	Expires     int64  `json:"expires"`
++	Audience    string `json:"audience"`
++	Caption     string `json:"caption"`
++	Width       int    `json:"width"`
++	Height      int    `json:"height"`
++	Size        int64  `json:"size"`
++	Read        bool   `json:"is_read"`
++	OwnReaction string `json:"own_reaction,omitempty"`
++	Views       *int   `json:"views,omitempty"`
++	Reactions   *int   `json:"reactions,omitempty"`
+ }
+ 
+ func (s *service) bindStoryRoutes(route func(string, http.HandlerFunc)) {
+ 	route("GET /v1/stories", s.authorize(s.listStories))
+ 	route("POST /v1/stories", s.authorize(s.postStory))
+ 	route("GET /v1/stories/{story}", s.authorize(s.getStory))
++	route("POST /v1/stories/{story}", s.authorize(s.changeStoryActivity))
+ 	route("DELETE /v1/stories/{story}", s.authorize(s.deleteStory))
+ 	route("GET /v1/stories/{story}/media", s.authorize(s.getStoryMedia))
+ }
+@@ -218,7 +224,7 @@ func storeValidatedStory(s *service, w http.ResponseWriter, r *http.Request, use
+ 	if err = tx.Commit(); err != nil {
+ 		return err
+ 	}
+-	write(w, http.StatusCreated, storySummary{int(id), owner, username, now, expires, audience, caption, config.Width, config.Height, int64(len(photo))})
++	write(w, http.StatusCreated, storySummary{ID: int(id), OwnerID: owner, Username: username, Created: now, Expires: expires, Audience: audience, Caption: caption, Width: config.Width, Height: config.Height, Size: int64(len(photo)), Read: true})
+ 	return nil
+ }
+ 
+@@ -227,7 +233,7 @@ type storyRow interface{ Scan(...any) error }
+ func (s *service) scanStory(row storyRow) (storySummary, error) {
+ 	var st storySummary
+ 	var sealed []byte
+-	err := row.Scan(&st.ID, &st.OwnerID, &st.Username, &st.Created, &st.Expires, &st.Audience, &sealed, &st.Width, &st.Height, &st.Size)
++	err := row.Scan(&st.ID, &st.OwnerID, &st.Username, &st.Created, &st.Expires, &st.Audience, &sealed, &st.Width, &st.Height, &st.Size, &st.Read, &st.OwnReaction, &st.Views, &st.Reactions)
+ 	if err != nil {
+ 		return st, err
+ 	}
+diff --git a/profile_blocks.go b/profile_blocks.go
+new file mode 100644
+index 0000000..f825a49
+--- /dev/null
++++ b/profile_blocks.go
+@@ -0,0 +1,161 @@
++package main
++
++import (
++	"context"
++	"database/sql"
++	"errors"
++	"net/http"
++	"strconv"
++)
++
++func routingOwnerBlocks(s *service, route func(string, http.HandlerFunc)) {
++	route("GET /v1/me/blocks", s.authorize(s.listBlocks))
++	route("PUT /v1/me/blocks/{id}", s.authorize(s.changeBlock))
++	route("DELETE /v1/me/blocks/{id}", s.authorize(s.changeBlock))
++}
++
++func profilePairBlocked(ctx context.Context, q privacyReader, a, b string) (bool, error) {
++	var blocked bool
++	err := q.QueryRowContext(ctx, `SELECT EXISTS(
++		SELECT 1 FROM profile_blocks e JOIN profiles owner ON owner.id=e.owner
++		JOIN profiles target ON target.id=e.blocked
++		WHERE (owner.owner=? AND target.owner=?) OR (owner.owner=? AND target.owner=?)
++	)`, a, b, b, a).Scan(&blocked)
++	return blocked, err
++}
++
++func profileBlockedBy(ctx context.Context, q privacyReader, owner, viewer string) (bool, error) {
++	var blocked bool
++	err := q.QueryRowContext(ctx, `SELECT EXISTS(
++		SELECT 1 FROM profile_blocks e JOIN profiles owner ON owner.id=e.owner
++		JOIN profiles target ON target.id=e.blocked WHERE owner.owner=? AND target.owner=?
++	)`, owner, viewer).Scan(&blocked)
++	return blocked, err
++}
++
++func (s *service) listBlocks(w http.ResponseWriter, r *http.Request) {
++	ctx, owner := r.Context(), active(r).owner
++	q := r.URL.Query()
++	offset, limit := 0, 50
++	var err error
++	if q.Has("offset") {
++		offset, err = strconv.Atoi(q.Get("offset"))
++		if err != nil || offset < 0 || offset > 900 {
++			reject(w, 400, "invalid_offset")
++			return
++		}
++	}
++	if q.Has("limit") {
++		limit, err = strconv.Atoi(q.Get("limit"))
++		if err != nil || limit < 1 || limit > 100 {
++			reject(w, 400, "invalid_limit")
++			return
++		}
++	}
++	tx, err := s.db.BeginTx(ctx, nil)
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	defer tx.Rollback()
++	var total int
++	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM profile_blocks b
++		JOIN profiles p ON p.id=b.owner WHERE p.owner=?`, owner).Scan(&total); err != nil {
++		internal(w, err)
++		return
++	}
++	type entry struct {
++		ID       int    `json:"id"`
++		Username string `json:"username"`
++	}
++	items := []entry{}
++	rows, err := tx.QueryContext(ctx, `SELECT target.id,target.owner FROM profile_blocks b
++		JOIN profiles p ON p.id=b.owner JOIN profiles target ON target.id=b.blocked
++		WHERE p.owner=? ORDER BY target.id LIMIT ? OFFSET ?`, owner, limit, offset)
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	for rows.Next() {
++		var item entry
++		if err = rows.Scan(&item.ID, &item.Username); err != nil {
++			break
++		}
++		items = append(items, item)
++	}
++	if err == nil {
++		err = rows.Err()
++	}
++	rows.Close()
++	if err == nil {
++		err = tx.Commit()
++	}
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	write(w, 200, map[string]any{"total": total, "items": items})
++}
++
++func (s *service) changeBlock(w http.ResponseWriter, r *http.Request) {
++	ctx, owner := r.Context(), active(r).owner
++	target, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
++	if err != nil || target < 100 || target > 999 {
++		reject(w, 400, "invalid_identifier")
++		return
++	}
++	if !s.limit(w, r, "profile-blocks:"+owner, 45, 60) {
++		return
++	}
++	// Acquire broker before DB to order this write and live call admission.
++	b := &s.calls
++	b.mu.Lock()
++	defer b.mu.Unlock()
++	tx, err := s.db.BeginTx(ctx, nil)
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	defer tx.Rollback()
++	var self int64
++	var known bool
++	err = tx.QueryRowContext(ctx, `SELECT id, EXISTS(SELECT 1 FROM profiles WHERE id=?) FROM profiles WHERE owner=?`, target, owner).Scan(&self, &known)
++	if errors.Is(err, sql.ErrNoRows) || err == nil && !known {
++		reject(w, 404, "user_unavailable")
++		return
++	}
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	if self == target {
++		reject(w, 400, "invalid_identifier")
++		return
++	}
++	if r.Method == http.MethodPut {
++		_, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO profile_blocks(owner,blocked) VALUES(?,?)", self, target)
++		if err == nil {
++			_, err = tx.ExecContext(ctx, "DELETE FROM chat_typing WHERE (owner=? AND peer=?) OR (owner=? AND peer=?)", self, target, target, self)
++		}
++	} else {
++		_, err = tx.ExecContext(ctx, "DELETE FROM profile_blocks WHERE owner=? AND blocked=?", self, target)
++	}
++	if err == nil {
++		err = tx.Commit()
++	}
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	if r.Method == http.MethodPut {
++		if id := b.current[self]; id != "" && b.current[target] == id {
++			if call := b.calls[id]; call != nil {
++				now := s.stamp()
++				b.finish(call, now)
++				b.reap(now)
++			}
++		}
++	}
++	s.notify(owner)
++	w.WriteHeader(204)
++}
+diff --git a/profile_blocks_test.go b/profile_blocks_test.go
+new file mode 100644
+index 0000000..2c95b48
+--- /dev/null
++++ b/profile_blocks_test.go
+@@ -0,0 +1,100 @@
++package main
++
++import (
++	"bytes"
++	"fmt"
++	"image"
++	"image/jpeg"
++	"testing"
++)
++
++func TestProfileBlocksPrivacyAndTwoWayCommunication(t *testing.T) {
++	f := newChatActionFixture(t)
++	alice, _ := f.signup("alice", "")
++	bob, _ := f.signup("bob", "")
++	evelyn, _ := f.signup("evelyn", "")
++	req := f.request
++	var a, b profileInfo
++	req("GET", "/v1/me", alice, nil, 200, &a)
++	req("GET", "/v1/me", bob, nil, 200, &b)
++	req("PUT", "/v1/me/privacy", alice, map[string]any{"calls": "everyone", "presence": "everyone", "about": "visible before block"}, 200, nil)
++	req("PUT", "/v1/me/privacy", bob, map[string]string{"calls": "everyone"}, 200, nil)
++	req("POST", "/v1/me/presence", alice, nil, 204, nil)
++	if _, err := f.s.db.Exec("INSERT INTO profile_details(owner,avatar) VALUES('alice',x'0102')"); err != nil {
++		t.Fatal(err)
++	}
++	outgoing := func(recipient, id string) outgoingMessage {
++		return outgoingMessage{Recipient: recipient, ClientID: id, Ciphertext: random(32)}
++	}
++	var msg message
++	req("POST", "/v1/messages", bob, outgoing("alice", "block-test-message-0001"), 201, &msg)
++	var photo bytes.Buffer
++	if err := jpeg.Encode(&photo, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil); err != nil {
++		t.Fatal(err)
++	}
++	var story storySummary
++	req("POST", "/v1/stories", alice, map[string]any{"photo": photo.Bytes(), "audience": "everyone", "people": []int{}}, 201, &story)
++	storyPath := fmt.Sprintf("/v1/stories/%d", story.ID)
++	req("GET", storyPath, bob, nil, 200, nil)
++	var call rtcCallView
++	req("POST", "/v1/calls", bob, map[string]string{"recipient": "alice"}, 201, &call)
++	req("POST", "/v1/calls/"+call.ID, alice, map[string]string{"action": "accept"}, 200, nil)
++	blockBob := fmt.Sprintf("/v1/me/blocks/%d", b.ID)
++	req("PUT", blockBob, "", nil, 401, nil)
++	req("PUT", fmt.Sprintf("/v1/me/blocks/%d", a.ID), alice, nil, 400, nil)
++	req("PUT", blockBob, alice, nil, 204, nil)
++	req("PUT", blockBob, alice, nil, 204, nil)
++	var list struct {
++		Total int
++		Items []map[string]any
++	}
++	req("GET", "/v1/me/blocks?limit=1", alice, nil, 200, &list)
++	if list.Total != 1 || len(list.Items) != 1 || list.Items[0]["username"] != "bob" || len(list.Items[0]) != 2 {
++		t.Fatalf("bad block list: %+v", list)
++	}
++	for _, token := range []string{bob, evelyn} {
++		req("GET", "/v1/me/blocks", token, nil, 200, &list)
++		if list.Total != 0 || len(list.Items) != 0 {
++			t.Fatal("another user's block list was disclosed")
++		}
++	}
++	var profile map[string]any
++	req("GET", "/v1/users/alice", bob, nil, 200, &profile)
++	if profile["blocked_by_me"] != nil || profile["avatar_url"] != nil || profile["last_seen"] != nil || profile["online"] != nil || profile["about"] != nil {
++		t.Fatalf("blocked viewer saw restricted fields: %v", profile)
++	}
++	profile = nil
++	req("GET", "/v1/users/bob", alice, nil, 200, &profile)
++	if profile["blocked_by_me"] != true {
++		t.Fatalf("owner could not confirm own block: %v", profile)
++	}
++	req("GET", "/v1/avatars/alice", bob, nil, 404, nil)
++	req("GET", "/v1/avatars/alice", evelyn, nil, 200, nil)
++	req("GET", storyPath, bob, nil, 404, nil)
++	req("GET", storyPath+"/media", bob, nil, 404, nil)
++	req("GET", storyPath, evelyn, nil, 200, nil)
++	req("POST", "/v1/messages", bob, outgoing("alice", "block-test-message-0002"), 403, nil)
++	req("POST", "/v1/messages", alice, outgoing("bob", "block-test-message-0003"), 403, nil)
++	item := outgoing("alice", "block-test-message-0004")
++	item.Attachment = "kLdyhxah4QbK2HtP2O6GFQ"
++	req("POST", "/v1/messages/batch", bob, map[string][]outgoingMessage{"items": {item}}, 403, nil)
++	req("POST", "/v1/files/alice", bob, []byte{1, 2, 3}, 403, nil)
++	req("POST", fmt.Sprintf("/v1/messages/%d/edit", msg.Seq), bob, map[string]any{"revision": 1, "ciphertext": random(32)}, 403, nil)
++	req("PUT", fmt.Sprintf("/v1/messages/%d/reaction", msg.Seq), alice, map[string]string{"emoji": "❤️"}, 403, nil)
++	req("PUT", "/v1/chats/alice/typing", bob, map[string]bool{"active": true}, 404, nil)
++	var terminal struct{ Call *rtcCallView }
++	req("GET", "/v1/calls?id="+call.ID, bob, nil, 200, &terminal)
++	if terminal.Call == nil || terminal.Call.State != "ended" {
++		t.Fatalf("block did not end call: %+v", terminal.Call)
++	}
++	req("POST", "/v1/calls", bob, map[string]string{"recipient": "alice"}, 404, nil)
++	req("POST", "/v1/calls", alice, map[string]string{"recipient": "bob"}, 404, nil)
++	var history struct{ Items []message }
++	req("GET", "/v1/messages", bob, nil, 200, &history)
++	if len(history.Items) != 1 || history.Items[0].Seq != msg.Seq {
++		t.Fatalf("block changed history: %+v", history.Items)
++	}
++	req("DELETE", blockBob, alice, nil, 204, nil)
++	req("POST", "/v1/messages", bob, outgoing("alice", "block-test-message-0005"), 201, nil)
++	req("GET", storyPath, bob, nil, 200, nil)
++}
+diff --git a/story_activity.go b/story_activity.go
+new file mode 100644
+index 0000000..678dad7
+--- /dev/null
++++ b/story_activity.go
+@@ -0,0 +1,110 @@
++package main
++
++import (
++	"database/sql"
++	"errors"
++	"net/http"
++)
++
++const storyActivitySchema = `
++CREATE TABLE IF NOT EXISTS story_activity (
++ story INTEGER NOT NULL REFERENCES stories(id) ON DELETE CASCADE,
++ actor INTEGER NOT NULL REFERENCES profiles(id),
++ reaction TEXT NOT NULL DEFAULT '' CHECK(reaction IN ('', '👍', '❤️', '😂', '🔥', '😢', '👎')),
++ PRIMARY KEY(story,actor)
++);
++`
++
++// Never project an actor ID to an API response. The reader gets only their own
++// choices; the author gets anonymous counts, never timestamps or a viewer list.
++const storyActivityFields = `,
++ CASE WHEN st.owner=me.id THEN 1 ELSE EXISTS(
++  SELECT 1 FROM story_activity a WHERE a.story=st.id AND a.actor=me.id) END,
++ COALESCE((SELECT a.reaction FROM story_activity a WHERE a.story=st.id AND a.actor=me.id),''),
++ CASE WHEN st.owner=me.id THEN (SELECT COUNT(*) FROM story_activity a WHERE a.story=st.id) END,
++ CASE WHEN st.owner=me.id THEN (SELECT COUNT(*) FROM story_activity a WHERE a.story=st.id AND a.reaction<>'') END`
++
++func validStoryReaction(value string) bool {
++	switch value {
++	case "", "👍", "❤️", "😂", "🔥", "😢", "👎":
++		return true
++	default:
++		return false
++	}
++}
++
++func (s *service) changeStoryActivity(w http.ResponseWriter, r *http.Request) {
++	id, ok := storyID(w, r)
++	if !ok {
++		return
++	}
++	actor := active(r).owner
++	if !s.limit(w, r, "story-activity:"+actor, 180, 60) {
++		return
++	}
++	var in struct {
++		OwnerID int     `json:"owner_id"`
++		Action  string  `json:"action"`
++		Emoji   *string `json:"emoji"`
++	}
++	if !readJSON(w, r, 1024, &in) {
++		return
++	}
++	if in.OwnerID < 100 || in.OwnerID > 999 {
++		reject(w, 400, "invalid_story_activity")
++		return
++	}
++	var emoji, conflict string
++	switch {
++	case in.Action == "view" && in.Emoji == nil:
++		conflict = ` ON CONFLICT(story,actor) DO NOTHING`
++	case in.Action == "reaction" && in.Emoji != nil && validStoryReaction(*in.Emoji):
++		emoji = *in.Emoji
++		conflict = ` ON CONFLICT(story,actor) DO UPDATE SET reaction=excluded.reaction`
++	default:
++		reject(w, http.StatusBadRequest, "invalid_story_activity")
++		return
++	}
++	ctx, now := r.Context(), s.stamp()
++	tx, err := s.db.BeginTx(ctx, nil)
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	defer tx.Rollback()
++
++	// Authorization and mutation use the same transaction and the same story
++	// visibility predicate as metadata/media. Unauthorized IDs look absent.
++	row := tx.QueryRowContext(ctx, `SELECT st.owner=me.id`+storyFrom+` AND st.id=? AND st.owner=?`, actor, now, id, in.OwnerID)
++	var own bool
++	if err = row.Scan(&own); err != nil {
++		if errors.Is(err, sql.ErrNoRows) {
++			reject(w, 404, "story_unavailable")
++			return
++		}
++		internal(w, err)
++		return
++	}
++	if own && in.Action == "reaction" {
++		reject(w, http.StatusForbidden, "story_self_reaction")
++		return
++	}
++	if !own {
++		_, err = tx.ExecContext(ctx, `INSERT INTO story_activity(story,actor,reaction)
++SELECT st.id, me.id, ?`+storyFrom+` AND st.id=?`+conflict, emoji, actor, now, id)
++		if err != nil {
++			internal(w, err)
++			return
++		}
++	}
++	updated, err := s.scanStory(tx.QueryRowContext(ctx, `SELECT `+storyFields+storyFrom+` AND st.id=?`, actor, now, id))
++	if err != nil {
++		internal(w, err)
++		return
++	}
++	if err = tx.Commit(); err != nil {
++		internal(w, err)
++		return
++	}
++	write(w, http.StatusOK, updated)
++}
+diff --git a/story_activity_test.go b/story_activity_test.go
+new file mode 100644
+index 0000000..d3e1375
+--- /dev/null
++++ b/story_activity_test.go
+@@ -0,0 +1,92 @@
++package main
++
++import (
++	"bytes"
++	"fmt"
++	"image"
++	"image/jpeg"
++	"net/http"
++	"net/http/httptest"
++	"testing"
++)
++
++func TestStoryActivityPrivatePersistedAndIdempotent(t *testing.T) {
++	f := newChatActionFixture(t)
++	alice, _ := f.signup("storyalice", "")
++	bob, _ := f.signup("storybob", "")
++	eve, _ := f.signup("storyeve", "")
++	var person profileInfo
++	f.request("GET", "/v1/me", bob, nil, 200, &person)
++	var photo bytes.Buffer
++	if err := jpeg.Encode(&photo, image.NewRGBA(image.Rect(0, 0, 2, 2)), nil); err != nil {
++		t.Fatal(err)
++	}
++	var story storySummary
++	f.request("POST", "/v1/stories", alice, map[string]any{
++		"photo": photo.Bytes(), "audience": "selected", "people": []int{person.ID},
++	}, 201, &story)
++	path := fmt.Sprintf("/v1/stories/%d", story.ID)
++	action := func(name string) map[string]any { return map[string]any{"action": name, "owner_id": story.OwnerID} }
++	react := func(emoji string) map[string]any { v := action("reaction"); v["emoji"] = emoji; return v }
++	f.request("POST", path, "", action("view"), 401, nil)
++	f.request("POST", path, eve, action("view"), 404, nil)
++	f.request("POST", path, eve, react("🔥"), 404, nil)
++	f.request("POST", path, alice, react("🔥"), 403, nil)
++	wrong := action("view")
++	wrong["owner_id"] = person.ID
++	f.request("POST", path, bob, wrong, 404, nil)
++	f.request("POST", path, bob, react("🚫"), 400, nil)
++
++	var got storySummary
++	f.request("GET", path, bob, nil, 200, &got)
++	if got.Read || got.Views != nil || got.Reactions != nil {
++		t.Fatalf("unexpected initial view: %+v", got)
++	}
++	f.request("POST", path, bob, action("view"), 200, &got)
++	f.request("POST", path, bob, action("view"), 200, &got)
++	if !got.Read || got.Views != nil || got.Reactions != nil {
++		t.Fatalf("viewer must only see own state: %+v", got)
++	}
++	var incoming struct{ Items []storySummary }
++	f.request("GET", "/v1/stories", bob, nil, 200, &incoming)
++	if len(incoming.Items) != 1 || !incoming.Items[0].Read {
++		t.Fatalf("view not synchronized through feed: %+v", incoming)
++	}
++	f.request("POST", path, bob, react("❤️"), 200, &got)
++	if got.OwnReaction != "❤️" || got.Views != nil || got.Reactions != nil {
++		t.Fatalf("unexpected outgoing reaction: %+v", got)
++	}
++	f.request("POST", path, bob, react("👍"), 200, &got)
++	f.request("POST", path, bob, action("view"), 200, &got)
++	if got.OwnReaction != "👍" {
++		t.Fatalf("ordinary view overwrote reaction: %+v", got)
++	}
++	var author storySummary
++	f.request("GET", path, alice, nil, 200, &author)
++	if author.Views == nil || *author.Views != 1 || author.Reactions == nil || *author.Reactions != 1 || author.OwnReaction != "" {
++		t.Fatalf("incorrect anonymous aggregates: %+v", author)
++	}
++	req := httptest.NewRequest("GET", "https://relay.example"+testPublicPath(path), nil)
++	req.Header.Set("Authorization", "Bearer "+alice)
++	rec := httptest.NewRecorder()
++	f.s.routes().ServeHTTP(rec, req)
++	if rec.Code != http.StatusOK || bytes.Contains(rec.Body.Bytes(), []byte("storybob")) ||
++		bytes.Contains(rec.Body.Bytes(), []byte("actor")) || bytes.Contains(rec.Body.Bytes(), []byte("viewer")) {
++		t.Fatalf("author endpoint disclosed viewer details: status %d, body %s", rec.Code, rec.Body)
++	}
++	f.request("POST", path, bob, react(""), 200, nil)
++	author = storySummary{}
++	f.request("GET", path, alice, nil, 200, &author)
++	if author.Views == nil || *author.Views != 1 || author.Reactions == nil || *author.Reactions != 0 {
++		t.Fatalf("removing reaction lost view: %+v", author)
++	}
++	f.tick.Add(storyLifetime)
++	f.request("POST", path, bob, action("view"), 404, nil)
++	if err := f.s.sweepStories(t.Context(), f.tick.Load()); err != nil {
++		t.Fatal(err)
++	}
++	var count int
++	if err := f.s.db.QueryRow("SELECT COUNT(*) FROM story_activity").Scan(&count); err != nil || count != 0 {
++		t.Fatalf("story activity not removed: %d, %v", count, err)
++	}
++}
