@@ -77,6 +77,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS messages_attachment ON messages(attachment) WH
 CREATE INDEX IF NOT EXISTS messages_sender ON messages(sender,seq);
 CREATE INDEX IF NOT EXISTS messages_recipient ON messages(recipient,seq);
 CREATE INDEX IF NOT EXISTS messages_participants ON messages(sender,recipient);
+CREATE TABLE IF NOT EXISTS chat_reads (
+ owner INTEGER NOT NULL REFERENCES profiles(id), peer INTEGER NOT NULL REFERENCES profiles(id),
+ seq INTEGER NOT NULL, PRIMARY KEY(owner,peer)
+);
+CREATE INDEX IF NOT EXISTS chat_reads_peer ON chat_reads(peer,owner);
+CREATE TABLE IF NOT EXISTS chat_pins (
+ owner INTEGER NOT NULL REFERENCES profiles(id), peer INTEGER NOT NULL REFERENCES profiles(id),
+ seq INTEGER NOT NULL REFERENCES messages(seq), PRIMARY KEY(owner,peer)
+);
+CREATE TABLE IF NOT EXISTS chat_reactions (
+ seq INTEGER NOT NULL REFERENCES messages(seq), owner INTEGER NOT NULL REFERENCES profiles(id),
+ emoji TEXT NOT NULL, PRIMARY KEY(seq,owner)
+);
+CREATE TABLE IF NOT EXISTS message_replies (
+ seq INTEGER PRIMARY KEY REFERENCES messages(seq), target INTEGER NOT NULL REFERENCES messages(seq)
+);
 `
 
 type service struct {
@@ -286,7 +302,7 @@ func (s *service) routes() http.Handler {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.3.0"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.3.9"})
 	})
 	m.HandleFunc("POST /v1/auth/enroll", s.enroll)
 	m.HandleFunc("POST /v1/auth/activate", s.activate)
@@ -310,6 +326,10 @@ func (s *service) routes() http.Handler {
 	m.HandleFunc("POST /v1/keys/{username}/claim", s.authorize(s.claimKeys))
 	m.HandleFunc("POST /v1/messages", s.authorize(s.sendMessage))
 	m.HandleFunc("GET /v1/messages", s.authorize(s.messages))
+	m.HandleFunc("GET /v1/chats/state", s.authorize(s.chatState))
+	m.HandleFunc("PUT /v1/chats/{username}/read", s.authorize(s.markChatRead))
+	m.HandleFunc("PUT /v1/messages/{seq}/reaction", s.authorize(s.setReaction))
+	m.HandleFunc("PUT /v1/messages/{seq}/pin", s.authorize(s.setMessagePin))
 	m.HandleFunc("GET /v1/messages/changes", s.authorize(s.messageChanges))
 	m.HandleFunc("PATCH /v1/messages/{seq}", s.authorize(s.changeMessage))
 	m.HandleFunc("POST /v1/messages/{seq}/edit", s.authorize(s.changeMessage))
@@ -1141,6 +1161,7 @@ type message struct {
 	ClientID   string `json:"client_id"`
 	Ciphertext []byte `json:"ciphertext"`
 	Attachment string `json:"attachment_id,omitempty"`
+	ReplyTo    int64  `json:"reply_to,omitempty"`
 	Revision   int64  `json:"revision,omitempty"`
 	EditedAt   int64  `json:"edited_at,omitempty"`
 	Deleted    bool   `json:"deleted,omitempty"`
@@ -1148,6 +1169,208 @@ type message struct {
 }
 
 const messageColumns = "seq,sender,recipient,client_id,body,attachment,created"
+
+func (s *service) chatState(w http.ResponseWriter, r *http.Request) {
+	ctx, owner := r.Context(), active(r).owner
+	peer := r.URL.Query().Get("peer")
+	if peer != "" && (!usernamePattern.MatchString(peer) || peer == owner) {
+		reject(w, 400, "invalid_peer")
+		return
+	}
+	type readMark struct {
+		Peer string `json:"peer"`
+		Seq  int64  `json:"seq"`
+		Mine bool   `json:"mine"`
+	}
+	type reaction struct {
+		Seq   int64  `json:"seq"`
+		Emoji string `json:"emoji"`
+		Mine  bool   `json:"mine"`
+	}
+	reads, reactions := []readMark{}, []reaction{}
+	rows, err := s.db.QueryContext(ctx, `
+		SELECT p.owner, c.seq, 1 FROM chat_reads c JOIN profiles p ON p.id=c.peer WHERE c.owner=(SELECT id FROM profiles WHERE owner=?)
+		UNION ALL
+		SELECT p.owner, c.seq, 0 FROM chat_reads c JOIN profiles p ON p.id=c.owner WHERE c.peer=(SELECT id FROM profiles WHERE owner=?)`, owner, owner)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	for rows.Next() {
+		var mark readMark
+		if err = rows.Scan(&mark.Peer, &mark.Seq, &mark.Mine); err != nil {
+			break
+		}
+		reads = append(reads, mark)
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	rows.Close()
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	var pinned int64
+	if peer != "" {
+		err = s.db.QueryRowContext(ctx, `
+			SELECT p.seq FROM chat_pins p
+			LEFT JOIN message_versions v ON v.seq=p.seq
+			WHERE p.owner=(SELECT id FROM profiles WHERE owner=?) AND p.peer=(SELECT id FROM profiles WHERE owner=?)
+			AND coalesce(v.deleted,0)=0`, owner, peer).Scan(&pinned)
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			internal(w, err)
+			return
+		}
+		rows, err = s.db.QueryContext(ctx, `
+			SELECT m.seq,c.emoji,p.owner=? FROM messages m
+			JOIN chat_reactions c ON c.seq=m.seq JOIN profiles p ON p.id=c.owner
+			LEFT JOIN message_versions v ON v.seq=m.seq
+			WHERE ((m.sender=? AND m.recipient=?) OR (m.sender=? AND m.recipient=?))
+			AND coalesce(v.deleted,0)=0 ORDER BY m.seq DESC LIMIT 1000`, owner, owner, peer, peer, owner)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var item reaction
+			if err = rows.Scan(&item.Seq, &item.Emoji, &item.Mine); err != nil {
+				internal(w, err)
+				return
+			}
+			reactions = append(reactions, item)
+		}
+		if err = rows.Err(); err != nil {
+			internal(w, err)
+			return
+		}
+	}
+	write(w, 200, map[string]any{"reads": reads, "reactions": reactions, "pinned": pinned})
+}
+
+func (s *service) markChatRead(w http.ResponseWriter, r *http.Request) {
+	owner, peer := active(r).owner, r.PathValue("username")
+	if !s.limit(w, r, "chat-state:"+owner, 240, 60) {
+		return
+	}
+	var in struct {
+		Seq int64 `json:"seq"`
+	}
+	if !readJSON(w, r, 1024, &in) {
+		return
+	}
+	if in.Seq <= 0 || !usernamePattern.MatchString(peer) || peer == owner {
+		reject(w, 400, "invalid_read_marker")
+		return
+	}
+	result, err := s.db.ExecContext(r.Context(), `
+		INSERT INTO chat_reads(owner,peer,seq)
+		SELECT receiver.id,sender.id,m.seq FROM messages m
+		JOIN profiles receiver ON receiver.owner=m.recipient JOIN profiles sender ON sender.owner=m.sender
+		WHERE m.seq=? AND m.sender=? AND m.recipient=?
+		ON CONFLICT(owner,peer) DO UPDATE SET seq=max(seq,excluded.seq)`, in.Seq, peer, owner)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if count, _ := result.RowsAffected(); count == 0 {
+		reject(w, 404, "message_unavailable")
+		return
+	}
+	w.WriteHeader(204)
+}
+
+func (s *service) setReaction(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Emoji *string `json:"emoji"`
+	}
+	if !readJSON(w, r, 1024, &in) {
+		return
+	}
+	if in.Emoji == nil {
+		reject(w, 400, "invalid_reaction")
+		return
+	}
+	switch *in.Emoji {
+	case "", "❤️", "👍", "👎", "🔥", "😂", "😮", "😢", "🎉", "🤔", "👏":
+	default:
+		reject(w, 400, "invalid_reaction")
+		return
+	}
+	s.changeChatMessageState(w, r, func(ctx context.Context, tx *sql.Tx, owner, _ int64, seq int64) error {
+		var err error
+		if *in.Emoji == "" {
+			_, err = tx.ExecContext(ctx, `DELETE FROM chat_reactions WHERE seq=? AND owner=?`, seq, owner)
+		} else {
+			_, err = tx.ExecContext(ctx, `INSERT INTO chat_reactions(seq,owner,emoji) VALUES(?,?,?)
+				ON CONFLICT(seq,owner) DO UPDATE SET emoji=excluded.emoji`, seq, owner, *in.Emoji)
+		}
+		return err
+	})
+}
+
+func (s *service) setMessagePin(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Pinned *bool `json:"pinned"`
+	}
+	if !readJSON(w, r, 1024, &in) {
+		return
+	}
+	if in.Pinned == nil {
+		reject(w, 400, "invalid_pin")
+		return
+	}
+	s.changeChatMessageState(w, r, func(ctx context.Context, tx *sql.Tx, owner, peer, seq int64) error {
+		var err error
+		if *in.Pinned {
+			_, err = tx.ExecContext(ctx, `INSERT INTO chat_pins(owner,peer,seq) VALUES(?,?,?)
+				ON CONFLICT(owner,peer) DO UPDATE SET seq=excluded.seq`, owner, peer, seq)
+		} else {
+			_, err = tx.ExecContext(ctx, `DELETE FROM chat_pins WHERE owner=? AND peer=? AND seq=?`, owner, peer, seq)
+		}
+		return err
+	})
+}
+
+func (s *service) changeChatMessageState(w http.ResponseWriter, r *http.Request, change func(context.Context, *sql.Tx, int64, int64, int64) error) {
+	ctx, owner := r.Context(), active(r).owner
+	if !s.limit(w, r, "chat-state:"+owner, 240, 60) {
+		return
+	}
+	seq, err := strconv.ParseInt(r.PathValue("seq"), 10, 64)
+	if err != nil || seq <= 0 {
+		reject(w, 400, "invalid_message")
+		return
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	defer tx.Rollback()
+	var ownerID, peerID int64
+	err = tx.QueryRowContext(ctx, `
+		SELECT p.id, other.id FROM messages m JOIN profiles p ON p.owner=?
+		JOIN profiles other ON other.owner=CASE WHEN m.sender=p.owner THEN m.recipient ELSE m.sender END
+		LEFT JOIN message_versions v ON v.seq=m.seq
+		WHERE m.seq=? AND (m.sender=p.owner OR m.recipient=p.owner) AND coalesce(v.deleted,0)=0`, owner, seq).Scan(&ownerID, &peerID)
+	if errors.Is(err, sql.ErrNoRows) {
+		reject(w, 404, "message_unavailable")
+		return
+	}
+	if err == nil {
+		err = change(ctx, tx, ownerID, peerID, seq)
+	}
+	if err == nil {
+		err = tx.Commit()
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	w.WriteHeader(204)
+}
 
 func (s *service) sendMessage(w http.ResponseWriter, r *http.Request) {
 	sender := active(r).owner
@@ -1159,12 +1382,13 @@ func (s *service) sendMessage(w http.ResponseWriter, r *http.Request) {
 		ClientID   string `json:"client_id"`
 		Ciphertext []byte `json:"ciphertext"`
 		Attachment string `json:"attachment_id"`
+		ReplyTo    int64  `json:"reply_to"`
 	}
 	if !readJSON(w, r, 100<<10, &in) {
 		return
 	}
 	if !usernamePattern.MatchString(in.Recipient) || sender == in.Recipient || !messageIDPattern.MatchString(in.ClientID) ||
-		len(in.Ciphertext) < 16 || len(in.Ciphertext) > 64<<10 || (in.Attachment != "" && !fileIDPattern.MatchString(in.Attachment)) {
+		len(in.Ciphertext) < 16 || len(in.Ciphertext) > 64<<10 || in.ReplyTo < 0 || (in.Attachment != "" && !fileIDPattern.MatchString(in.Attachment)) {
 		reject(w, 400, "invalid_message")
 		return
 	}
@@ -1176,10 +1400,11 @@ func (s *service) sendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	var prior message
-	err = tx.QueryRowContext(ctx, `SELECT `+messageColumns+` FROM messages WHERE sender=? AND client_id=?`, sender, in.ClientID).
-		Scan(&prior.Seq, &prior.Sender, &prior.Recipient, &prior.ClientID, &prior.Ciphertext, &prior.Attachment, &prior.Created)
+	err = tx.QueryRowContext(ctx, `SELECT `+messageColumns+`,coalesce((SELECT target FROM message_replies WHERE seq=messages.seq),0)
+		FROM messages WHERE sender=? AND client_id=?`, sender, in.ClientID).
+		Scan(&prior.Seq, &prior.Sender, &prior.Recipient, &prior.ClientID, &prior.Ciphertext, &prior.Attachment, &prior.Created, &prior.ReplyTo)
 	if err == nil {
-		if prior.Recipient != in.Recipient || prior.Attachment != in.Attachment || !bytes.Equal(prior.Ciphertext, in.Ciphertext) {
+		if prior.Recipient != in.Recipient || prior.Attachment != in.Attachment || prior.ReplyTo != in.ReplyTo || !bytes.Equal(prior.Ciphertext, in.Ciphertext) {
 			reject(w, 409, "message_id_conflict")
 			return
 		}
@@ -1212,6 +1437,19 @@ func (s *service) sendMessage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if in.ReplyTo > 0 {
+		err = tx.QueryRowContext(ctx, `SELECT 1 FROM messages m LEFT JOIN message_versions v ON v.seq=m.seq
+			WHERE m.seq=? AND ((m.sender=? AND m.recipient=?) OR (m.sender=? AND m.recipient=?))
+			AND coalesce(v.deleted,0)=0`, in.ReplyTo, sender, in.Recipient, in.Recipient, sender).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			reject(w, 404, "message_unavailable")
+			return
+		}
+		if err != nil {
+			internal(w, err)
+			return
+		}
+	}
 	created := s.stamp()
 	result, err := tx.ExecContext(ctx, `INSERT INTO messages(sender,recipient,client_id,body,attachment,created) VALUES(?,?,?,?,?,?)`, sender, in.Recipient, in.ClientID, in.Ciphertext, in.Attachment, created)
 	if err != nil {
@@ -1219,6 +1457,9 @@ func (s *service) sendMessage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	seq, err := result.LastInsertId()
+	if err == nil && in.ReplyTo > 0 {
+		_, err = tx.ExecContext(ctx, `INSERT INTO message_replies(seq,target) VALUES(?,?)`, seq, in.ReplyTo)
+	}
 	if err == nil {
 		err = tx.Commit()
 	}
@@ -1228,7 +1469,7 @@ func (s *service) sendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	s.notify(sender)
 	s.notify(in.Recipient)
-	write(w, 201, message{Seq: seq, Sender: sender, Recipient: in.Recipient, ClientID: in.ClientID, Ciphertext: in.Ciphertext, Attachment: in.Attachment, Created: created})
+	write(w, 201, message{Seq: seq, Sender: sender, Recipient: in.Recipient, ClientID: in.ClientID, Ciphertext: in.Ciphertext, Attachment: in.Attachment, Created: created, ReplyTo: in.ReplyTo})
 }
 
 func (s *service) messages(w http.ResponseWriter, r *http.Request) {
@@ -1252,7 +1493,8 @@ func (s *service) messages(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = value
 	}
-	const fields = `m.seq,m.sender,m.recipient,m.client_id,m.body,m.attachment,m.created,coalesce(v.revision,1),coalesce(v.changed_at,0)`
+	const fields = `m.seq,m.sender,m.recipient,m.client_id,m.body,m.attachment,m.created,coalesce(v.revision,1),coalesce(v.changed_at,0),
+		coalesce((SELECT target FROM message_replies WHERE seq=m.seq),0)`
 	const visible = ` FROM messages m LEFT JOIN message_versions v ON v.seq=m.seq WHERE m.seq>? AND coalesce(v.deleted,0)=0 `
 	rows, err := s.db.QueryContext(r.Context(), `SELECT `+fields+visible+` AND m.sender=?
      UNION ALL SELECT `+fields+visible+` AND m.recipient=? ORDER BY 1 LIMIT ?`, after, owner, after, owner, limit+1)
@@ -1269,7 +1511,7 @@ func (s *service) messages(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		var item message
-		if err := rows.Scan(&item.Seq, &item.Sender, &item.Recipient, &item.ClientID, &item.Ciphertext, &item.Attachment, &item.Created, &item.Revision, &item.EditedAt); err != nil {
+		if err := rows.Scan(&item.Seq, &item.Sender, &item.Recipient, &item.ClientID, &item.Ciphertext, &item.Attachment, &item.Created, &item.Revision, &item.EditedAt, &item.ReplyTo); err != nil {
 			internal(w, err)
 			return
 		}
@@ -1541,15 +1783,15 @@ func (s *service) sweep(ctx context.Context, startup bool) error {
 }
 
 type profileInfo struct {
-	ID          int    `json:"id"`
-	Username    string `json:"username"`
-	Online      *bool  `json:"online"`
-	HasChat     bool   `json:"has_chat"`
-	KeysReady   bool   `json:"keys_ready"`
-	ShowOnline  *bool  `json:"show_online,omitempty"`
-	HasPassword *bool  `json:"has_password,omitempty"`
-	Nickname    string `json:"nickname,omitempty"`
-	AvatarURL   string `json:"avatar_url,omitempty"`
+	ID            int      `json:"id"`
+	Username      string   `json:"username"`
+	Online        *bool    `json:"online"`
+	HasChat       bool     `json:"has_chat"`
+	KeysReady     bool     `json:"keys_ready"`
+	ShowOnline    *bool    `json:"show_online,omitempty"`
+	HasPassword   *bool    `json:"has_password,omitempty"`
+	Nickname      string   `json:"nickname,omitempty"`
+	AvatarURL     string   `json:"avatar_url,omitempty"`
 	BackgroundURL string   `json:"background_url,omitempty"`
 	ProfileTextX  *float64 `json:"profile_text_x,omitempty"`
 	ProfileTextY  *float64 `json:"profile_text_y,omitempty"`
@@ -1610,9 +1852,9 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 	var mode string
 	var lastActive, latestIncoming, latestOutgoing int64
 	var layout, statusPresent bool
-	var avatarX,avatarY,nameX,nameY,usernameX,usernameY float64
+	var avatarX, avatarY, nameX, nameY, usernameX, usernameY float64
 	err := row.Scan(&reply.ID, &reply.Username, &visible, &online, &reply.HasChat, &reply.KeysReady, &reply.Nickname, &avatar, &password, &background, &appearance, &textX, &textY,
-		&layout,&statusPresent,&avatarX,&avatarY,&nameX,&nameY,&usernameX,&usernameY,&mode,&reply.StatusEmoji,&lastActive,&latestIncoming,&latestOutgoing)
+		&layout, &statusPresent, &avatarX, &avatarY, &nameX, &nameY, &usernameX, &usernameY, &mode, &reply.StatusEmoji, &lastActive, &latestIncoming, &latestOutgoing)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "user_unavailable")
 		return
@@ -1634,8 +1876,27 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		reply.ProfileTextX = &textX
 		reply.ProfileTextY = &textY
 	}
-	if layout { reply.AvatarX=&avatarX;reply.AvatarY=&avatarY;reply.NameX=&nameX;reply.NameY=&nameY;reply.UsernameX=&usernameX;reply.UsernameY=&usernameY }
-	if statusPresent { age:=now-lastActive;reply.Status="offline";if mode=="dnd" || (lastActive>0&&age>60&&age<=1200) || (latestIncoming>latestOutgoing&&now-latestIncoming>=300&&age<=1200){reply.Status="dnd"}else if mode=="emoji"&&reply.StatusEmoji!=""{reply.Status="custom"}else if lastActive>0&&age<=60{reply.Status="online"} } else { reply.StatusEmoji="" }
+	if layout {
+		reply.AvatarX = &avatarX
+		reply.AvatarY = &avatarY
+		reply.NameX = &nameX
+		reply.NameY = &nameY
+		reply.UsernameX = &usernameX
+		reply.UsernameY = &usernameY
+	}
+	if statusPresent {
+		age := now - lastActive
+		reply.Status = "offline"
+		if mode == "dnd" || (lastActive > 0 && age > 60 && age <= 1200) || (latestIncoming > latestOutgoing && now-latestIncoming >= 300 && age <= 1200) {
+			reply.Status = "dnd"
+		} else if mode == "emoji" && reply.StatusEmoji != "" {
+			reply.Status = "custom"
+		} else if lastActive > 0 && age <= 60 {
+			reply.Status = "online"
+		}
+	} else {
+		reply.StatusEmoji = ""
+	}
 	if reply.Username == owner {
 		reply.HasPassword = &password
 		reply.ShowOnline = &visible
@@ -2051,47 +2312,102 @@ func (s *service) setProfileLayout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		AvatarX *float64 `json:"avatar_x"`; AvatarY *float64 `json:"avatar_y"`
-		NameX *float64 `json:"name_x"`; NameY *float64 `json:"name_y"`
-		UsernameX *float64 `json:"username_x"`; UsernameY *float64 `json:"username_y"`
+		AvatarX   *float64 `json:"avatar_x"`
+		AvatarY   *float64 `json:"avatar_y"`
+		NameX     *float64 `json:"name_x"`
+		NameY     *float64 `json:"name_y"`
+		UsernameX *float64 `json:"username_x"`
+		UsernameY *float64 `json:"username_y"`
 	}
 	if !readJSON(w, r, 1024, &in) {
 		return
 	}
-	values:=[]*float64{in.AvatarX,in.AvatarY,in.NameX,in.NameY,in.UsernameX,in.UsernameY}
-	for _,v:=range values { if v==nil || *v!=*v || *v<0.06 || *v>0.94 { reject(w,400,"invalid_profile_layout"); return } }
-	_, err := s.db.ExecContext(r.Context(), `INSERT INTO profile_layout(owner,avatar_x,avatar_y,name_x,name_y,username_x,username_y) VALUES(?,?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET avatar_x=excluded.avatar_x,avatar_y=excluded.avatar_y,name_x=excluded.name_x,name_y=excluded.name_y,username_x=excluded.username_x,username_y=excluded.username_y`,owner,*in.AvatarX,*in.AvatarY,*in.NameX,*in.NameY,*in.UsernameX,*in.UsernameY)
-	if err != nil { internal(w,err); return }
-	write(w,200,map[string]any{"avatar_x":*in.AvatarX,"avatar_y":*in.AvatarY,"name_x":*in.NameX,"name_y":*in.NameY,"username_x":*in.UsernameX,"username_y":*in.UsernameY})
-}
-
-func (s *service) setProfileStatus(w http.ResponseWriter,r *http.Request) {
-	owner:=active(r).owner
-	var in struct { Mode string `json:"mode"`; Emoji string `json:"emoji"` }
-	if !readJSON(w,r,1024,&in) { return }
-	in.Emoji=strings.TrimSpace(in.Emoji)
-	if (in.Mode!="auto"&&in.Mode!="dnd"&&in.Mode!="emoji") || (in.Mode=="emoji"&&(in.Emoji==""||len([]rune(in.Emoji))>4)) {
-		reject(w,400,"invalid_status"); return
+	values := []*float64{in.AvatarX, in.AvatarY, in.NameX, in.NameY, in.UsernameX, in.UsernameY}
+	for _, v := range values {
+		if v == nil || *v != *v || *v < 0.06 || *v > 0.94 {
+			reject(w, 400, "invalid_profile_layout")
+			return
+		}
 	}
-	_,err:=s.db.ExecContext(r.Context(),`INSERT INTO profile_status(owner,mode,emoji,last_active) VALUES(?,?,?,?) ON CONFLICT(owner) DO UPDATE SET mode=excluded.mode,emoji=excluded.emoji`,owner,in.Mode,in.Emoji,s.stamp())
-	if err!=nil { internal(w,err); return }
-	write(w,200,map[string]string{"status":in.Mode,"status_emoji":in.Emoji})
+	_, err := s.db.ExecContext(r.Context(), `INSERT INTO profile_layout(owner,avatar_x,avatar_y,name_x,name_y,username_x,username_y) VALUES(?,?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET avatar_x=excluded.avatar_x,avatar_y=excluded.avatar_y,name_x=excluded.name_x,name_y=excluded.name_y,username_x=excluded.username_x,username_y=excluded.username_y`, owner, *in.AvatarX, *in.AvatarY, *in.NameX, *in.NameY, *in.UsernameX, *in.UsernameY)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, map[string]any{"avatar_x": *in.AvatarX, "avatar_y": *in.AvatarY, "name_x": *in.NameX, "name_y": *in.NameY, "username_x": *in.UsernameX, "username_y": *in.UsernameY})
 }
 
-func (s *service) setUsername(w http.ResponseWriter,r *http.Request) {
-	old:=active(r).owner
-	var in struct { Username string `json:"username"` }
-	if !readJSON(w,r,1024,&in){return}
-	next:=strings.ToLower(strings.TrimSpace(strings.TrimPrefix(in.Username,"@")))
-	if !usernamePattern.MatchString(next){reject(w,400,"invalid_username");return}
-	if next==old{write(w,200,map[string]string{"username":next});return}
-	tx,err:=s.db.BeginTx(r.Context(),nil);if err!=nil{internal(w,err);return};defer tx.Rollback()
-	if _,err=tx.ExecContext(r.Context(),`PRAGMA defer_foreign_keys=ON`);err!=nil{internal(w,err);return}
-	res,err:=tx.ExecContext(r.Context(),`UPDATE accounts SET name=? WHERE name=? AND NOT EXISTS(SELECT 1 FROM accounts WHERE name=?)`,next,old,next)
-	if err!=nil{internal(w,err);return};changed,_:=res.RowsAffected();if changed!=1{reject(w,409,"username_unavailable");return}
-	updates:=[]string{"UPDATE profiles SET owner=? WHERE owner=?","UPDATE enrollments SET name=? WHERE name=?","UPDATE sessions SET owner=? WHERE owner=?","UPDATE android_keys SET owner=? WHERE owner=?","UPDATE login_steps SET owner=? WHERE owner=?","UPDATE profile_details SET owner=? WHERE owner=?","UPDATE profile_appearance SET owner=? WHERE owner=?","UPDATE profile_layout SET owner=? WHERE owner=?","UPDATE profile_status SET owner=? WHERE owner=?","UPDATE android_keys_v3 SET owner=? WHERE owner=?","UPDATE bundles SET owner=? WHERE owner=?","UPDATE prekeys SET owner=? WHERE owner=?","UPDATE files SET owner=? WHERE owner=?","UPDATE files SET recipient=? WHERE recipient=?","UPDATE messages SET sender=? WHERE sender=?","UPDATE messages SET recipient=? WHERE recipient=?"}
-	for _,q:=range updates{if _,err=tx.ExecContext(r.Context(),q,next,old);err!=nil{internal(w,err);return}}
-	if err=tx.Commit();err!=nil{internal(w,err);return};write(w,200,map[string]string{"username":next})
+func (s *service) setProfileStatus(w http.ResponseWriter, r *http.Request) {
+	owner := active(r).owner
+	var in struct {
+		Mode  string `json:"mode"`
+		Emoji string `json:"emoji"`
+	}
+	if !readJSON(w, r, 1024, &in) {
+		return
+	}
+	in.Emoji = strings.TrimSpace(in.Emoji)
+	if (in.Mode != "auto" && in.Mode != "dnd" && in.Mode != "emoji") || (in.Mode == "emoji" && (in.Emoji == "" || len([]rune(in.Emoji)) > 4)) {
+		reject(w, 400, "invalid_status")
+		return
+	}
+	_, err := s.db.ExecContext(r.Context(), `INSERT INTO profile_status(owner,mode,emoji,last_active) VALUES(?,?,?,?) ON CONFLICT(owner) DO UPDATE SET mode=excluded.mode,emoji=excluded.emoji`, owner, in.Mode, in.Emoji, s.stamp())
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, map[string]string{"status": in.Mode, "status_emoji": in.Emoji})
+}
+
+func (s *service) setUsername(w http.ResponseWriter, r *http.Request) {
+	old := active(r).owner
+	var in struct {
+		Username string `json:"username"`
+	}
+	if !readJSON(w, r, 1024, &in) {
+		return
+	}
+	next := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(in.Username, "@")))
+	if !usernamePattern.MatchString(next) {
+		reject(w, 400, "invalid_username")
+		return
+	}
+	if next == old {
+		write(w, 200, map[string]string{"username": next})
+		return
+	}
+	tx, err := s.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(r.Context(), `PRAGMA defer_foreign_keys=ON`); err != nil {
+		internal(w, err)
+		return
+	}
+	res, err := tx.ExecContext(r.Context(), `UPDATE accounts SET name=? WHERE name=? AND NOT EXISTS(SELECT 1 FROM accounts WHERE name=?)`, next, old, next)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	changed, _ := res.RowsAffected()
+	if changed != 1 {
+		reject(w, 409, "username_unavailable")
+		return
+	}
+	updates := []string{"UPDATE profiles SET owner=? WHERE owner=?", "UPDATE enrollments SET name=? WHERE name=?", "UPDATE sessions SET owner=? WHERE owner=?", "UPDATE android_keys SET owner=? WHERE owner=?", "UPDATE login_steps SET owner=? WHERE owner=?", "UPDATE profile_details SET owner=? WHERE owner=?", "UPDATE profile_appearance SET owner=? WHERE owner=?", "UPDATE profile_layout SET owner=? WHERE owner=?", "UPDATE profile_status SET owner=? WHERE owner=?", "UPDATE android_keys_v3 SET owner=? WHERE owner=?", "UPDATE bundles SET owner=? WHERE owner=?", "UPDATE prekeys SET owner=? WHERE owner=?", "UPDATE files SET owner=? WHERE owner=?", "UPDATE files SET recipient=? WHERE recipient=?", "UPDATE messages SET sender=? WHERE sender=?", "UPDATE messages SET recipient=? WHERE recipient=?"}
+	for _, q := range updates {
+		if _, err = tx.ExecContext(r.Context(), q, next, old); err != nil {
+			internal(w, err)
+			return
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, map[string]string{"username": next})
 }
 
 func (s *service) setNickname(w http.ResponseWriter, r *http.Request) {
@@ -2233,7 +2549,8 @@ func (s *service) messageChanges(w http.ResponseWriter, r *http.Request) {
 		}
 		cursor = parsed
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT c.cursor,m.seq,m.sender,m.recipient,m.client_id,m.body,m.attachment,m.created,v.revision,v.changed_at,v.deleted
+	rows, err := s.db.QueryContext(r.Context(), `SELECT c.cursor,m.seq,m.sender,m.recipient,m.client_id,m.body,m.attachment,m.created,v.revision,v.changed_at,v.deleted,
+		coalesce((SELECT target FROM message_replies WHERE seq=m.seq),0)
          FROM (SELECT * FROM message_changes WHERE sender=? AND cursor>? UNION ALL
          SELECT * FROM message_changes WHERE recipient=? AND cursor>? ORDER BY cursor LIMIT 51) c
          JOIN messages m ON m.seq=c.seq JOIN message_versions v ON v.seq=c.seq ORDER BY c.cursor`, owner, cursor, owner, cursor)
@@ -2250,7 +2567,7 @@ func (s *service) messageChanges(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 		var item message
-		if err = rows.Scan(&cursor, &item.Seq, &item.Sender, &item.Recipient, &item.ClientID, &item.Ciphertext, &item.Attachment, &item.Created, &item.Revision, &item.EditedAt, &item.Deleted); err != nil {
+		if err = rows.Scan(&cursor, &item.Seq, &item.Sender, &item.Recipient, &item.ClientID, &item.Ciphertext, &item.Attachment, &item.Created, &item.Revision, &item.EditedAt, &item.Deleted, &item.ReplyTo); err != nil {
 			internal(w, err)
 			return
 		}
@@ -2263,4 +2580,3 @@ func (s *service) messageChanges(w http.ResponseWriter, r *http.Request) {
 	rows.Close()
 	write(w, 200, map[string]any{"items": items, "next_after": cursor, "has_more": more})
 }
-

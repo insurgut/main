@@ -30,6 +30,72 @@ type fixture struct {
 	tick atomic.Int64
 }
 
+func TestChatState(t *testing.T) {
+	f := fixture{t: t}
+	f.tick.Store(1800000000)
+	s, err := openService(t.TempDir(), "relay.example", "https://relay.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.close()
+	f.s = s
+	s.now = func() time.Time { return time.Unix(f.tick.Load(), 0) }
+	alice, _ := f.signup("alice", "")
+	bob, _ := f.signup("bob", "")
+	eve, _ := f.signup("eve", "")
+	var first, second message
+	f.request("POST", "/v1/messages", alice, map[string]any{"recipient": "bob", "client_id": "chat-state-0001", "ciphertext": random(32)}, 201, &first)
+	f.request("POST", "/v1/messages", bob, map[string]any{"recipient": "alice", "client_id": "chat-state-0002", "ciphertext": random(32), "reply_to": first.Seq}, 201, &second)
+	f.request("POST", "/v1/messages", eve, map[string]any{"recipient": "bob", "client_id": "chat-state-0003", "ciphertext": random(32), "reply_to": first.Seq}, 404, nil)
+	if second.ReplyTo != first.Seq {
+		t.Fatal("reply reference lost on send")
+	}
+	var history struct{ Items []message }
+	f.request("GET", "/v1/messages", alice, nil, 200, &history)
+	if len(history.Items) != 2 || history.Items[1].ReplyTo != first.Seq {
+		t.Fatalf("reply missing from history: %+v", history.Items)
+	}
+	path := fmt.Sprintf("/v1/messages/%d", first.Seq)
+	f.request("PUT", path+"/reaction", eve, map[string]string{"emoji": "🔥"}, 404, nil)
+	f.request("PUT", path+"/reaction", bob, map[string]string{"emoji": "🔥"}, 204, nil)
+	f.request("PUT", path+"/pin", bob, map[string]bool{"pinned": true}, 204, nil)
+	f.request("PUT", "/v1/chats/alice/read", bob, map[string]int64{"seq": first.Seq}, 204, nil)
+	f.request("PUT", "/v1/chats/alice/read", eve, map[string]int64{"seq": first.Seq}, 404, nil)
+	type state struct {
+		Pinned    int64
+		Reactions []struct {
+			Seq   int64
+			Emoji string
+			Mine  bool
+		}
+		Reads []struct {
+			Peer string
+			Seq  int64
+			Mine bool
+		}
+	}
+	var a, b, e state
+	f.request("GET", "/v1/chats/state?peer=bob", alice, nil, 200, &a)
+	f.request("GET", "/v1/chats/state?peer=alice", bob, nil, 200, &b)
+	f.request("GET", "/v1/chats/state?peer=alice", eve, nil, 200, &e)
+	if a.Pinned != 0 || len(a.Reactions) != 1 || a.Reactions[0].Emoji != "🔥" || a.Reactions[0].Mine ||
+		len(a.Reads) != 1 || a.Reads[0].Mine || a.Reads[0].Peer != "bob" || a.Reads[0].Seq != first.Seq {
+		t.Fatalf("unexpected sender state: %+v", a)
+	}
+	if b.Pinned != first.Seq || len(b.Reactions) != 1 || !b.Reactions[0].Mine {
+		t.Fatalf("unexpected reader state: %+v", b)
+	}
+	if e.Pinned != 0 || len(e.Reactions) != 0 || len(e.Reads) != 0 {
+		t.Fatalf("outsider got chat state: %+v", e)
+	}
+	f.request("PUT", path+"/reaction", bob, map[string]string{"emoji": ""}, 204, nil)
+	f.request("DELETE", path, alice, nil, 204, nil)
+	f.request("GET", "/v1/chats/state?peer=alice", bob, nil, 200, &b)
+	if b.Pinned != 0 || len(b.Reactions) != 0 {
+		t.Fatalf("deleted message still visible: %+v", b)
+	}
+}
+
 func (f *fixture) request(method, path, token string, body any, status int, out any) {
 	f.t.Helper()
 	var raw []byte

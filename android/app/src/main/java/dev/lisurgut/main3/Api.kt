@@ -82,9 +82,15 @@ internal data class Person(val username: String, val id: Int, val nickname: Stri
         )
     }
 }
-internal data class Message(val seq: Long, val id: String, val text: String, val time: Long, val mine: Boolean, val version: Int, val edited: Boolean, val pending: Boolean, val media: JSONObject? = null)
-internal data class Conversation(val username: String, val latest: Message, val contact: Person?, val pinned: Boolean = false, val archived: Boolean = false)
-internal data class AccountView(val me: Person, val chats: List<Conversation>, val history: Map<String,List<Message>>, val people: Map<String,Person>, val recent: List<Person> = emptyList())
+internal data class Message(val seq: Long, val id: String, val text: String, val time: Long, val mine: Boolean, val version: Int, val edited: Boolean, val pending: Boolean, val media: JSONObject? = null, val replyTo: Long = 0)
+internal data class Conversation(val username: String, val latest: Message, val contact: Person?, val pinned: Boolean = false, val archived: Boolean = false, val unread: Int = 0, val readByPeer: Long = 0, val readByMe: Long = 0)
+internal data class Reaction(val emoji: String, val mine: Boolean)
+internal data class ChatDetails(val peer: String, val pin: Long, val reactions: Map<Long, List<Reaction>>)
+internal data class AccountView(
+    val me: Person, val chats: List<Conversation>, val history: Map<String,List<Message>>,
+    val people: Map<String,Person>, val recent: List<Person> = emptyList(),
+    val chatDetails: ChatDetails? = null, val chatStateAvailable: Boolean = false,
+)
 internal data class Enrollment(val name: String, val ticket: String, val key: String, val uri: String)
 internal data class LoginStep(val challenge: String?, val account: AccountView?)
 internal class Failure(val status: Int, val code: String, override val message: String): Exception(message)
@@ -283,6 +289,9 @@ internal class MainClient(private val context: Context) {
     private fun save() = vault.save(state)
     private fun authorized(method: String, path: String, body: JSONObject? = null) = Wire.api(method, path, token, body)
     private var lastPresence = 0L
+    private var chatDetails: ChatDetails? = null
+    private var chatStateAvailable = false
+    private var chatStateOwner = ""
 
     @Synchronized fun restore(): AccountView? = if (name.isBlank()) null else snapshot()
     @Synchronized fun step(username: String, code: String): LoginStep {
@@ -465,7 +474,7 @@ internal class MainClient(private val context: Context) {
         return authorized("GET", "/v1/encryption-keys/v3/$peer").also { data.put("key", it) }
     }
 
-    @Synchronized fun sendMedia(peer: String, uri: Uri, caption: String = ""): AccountView {
+    @Synchronized fun sendMedia(peer: String, uri: Uri, caption: String = "", replyTo: Long = 0): AccountView {
         require(handlePattern.matches(peer) && peer != name)
         val resolver = context.contentResolver
         val mime = resolver.getType(uri)?.take(120) ?: "application/octet-stream"
@@ -492,7 +501,7 @@ internal class MainClient(private val context: Context) {
             val safeName = displayName.replace(Regex("[\\r\\n\\u0000-\\u001f]"), " ").take(160).ifBlank { "Файл" }
             val media = json("id" to id, "mime" to mime, "name" to safeName, "size" to total, "caption" to caption.take(2048),
                 "key" to Base64.getEncoder().encodeToString(key), "iv" to Base64.getEncoder().encodeToString(aes.iv))
-            return send(peer, caption.take(2048), media)
+            return send(peer, caption.take(2048), media, replyTo)
         } finally { encrypted.delete() }
     }
 
@@ -525,15 +534,16 @@ internal class MainClient(private val context: Context) {
         } finally { file.delete() }
     }
 
-    @Synchronized fun send(peer: String, text: String, media: JSONObject? = null): AccountView {
+    @Synchronized fun send(peer: String, text: String, media: JSONObject? = null, replyTo: Long = 0): AccountView {
         require(handlePattern.matches(peer) && peer != name && (media != null || text.isNotBlank()) && text.toByteArray().size <= 8192) { "Сообщение пустое или слишком длинное." }
         ensureKeys()
         account.node("hidden_chats").remove(peer)
         val id = UUID.randomUUID().toString()
         val sealed = Encryption.seal(keys, keyFor(peer), name, peer, id, 1, media?.toString() ?: text, if (media == null) protocol else "main-media-v1")
-        val record = json("id" to id, "text" to text, "time" to System.currentTimeMillis()/1000, "mine" to true, "version" to 1, "pending" to true)
+        val record = json("id" to id, "text" to text, "time" to System.currentTimeMillis()/1000, "mine" to true, "version" to 1, "pending" to true, "reply_to" to replyTo)
         peers.node(peer).node("history").put(id, record)
         val outgoing = json("recipient" to peer, "client_id" to id, "ciphertext" to sealed)
+        if (replyTo > 0) outgoing.put("reply_to", replyTo)
         if (media != null) {
             record.put("media", media)
             outgoing.put("attachment_id", media.getString("id"))
@@ -596,11 +606,64 @@ internal class MainClient(private val context: Context) {
         val plaintext = runCatching { Encryption.open(keys, theirKey, sender, recipient, id, version, packet) }.getOrNull() ?: return
         val media = if (attachment.isEmpty()) null else runCatching { JSONObject(plaintext) }.getOrNull()
             ?.takeIf { it.optString("id") == attachment } ?: return
-        history.put(id,json("media" to media,"id" to id,"seq" to item.getLong("seq"),"text" to if (media == null) plaintext else media.optString("caption"),"time" to item.getLong("created_at"),
+        history.put(id,json("media" to media,"id" to id,"seq" to item.getLong("seq"),"reply_to" to item.optLong("reply_to"),"text" to if (media == null) plaintext else media.optString("caption"),"time" to item.getLong("created_at"),
             "mine" to false,"version" to version,"edited" to (version>1)))
     }
 
-    @Synchronized fun poll(): AccountView {
+    @Synchronized fun changeReaction(peer: String, seq: Long, emoji: String): AccountView {
+        authorized("PUT", "/v1/messages/$seq/reaction", json("emoji" to emoji))
+        syncChatState(peer)
+        return snapshot()
+    }
+
+    @Synchronized fun pinMessage(peer: String, seq: Long, pinned: Boolean): AccountView {
+        authorized("PUT", "/v1/messages/$seq/pin", json("pinned" to pinned))
+        syncChatState(peer)
+        return snapshot()
+    }
+
+    @Synchronized fun markRead(peer: String, seq: Long): AccountView {
+        val reads = account.node("read_mine")
+        if (seq <= reads.optLong(peer)) return snapshot()
+        authorized("PUT", "/v1/chats/$peer/read", json("seq" to seq))
+        reads.put(peer, seq)
+        save()
+        return snapshot()
+    }
+
+    private fun syncChatState(peer: String?) {
+        val selected = peer?.takeIf { handlePattern.matches(it) && it != name }
+        val result = try {
+            authorized("GET", "/v1/chats/state" + if (selected == null) "" else "?peer=$selected")
+        } catch (error: Failure) {
+            if (error.status != 404 || error.code.isNotEmpty()) throw error
+            chatStateAvailable = false
+            chatDetails = null
+            return
+        }
+        chatStateOwner = name
+        chatStateAvailable = true
+        var dirty = false
+        for (row in result.items("reads").objects()) {
+            val marks = account.node(if (row.optBoolean("mine")) "read_mine" else "read_remote")
+            val username = row.getString("peer")
+            val seq = row.getLong("seq")
+            if (seq > marks.optLong(username)) {
+                marks.put(username, seq)
+                dirty = true
+            }
+        }
+        if (dirty) save()
+        chatDetails = selected?.let {
+            val reactions = result.items("reactions").objects().groupBy(
+                { reaction -> reaction.getLong("seq") },
+                { reaction -> Reaction(reaction.getString("emoji"), reaction.optBoolean("mine")) },
+            )
+            ChatDetails(it, result.optLong("pinned"), reactions)
+        }
+    }
+
+    @Synchronized fun poll(openChat: String? = null): AccountView {
         ensureKeys()
         if (System.currentTimeMillis()-lastPresence>20_000) {
             authorized("POST","/v1/me/presence")
@@ -621,6 +684,7 @@ internal class MainClient(private val context: Context) {
                 if (!response.optBoolean("has_more")) break
             }
         }
+        syncChatState(openChat)
         return snapshot()
     }
 
@@ -631,7 +695,7 @@ internal class MainClient(private val context: Context) {
             peers.getJSONObject(it).node("history").keys().asSequence().mapNotNull { id ->
                 val data=peers.getJSONObject(it).node("history").optJSONObject(id)
                 data?.let { d -> Message(d.optLong("seq"), id, d.optString("text"), d.optLong("time"), d.optBoolean("mine"),
-                    d.optInt("version",1),d.optBoolean("edited"),d.optBoolean("pending"), d.optJSONObject("media")) }
+                    d.optInt("version",1),d.optBoolean("edited"),d.optBoolean("pending"), d.optJSONObject("media"), d.optLong("reply_to")) }
             }.sortedWith(compareBy<Message>{m->m.time}.thenBy{m->m.seq}).toList()
         }
         val chats=history.mapNotNull { (user,log)->log.lastOrNull()?.let {
@@ -641,10 +705,14 @@ internal class MainClient(private val context: Context) {
                 people[user],
                 peers.optJSONObject(user)?.optBoolean("pinned") == true,
                 peers.optJSONObject(user)?.optBoolean("archived") == true,
+                if (chatStateAvailable && chatStateOwner == name) log.count { msg -> !msg.mine && msg.seq > account.node("read_mine").optLong(user) } else 0,
+                account.node("read_remote").optLong(user),
+                account.node("read_mine").optLong(user),
             )
         } }.sortedWith(compareByDescending<Conversation>{it.pinned}.thenByDescending{it.latest.time})
         val recentPeople = (0 until account.items("recent").length()).mapNotNull { index -> people[account.items("recent").optString(index)] }
-        return AccountView(me,chats,history,people,recentPeople)
+        return AccountView(me,chats,history,people,recentPeople,
+            chatDetails.takeIf { chatStateOwner == name }, chatStateAvailable && chatStateOwner == name)
     }
 }
 

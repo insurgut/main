@@ -19,13 +19,30 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/zipball/main" -o source.zip
+          curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/zipball/${{ github.sha }}" -o source.zip
           mkdir unpacked
           unzip -q source.zip -d unpacked
           cp -a unpacked/*/. .
       - uses: actions/setup-go@v5
         with:
-          go-version: "1.24.x"
+          go-version: "1.25.x"
           cache: true
       - run: gofmt -w main.go f_test.go
       - run: go test ./...
+      - name: Package server for CtrlFree
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p dist
+          go build -trimpath -o dist/main-server .
+          xz -kc dist/main-server > dist/x.xz
+          digest=$(sha256sum dist/main-server | cut -d ' ' -f1)
+          sed -E "s/(digest = \x22)[0-9a-f]{64}(\x22)/\1${digest}\2/" run.py > dist/run.py
+          cp requirements.txt dist/
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MAIN-0.3.9-server
+          path: |
+            dist/run.py
+            dist/x.xz
+            dist/requirements.txt

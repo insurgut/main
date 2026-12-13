@@ -56,6 +56,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -63,12 +64,14 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
+import java.io.File
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -199,6 +202,9 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
     var profileBack by rememberSaveable { mutableStateOf("chats") }
     var revised by remember { mutableStateOf("") }
     var composeText by rememberSaveable(peer) { mutableStateOf("") }
+    var replyTo by remember(peer) { mutableStateOf<Message?>(null) }
+    var forwardText by remember { mutableStateOf<Message?>(null) }
+    var deleteMessages by remember { mutableStateOf<List<EditTarget>>(emptyList()) }
 
     fun run(block: suspend () -> Unit) {
         if (busy) return
@@ -251,7 +257,10 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         while(view != null) {
             delay(3500)
             if(!busy) {
-                try { view=withContext(Dispatchers.IO) { client.poll() } }
+                try {
+                    val opened = peer.takeIf { page == "chat" }
+                    view=withContext(Dispatchers.IO) { client.poll(opened) }
+                }
                 catch (cancellation: CancellationException) { throw cancellation }
                 catch (error: Failure) {
                     if(error.code=="invalid_token") { view=null; resetLogin(); snackbar.showSnackbar(error.message) }
@@ -273,17 +282,19 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
 
     var mediaTarget by rememberSaveable { mutableStateOf("") }
     var mediaPreview by remember { mutableStateOf<Message?>(null) }
-    var pendingMedia by remember { mutableStateOf<Uri?>(null) }
+    var pendingMedia by rememberSaveable(peer) { mutableStateOf<Uri?>(null) }
+    var cameraPhoto by rememberSaveable { mutableStateOf<Uri?>(null) }
     val mediaPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-        val target = mediaTarget
-        if (uri != null && target.isNotBlank()) pendingMedia=uri
+        if (uri != null && mediaTarget == peer && page == "chat") pendingMedia=uri
+    }
+    val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        if(success && mediaTarget==peer && page=="chat") pendingMedia=cameraPhoto
+        else cameraPhoto?.let { context.contentResolver.delete(it,null,null) }
+        cameraPhoto=null
     }
     val recorder = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val target = mediaTarget
         val uri = result.data?.data
-        if (result.resultCode == android.app.Activity.RESULT_OK && uri != null && target.isNotBlank()) run {
-            view = withContext(Dispatchers.IO) { client.sendMedia(target, uri) }
-        }
+        if (result.resultCode == android.app.Activity.RESULT_OK && uri != null && mediaTarget == peer && page == "chat") pendingMedia=uri
     }
     fun pickMedia(type: String) {
         mediaTarget = peer
@@ -293,7 +304,19 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
             } catch (_: ActivityNotFoundException) {
                 mediaPicker.launch("audio/*")
             }
-        } else mediaPicker.launch(if(type=="camera")"image/*" else type)
+        } else if(type=="camera") {
+            val directory=File(context.cacheDir,"camera").apply { mkdirs() }
+            val image=File.createTempFile("photo-",".jpg",directory)
+            try {
+                val uri=FileProvider.getUriForFile(context,"${context.packageName}.files",image)
+                cameraPhoto=uri
+                camera.launch(uri)
+            } catch (_: ActivityNotFoundException) {
+                image.delete()
+                cameraPhoto=null
+                scope.launch { snackbar.showSnackbar("Приложение камеры не найдено") }
+            }
+        } else mediaPicker.launch(type)
     }
     mediaPreview?.let { MediaViewer(client, it) { mediaPreview = null } }
 
@@ -314,7 +337,8 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                             selectedChats=if(selectedChats.size==visible.size) emptySet() else visible
                         },
                     )
-                } else RynetBar(if(archivedView && page=="chats") "archive" else page, view?.people?.get(peer)?.title ?: "@$peer", ::returnBack) {
+                } else RynetBar(if(archivedView && page=="chats") "archive" else page, ::returnBack,
+                    profile={view?.me?.let{openProfile(it.username,"chats")}}) {
                     page="search"; userMatch=null; archivedView=false
                 }
             }
@@ -397,7 +421,9 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                         })
                 }
                 currentPage=="chat" -> {
-                    ConversationScreen(view?.history?.get(peer).orEmpty(), composeText, {composeText=it}, busy,
+                    val chat = view?.chats?.find { it.username == peer }
+                    val enhancedChat = view?.chatStateAvailable == true
+                    key(peer) { ConversationScreen(view?.history?.get(peer).orEmpty(), composeText, {composeText=it}, busy,
                         peer, view?.people?.get(peer)?.title ?: "@$peer", visibleAvatar(peer),
                         when(view?.people?.get(peer)?.status){"online"->"В сети";"dnd"->"Не беспокоить";"custom"->view?.people?.get(peer)?.statusEmoji.orEmpty();else->"Не в сети"},
                         back=::returnBack, profile={openProfile(peer,"chat")}, pick=::pickMedia,attachment=pendingMedia,attachmentChanged={pendingMedia=it},
@@ -406,13 +432,41 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                             val owner=peer
                             val text=composeText.trim()
                             val media=pendingMedia
+                            val target=replyTo?.seq ?: 0L
                             if(text.isNotEmpty()||media!=null) run {
-                                view=withContext(Dispatchers.IO){if(media!=null)client.sendMedia(owner,media,text)else client.send(owner,text)}
-                                if(peer==owner && composeText.trim()==text){composeText="";pendingMedia=null}
+                                view=withContext(Dispatchers.IO){if(media!=null)client.sendMedia(owner,media,text,target)else client.send(owner,text,replyTo=target)}
+                                if(peer==owner && composeText.trim()==text){composeText="";pendingMedia=null;replyTo=null}
                             }
                         },
                         edit={ message -> edit=EditTarget(peer,message); revised=message.text },
-                        remove={ message -> remove=EditTarget(peer,message) })
+                        remove={ message -> remove=EditTarget(peer,message) },
+                        details=view?.chatDetails?.takeIf { it.peer == peer },
+                        stateAvailable=enhancedChat,
+                        readByPeer=chat?.readByPeer ?: 0L, readByMe=chat?.readByMe ?: 0L, active=page=="chat",
+                        replyTo=if(enhancedChat)replyTo else null, reply={replyTo=it},
+                        react={message,emoji->
+                            val target=peer
+                            run{view=withContext(Dispatchers.IO){client.changeReaction(target,message.seq,emoji)}}
+                        },
+                        pin={message,pinned->
+                            val target=peer
+                            run{view=withContext(Dispatchers.IO){client.pinMessage(target,message.seq,pinned)}}
+                        },
+                        markRead={seq->
+                            val target=peer
+                            if(page=="chat" && !busy) scope.launch {
+                                try {
+                                    withContext(Dispatchers.IO){client.markRead(target,seq)}
+                                    if(!busy && page=="chat" && peer==target) {
+                                        val updated=withContext(Dispatchers.IO){client.restore()}
+                                        if(!busy) view=updated
+                                    }
+                                } catch (cancelled:CancellationException) { throw cancelled }
+                                catch (_:Exception) {}
+                            }
+                        },
+                        forward={forwardText=it}, bulkRemove={messages->deleteMessages=messages.map{EditTarget(peer,it)}},
+                    ) }
                 }
                 currentPage=="settings" -> view?.me?.let { me ->
                     val avatar=visibleAvatar(me.username,avatarStamp)
@@ -464,7 +518,8 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
                     val chats=allChats.filter{it.archived==archivedView}
                     if(chats.isEmpty() && (!archivedView && allChats.none{it.archived})) Box(Modifier.fillMaxSize(),contentAlignment=Alignment.Center) {
                         EmptyState("Пока нет чатов","Найди собеседника по юзернейму или ID.")
-                    } else Column(Modifier.padding(horizontal=16.dp)) { Chats(
+                    } else Surface(Modifier.fillMaxSize(), RoundedCornerShape(topStart=28.dp,topEnd=28.dp),
+                        color=MaterialTheme.colorScheme.surfaceContainerLowest) { Chats(
                         chats=chats,
                         archivedCount=if(archivedView)0 else allChats.count{it.archived},
                         selected=selectedChats,
@@ -479,6 +534,45 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
           }
         }
     }
+
+    forwardText?.let { message ->
+        val targets=view?.chats.orEmpty().filterNot { it.archived }
+        AlertDialog(
+            onDismissRequest={forwardText=null},
+            title={Text("Переслать в чат")},
+            text={
+                if(targets.isEmpty()) Text("Нет доступных чатов.")
+                else LazyColumn(Modifier.heightIn(max=320.dp)){
+                    items(targets,key={it.username}){chat->
+                        RynetRow(chat.contact?.title ?: "@${chat.username}",onClick={
+                            run{
+                                view=withContext(Dispatchers.IO){client.send(chat.username,message.text)}
+                                forwardText=null
+                                snackbar.showSnackbar("Сообщение переслано")
+                            }
+                        })
+                    }
+                }
+            },
+            confirmButton={TextButton({forwardText=null}){Text("Отмена")}},
+        )
+    }
+
+    if(deleteMessages.isNotEmpty()) AlertDialog(
+        onDismissRequest={deleteMessages=emptyList()},
+        title={Text("Удалить выбранные сообщения?")},
+        text={Text("Они исчезнут у обоих участников чата.")},
+        dismissButton={TextButton({deleteMessages=emptyList()}){Text("Отмена")}},
+        confirmButton={TextButton(enabled=!busy,onClick={
+            run{
+                while(deleteMessages.isNotEmpty()){
+                    val target=deleteMessages.first()
+                    view=withContext(Dispatchers.IO){client.delete(target.peer,target.message)}
+                    deleteMessages=deleteMessages.drop(1)
+                }
+            }
+        }){Text("Удалить")}},
+    )
 
     edit?.let { target ->
         AlertDialog(onDismissRequest={edit=null},title={Text("Изменить сообщение")},text={
@@ -546,15 +640,26 @@ private fun openAuthenticator(context: Context, data: Enrollment? = null) {
         "logout" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("Выйти из аккаунта?")},
             dismissButton={TextButton(onClick={actionDialog=""}){Text("Отмена")}},
             confirmButton={TextButton(enabled=!busy,onClick={run{view=withContext(Dispatchers.IO){client.logout()};actionDialog="";resetLogin()}}){Text("Выйти")}})
-        "about" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("main 0.3.8")},
+        "about" -> AlertDialog(onDismissRequest={actionDialog=""},title={Text("main 0.3.9")},
             text={Text("Интерфейс на Material 3 в стиле ryNet.")},
             confirmButton={TextButton(onClick={actionDialog=""}){Text("Закрыть")}})
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
-@Composable private fun RynetBar(page: String, peer: String, back: () -> Unit, search: () -> Unit) {
+@Composable private fun RynetBar(page: String, back: () -> Unit, profile: () -> Unit, search: () -> Unit) {
     val title=when(page) { "profile" -> "Профиль"; "settings" -> "Настройки"; "search" -> "Поиск"; "archive" -> "Архив"; else -> "Чаты" }
+    if(page=="chats") {
+        Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surfaceContainer).statusBarsPadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal=12.dp,vertical=4.dp),
+                horizontalArrangement=Arrangement.spacedBy(8.dp,Alignment.End)) {
+                FilledTonalIconButton(search){Icon(Icons.Default.Search,"Поиск")}
+                IconButton(profile){Icon(Icons.Default.Person,"Мой профиль")}
+            }
+            Text(title,Modifier.padding(start=16.dp,top=18.dp,bottom=12.dp),style=MaterialTheme.typography.displaySmall)
+        }
+        return
+    }
     TopAppBar(title={Text(title,maxLines=1,overflow=TextOverflow.Ellipsis)}, navigationIcon={
         if(page=="profile" || page=="archive") IconButton(onClick=back){Icon(Icons.AutoMirrored.Filled.ArrowBack,"Назад")}
     }, actions={
@@ -674,7 +779,8 @@ private fun Chats(
     pin:(Conversation)->Unit={},
     delete:(Conversation)->Unit={},
 ){
-    LazyColumn(contentPadding=PaddingValues(bottom=12.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
+    val pinnedCount=chats.count{it.pinned}
+    LazyColumn(contentPadding=PaddingValues(horizontal=8.dp,vertical=8.dp),verticalArrangement=Arrangement.spacedBy(3.dp)){
         if(archivedCount>0){
             item(key="archive"){
                 Surface(onClick=showArchive,shape=RoundedCornerShape(24.dp),color=MaterialTheme.colorScheme.surfaceContainerHigh,modifier=Modifier.fillMaxWidth().padding(bottom=7.dp)){
@@ -688,11 +794,15 @@ private fun Chats(
                 }
             }
         }
+        if(pinnedCount>0) item(key="pinned-heading"){
+            Text("Закреплённые",Modifier.padding(horizontal=12.dp,vertical=5.dp),
+                style=MaterialTheme.typography.titleSmall,color=MaterialTheme.colorScheme.primary)
+        }
         itemsIndexed(chats,key={_,chat->chat.username}){index,chat->
             val shape=when{
-                chats.size==1->RoundedCornerShape(26.dp)
+                !chat.pinned || pinnedCount==1->RoundedCornerShape(18.dp)
                 index==0->RoundedCornerShape(topStart=26.dp,topEnd=26.dp,bottomStart=8.dp,bottomEnd=8.dp)
-                index==chats.lastIndex->RoundedCornerShape(topStart=8.dp,topEnd=8.dp,bottomStart=26.dp,bottomEnd=26.dp)
+                index==pinnedCount-1->RoundedCornerShape(topStart=8.dp,topEnd=8.dp,bottomStart=26.dp,bottomEnd=26.dp)
                 else->RoundedCornerShape(8.dp)
             }
             val chosen=chat.username in selected
@@ -741,7 +851,8 @@ private fun Chats(
 private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boolean,onClick:()->Unit,onLongClick:()->Unit){
     val avatar=visibleAvatar(chat.username)
     val container by animateColorAsState(
-        if(selected)MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainer,
+        if(selected)MaterialTheme.colorScheme.secondaryContainer else if(chat.pinned)MaterialTheme.colorScheme.surfaceContainer
+        else MaterialTheme.colorScheme.surfaceContainerLowest,
         label="chat-selection",
     )
     Surface(
@@ -750,7 +861,8 @@ private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boo
         color=container,
     ){
         ListItem(
-            headlineContent={Text(chat.contact?.title?:"@${chat.username}",maxLines=1,overflow=TextOverflow.Ellipsis)},
+            headlineContent={Text(chat.contact?.title?:"@${chat.username}",maxLines=1,overflow=TextOverflow.Ellipsis,
+                fontWeight=if(chat.unread>0)FontWeight.Bold else FontWeight.Medium)},
             supportingContent={
                 val preview=(if(chat.latest.mine)"Вы: " else "")+if(chat.latest.media!=null)chat.latest.media.optString("name","Файл")else chat.latest.text
                 Text(preview,maxLines=1,overflow=TextOverflow.Ellipsis)
@@ -765,29 +877,29 @@ private fun ChatListItem(chat:Conversation,shape:RoundedCornerShape,selected:Boo
                     Box(Modifier.size(52.dp)){
                         RynetAvatar(chat.username,avatar,52)
                         chat.contact?.let{ProfileStatusBadge(it,Modifier.align(Alignment.BottomEnd).size(20.dp))}
-                        if(chat.pinned)Surface(
-                            modifier=Modifier.size(20.dp).align(Alignment.TopEnd),
-                            shape=CircleShape,
-                            color=MaterialTheme.colorScheme.inverseSurface,
-                            contentColor=MaterialTheme.colorScheme.inverseOnSurface,
-                        ){Box(contentAlignment=Alignment.Center){Icon(Icons.Default.PushPin,"Закреплён",Modifier.size(12.dp))}}
                     }
                 }
             },
             trailingContent={
                 Column(horizontalAlignment=Alignment.End,verticalArrangement=Arrangement.spacedBy(5.dp)){
-                    Surface(shape=CircleShape,color=MaterialTheme.colorScheme.surfaceContainerHighest){
-                        Text(time(chat.latest.time),style=MaterialTheme.typography.labelMedium,color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(horizontal=8.dp,vertical=3.dp))
-                    }
-                    if(chat.latest.mine){
-                        Surface(shape=CircleShape,color=MaterialTheme.colorScheme.secondaryContainer,contentColor=MaterialTheme.colorScheme.onSecondaryContainer,modifier=Modifier.size(28.dp)){
-                            Box(contentAlignment=Alignment.Center){Icon(if(chat.latest.pending)Icons.Default.Schedule else Icons.Default.DoneAll,"Отправлено",Modifier.size(17.dp))}
+                    Text(time(chat.latest.time),style=MaterialTheme.typography.labelMedium,
+                        color=if(chat.unread>0)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                    when {
+                        chat.unread>0 -> Surface(shape=CircleShape,color=MaterialTheme.colorScheme.primary,contentColor=MaterialTheme.colorScheme.onPrimary) {
+                            Text(if(chat.unread>99)"99+" else chat.unread.toString(),Modifier.padding(horizontal=7.dp,vertical=2.dp),
+                                style=MaterialTheme.typography.labelMedium)
+                        }
+                        chat.pinned -> Icon(Icons.Default.PushPin,"Закреплён",Modifier.size(16.dp))
+                        chat.latest.mine -> {
+                            val read=chat.latest.seq>0 && chat.latest.seq<=chat.readByPeer
+                            Icon(if(chat.latest.pending)Icons.Default.Schedule else if(read)Icons.Default.DoneAll else Icons.Default.Done,
+                                if(chat.latest.pending)"Отправляется" else if(read)"Прочитано" else "Отправлено",Modifier.size(16.dp))
                         }
                     }
                 }
             },
             colors=ListItemDefaults.colors(containerColor=Color.Transparent),
-            modifier=Modifier.heightIn(min=88.dp),
+            modifier=Modifier.heightIn(min=72.dp),
         )
     }
 }

@@ -16,7 +16,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/zipball/main" -o source.zip
+          curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${{ github.repository }}/zipball/${{ github.sha }}" -o source.zip
           mkdir unpacked
           unzip -q source.zip -d unpacked
           cp -a unpacked/*/. .
@@ -32,5 +32,5 @@ jobs:
         run: gradle :app:assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
         with:
-          name: MAIN-0.3.6
+          name: MAIN-0.3.9
           path: android/app/build/outputs/apk/debug/app-debug.apk
