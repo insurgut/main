@@ -21,7 +21,7 @@ def main():
         raise SystemExit("The bundled Go server requires Linux x86-64. Select the Go runtime and run main.go on other platforms.")
 
     source = Path(__file__).resolve().with_name("x.xz")
-    digest = "f39f4c0c8afeb7b0668d45fb207e66cc2f03ea8f3070fb03f23d5a0390e60375"
+    digest = "0a912dcd4830eb0fc7315d30d976b9673737bf5b4e15c8bb113ce2de621dc5f6"
     cache = Path.home() / ".cache" / "messenger-api"
     cache.mkdir(parents=True, mode=0o700, exist_ok=True)
     target = cache / digest

@@ -60,6 +60,7 @@ CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY CHECK(id BETWEEN 100
 CREATE TABLE IF NOT EXISTS android_keys (owner TEXT PRIMARY KEY REFERENCES accounts(name), encryption TEXT NOT NULL, signature TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS login_steps (ticket BLOB PRIMARY KEY, owner TEXT NOT NULL REFERENCES accounts(name), expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS login_steps_expiration ON login_steps(expires);
+CREATE TABLE IF NOT EXISTS profile_palette (owner TEXT PRIMARY KEY REFERENCES accounts(name) ON DELETE CASCADE, options TEXT NOT NULL DEFAULT '{}', portrait_url TEXT NOT NULL DEFAULT '', expires INTEGER NOT NULL DEFAULT 0, colors TEXT NOT NULL DEFAULT '[]', portrait BLOB, portrait_credit TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS profile_details (owner TEXT PRIMARY KEY REFERENCES accounts(name), nickname TEXT NOT NULL DEFAULT '', avatar BLOB);
 CREATE TABLE IF NOT EXISTS profile_appearance (owner TEXT PRIMARY KEY REFERENCES accounts(name), background BLOB, text_x REAL NOT NULL DEFAULT 0.5 CHECK(text_x BETWEEN 0 AND 1), text_y REAL NOT NULL DEFAULT 0.72 CHECK(text_y BETWEEN 0 AND 1));
 CREATE TABLE IF NOT EXISTS profile_layout (owner TEXT PRIMARY KEY REFERENCES accounts(name), avatar_x REAL NOT NULL DEFAULT 0.5, avatar_y REAL NOT NULL DEFAULT 0.34, name_x REAL NOT NULL DEFAULT 0.5, name_y REAL NOT NULL DEFAULT 0.66, username_x REAL NOT NULL DEFAULT 0.5, username_y REAL NOT NULL DEFAULT 0.78);
@@ -260,7 +261,7 @@ func openService(root, domain, origin string) (*service, error) {
 		}
 	}()
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(schema + storySchema + identityRecoverySchema + spaceSchema + discussionEncryptedSchema + discussionDirectorySchema); err != nil {
+	if _, err = db.Exec(schema + storySchema + identityRecoverySchema + spaceSchema + discussionEncryptedSchema + discussionDirectorySchema + discussionCustomPermissionsSchema + discussionNoticeSchema); err != nil {
 		return nil, err
 	}
 	if _, err = db.Exec(`INSERT INTO profiles(id,owner)
@@ -333,9 +334,11 @@ func internal(w http.ResponseWriter, err error) {
 }
 
 func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
+	s.bindGIFRoutes(route)
 	s.bindStoryRoutes(route)
 	s.bindDiscussionRoutes(route)
 	s.bindDiscussionEncryptedRoutes(route)
+	s.bindDiscussionNoticeRoutes(route)
 	s.bindDiscussionDirectoryRoutes(route)
 	s.bindCallRoutes(route)
 	route("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
@@ -343,7 +346,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.5.3"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.5.4"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -357,6 +360,8 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 	route("PUT /v1/me/profile/background", s.authorize(s.putProfileBackground))
 	route("DELETE /v1/me/profile/background", s.authorize(s.deleteProfileBackground))
 	route("PUT /v1/me/profile/layout", s.authorize(s.setProfileLayout))
+	route("POST /v1/me/profile/palette", s.authorize(s.previewProfilePalette))
+	route("PUT /v1/me/profile/palette", s.authorize(s.saveProfilePalette))
 	route("PUT /v1/me/status", s.authorize(s.setProfileStatus))
 	route("PUT /v1/me/username", s.authorize(s.setUsername))
 	route("PUT /v1/me/nickname", s.authorize(s.setNickname))
@@ -2160,7 +2165,7 @@ func (s *service) sweep(ctx context.Context, startup bool) error {
 	if err := s.sweepStories(ctx, now); err != nil {
 		return err
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM enrollments WHERE expires<=?; DELETE FROM sessions WHERE expires<=?; DELETE FROM limits WHERE expires<=?; DELETE FROM presence_sessions WHERE expires<=?; DELETE FROM login_steps WHERE expires<=?; DELETE FROM chat_typing WHERE expires<=?`, now, now, now, now, now, now)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM enrollments WHERE expires<=?; DELETE FROM sessions WHERE expires<=?; DELETE FROM limits WHERE expires<=?; DELETE FROM presence_sessions WHERE expires<=?; DELETE FROM login_steps WHERE expires<=?; DELETE FROM chat_typing WHERE expires<=?; DELETE FROM discussion_notices WHERE expires<=?`, now, now, now, now, now, now, now)
 	if err != nil {
 		return err
 	}
@@ -2193,30 +2198,33 @@ func (s *service) sweep(ctx context.Context, startup bool) error {
 }
 
 type profileInfo struct {
-	ID            int             `json:"id"`
-	Username      string          `json:"username"`
-	Online        *bool           `json:"online"`
-	HasChat       bool            `json:"has_chat"`
-	KeysReady     bool            `json:"keys_ready"`
-	ShowOnline    *bool           `json:"show_online,omitempty"`
-	HasPassword   *bool           `json:"has_password,omitempty"`
-	Nickname      string          `json:"nickname,omitempty"`
-	AvatarURL     string          `json:"avatar_url,omitempty"`
-	BackgroundURL string          `json:"background_url,omitempty"`
-	ProfileTextX  *float64        `json:"profile_text_x,omitempty"`
-	ProfileTextY  *float64        `json:"profile_text_y,omitempty"`
-	AvatarX       *float64        `json:"avatar_x,omitempty"`
-	AvatarY       *float64        `json:"avatar_y,omitempty"`
-	NameX         *float64        `json:"name_x,omitempty"`
-	NameY         *float64        `json:"name_y,omitempty"`
-	UsernameX     *float64        `json:"username_x,omitempty"`
-	UsernameY     *float64        `json:"username_y,omitempty"`
-	Status        string          `json:"status,omitempty"`
-	StatusEmoji   string          `json:"status_emoji,omitempty"`
-	LastSeen      int64           `json:"last_seen,omitempty"`
-	About         string          `json:"about,omitempty"`
-	Privacy       *profilePrivacy `json:"privacy,omitempty"`
-	BlockedByMe   bool            `json:"blocked_by_me,omitempty"`
+	UsernameColors  []string         `json:"username_colors,omitempty"`
+	PortraitDetails *portraitLicense `json:"portrait_details,omitempty"`
+	StyledPortrait  bool             `json:"styled_portrait,omitempty"`
+	ID              int              `json:"id"`
+	Username        string           `json:"username"`
+	Online          *bool            `json:"online"`
+	HasChat         bool             `json:"has_chat"`
+	KeysReady       bool             `json:"keys_ready"`
+	ShowOnline      *bool            `json:"show_online,omitempty"`
+	HasPassword     *bool            `json:"has_password,omitempty"`
+	Nickname        string           `json:"nickname,omitempty"`
+	AvatarURL       string           `json:"avatar_url,omitempty"`
+	BackgroundURL   string           `json:"background_url,omitempty"`
+	ProfileTextX    *float64         `json:"profile_text_x,omitempty"`
+	ProfileTextY    *float64         `json:"profile_text_y,omitempty"`
+	AvatarX         *float64         `json:"avatar_x,omitempty"`
+	AvatarY         *float64         `json:"avatar_y,omitempty"`
+	NameX           *float64         `json:"name_x,omitempty"`
+	NameY           *float64         `json:"name_y,omitempty"`
+	UsernameX       *float64         `json:"username_x,omitempty"`
+	UsernameY       *float64         `json:"username_y,omitempty"`
+	Status          string           `json:"status,omitempty"`
+	StatusEmoji     string           `json:"status_emoji,omitempty"`
+	LastSeen        int64            `json:"last_seen,omitempty"`
+	About           string           `json:"about,omitempty"`
+	Privacy         *profilePrivacy  `json:"privacy,omitempty"`
+	BlockedByMe     bool             `json:"blocked_by_me,omitempty"`
 }
 
 const presenceLifetime = 45
@@ -2238,12 +2246,12 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
             EXISTS(SELECT 1 FROM messages WHERE sender=p.owner AND recipient=?),
         (EXISTS(SELECT 1 FROM bundles b WHERE b.owner=p.owner) OR EXISTS(SELECT 1 FROM android_keys k WHERE k.owner=p.owner)
             OR EXISTS(SELECT 1 FROM android_keys_v3 k WHERE k.owner=p.owner)),
-        COALESCE(d.nickname,''),d.avatar IS NOT NULL,a.password IS NOT NULL,
+        COALESCE(d.nickname,''),COALESCE(d.avatar, pp.portrait) IS NOT NULL,a.password IS NOT NULL,COALESCE(pp.colors,'[]'),pp.portrait IS NOT NULL AND d.avatar IS NULL,COALESCE(pp.portrait_credit,''),
         pa.background IS NOT NULL,pa.owner IS NOT NULL,COALESCE(pa.text_x,0.5),COALESCE(pa.text_y,0.72),
         pl.owner IS NOT NULL,ps.owner IS NOT NULL,COALESCE(pl.avatar_x,0.5),COALESCE(pl.avatar_y,0.34),COALESCE(pl.name_x,0.5),COALESCE(pl.name_y,0.66),COALESCE(pl.username_x,0.5),COALESCE(pl.username_y,0.78),
         COALESCE(ps.mode,'auto'),COALESCE(ps.emoji,''),COALESCE(ps.last_active,0)
         FROM profiles p JOIN accounts a ON a.name=p.owner LEFT JOIN profile_details d ON d.owner=p.owner
-        LEFT JOIN profile_appearance pa ON pa.owner=p.owner LEFT JOIN profile_layout pl ON pl.owner=p.owner LEFT JOIN profile_status ps ON ps.owner=p.owner WHERE `
+        LEFT JOIN profile_palette pp ON pp.owner=p.owner LEFT JOIN profile_appearance pa ON pa.owner=p.owner LEFT JOIN profile_layout pl ON pl.owner=p.owner LEFT JOIN profile_status ps ON ps.owner=p.owner WHERE `
 	now := s.stamp()
 	var row *sql.Row
 	id, parseErr := strconv.Atoi(target)
@@ -2260,13 +2268,14 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var reply profileInfo
-	var visible, online, avatar, password, background, appearance bool
+	var visible, online, avatar, password, background, appearance, styledPortrait bool
+	var colors, portraitCredit string
 	var textX, textY float64
 	var mode string
 	var lastActive int64
 	var layout, statusPresent bool
 	var avatarX, avatarY, nameX, nameY, usernameX, usernameY float64
-	err := row.Scan(&reply.ID, &reply.Username, &visible, &online, &reply.HasChat, &reply.KeysReady, &reply.Nickname, &avatar, &password, &background, &appearance, &textX, &textY,
+	err := row.Scan(&reply.ID, &reply.Username, &visible, &online, &reply.HasChat, &reply.KeysReady, &reply.Nickname, &avatar, &password, &colors, &styledPortrait, &portraitCredit, &background, &appearance, &textX, &textY,
 		&layout, &statusPresent, &avatarX, &avatarY, &nameX, &nameY, &usernameX, &usernameY, &mode, &reply.StatusEmoji, &lastActive)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "user_unavailable")
@@ -2308,7 +2317,12 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 	if allowed[prefs.Bio] {
 		reply.About = about
 	}
+	_ = json.Unmarshal([]byte(colors), &reply.UsernameColors)
 	if avatar && allowed[prefs.Avatar] {
+		reply.StyledPortrait = styledPortrait
+		if styledPortrait && portraitCredit != "" {
+			_ = json.Unmarshal([]byte(portraitCredit), &reply.PortraitDetails)
+		}
 		reply.AvatarURL = s.origin + compactResource("/v1/avatars/{identifier}", reply.Username)
 	}
 	if background && allowed[prefs.Background] {
@@ -2592,7 +2606,7 @@ func (s *service) avatar(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var data []byte
-	err := s.db.QueryRowContext(r.Context(), `SELECT avatar FROM profile_details WHERE owner=? AND avatar IS NOT NULL`, name).Scan(&data)
+	err := s.db.QueryRowContext(r.Context(), `SELECT COALESCE(d.avatar, pp.portrait) FROM profiles p LEFT JOIN profile_details d ON d.owner=p.owner LEFT JOIN profile_palette pp ON pp.owner=p.owner WHERE p.owner=? AND COALESCE(d.avatar, pp.portrait) IS NOT NULL`, name).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "avatar_unavailable")
 		return
@@ -2642,8 +2656,23 @@ func (s *service) putAvatar(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *service) deleteAvatar(w http.ResponseWriter, r *http.Request) {
-	_, err := s.db.ExecContext(r.Context(), `UPDATE profile_details SET avatar=NULL WHERE owner=?`, active(r).owner)
+	ctx := r.Context()
+	owner := active(r).owner
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
+		internal(w, err)
+		return
+	}
+	defer tx.Rollback()
+	if _, err = tx.ExecContext(ctx, `UPDATE profile_details SET avatar=NULL WHERE owner=?`, owner); err != nil {
+		internal(w, err)
+		return
+	}
+	if _, err = tx.ExecContext(ctx, `UPDATE profile_palette SET portrait=NULL,portrait_credit='' WHERE owner=?`, owner); err != nil {
+		internal(w, err)
+		return
+	}
+	if err = tx.Commit(); err != nil {
 		internal(w, err)
 		return
 	}
@@ -2789,7 +2818,7 @@ func (s *service) setUsername(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 1024, &in) {
 		return
 	}
-	next := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(in.Username, "@")))
+	next := normalizeASCIIUsername(in.Username)
 	if !usernamePattern.MatchString(next) {
 		reject(w, 400, "invalid_username")
 		return
@@ -2805,6 +2834,10 @@ func (s *service) setUsername(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 	if _, err = tx.ExecContext(r.Context(), `PRAGMA defer_foreign_keys=ON`); err != nil {
+		internal(w, err)
+		return
+	}
+	if _, err = tx.ExecContext(r.Context(), `DELETE FROM profile_palette WHERE owner=?`, old); err != nil {
 		internal(w, err)
 		return
 	}

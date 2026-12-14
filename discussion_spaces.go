@@ -244,7 +244,7 @@ func discussionMember(ctx context.Context, q discussionQuery, space int64, usern
 	var invite []byte
 	err := q.QueryRowContext(ctx, `SELECT d.id,d.title,d.owner=p.id,p.id,d.invite_sealed FROM discussion_spaces d
  JOIN discussion_members m ON d.id=m.space JOIN profiles p ON p.id=m.member
- WHERE d.id=? AND p.owner=?`, space, username).Scan(&d.ID, &d.Title, &d.Owner, &actor, &invite)
+ WHERE d.id=? AND p.owner=? AND NOT EXISTS(SELECT 1 FROM discussion_bans b WHERE b.space=d.id AND b.member=p.id)`, space, username).Scan(&d.ID, &d.Title, &d.Owner, &actor, &invite)
 	return d, actor, invite, err
 }
 func discussionID(w http.ResponseWriter, r *http.Request) (int64, bool) {
@@ -292,7 +292,7 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 		discussionError(w, err)
 		return
 	}
-	role, err := discussionRole(ctx, tx, id, actor, d.Owner)
+	role, caps, err := discussionRoomPermissions(ctx, tx, id, actor, d.Owner)
 	if err != nil {
 		internal(w, err)
 		return
@@ -378,11 +378,21 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 		posts = posts[:50]
 		next = posts[len(posts)-1].ID
 	}
+	feed := map[string]any{"space": d, "topics": topics, "posts": posts, "next": next, "sealed": true, "role": role, "permissions": caps.wire()}
+	if r.URL.Query().Get("notices") == "1" && sealedOK && before == 0 {
+		now := s.stamp()
+		notices, err := discussionReadNotices(ctx, tx, id, topic, actor, now)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		feed["server_time"], feed["notices"], feed["can_send_notice"] = now, notices, caps.has(discussionCapEphemeral)
+	}
 	if err = tx.Commit(); err != nil {
 		internal(w, err)
 		return
 	}
-	write(w, 200, map[string]any{"space": d, "topics": topics, "posts": posts, "next": next, "sealed": true, "role": role})
+	write(w, 200, feed)
 }
 func (s *service) changeDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 	id, ok := discussionID(w, r)
@@ -415,14 +425,14 @@ func (s *service) changeDiscussionSpace(w http.ResponseWriter, r *http.Request) 
 		discussionError(w, err)
 		return
 	}
-	if !s.discussionCanWrite(w, ctx, tx, id, actor, d.Owner) {
-		return
-	}
 	now := s.stamp()
 	var result any
 	status := http.StatusCreated
 	switch in.Action {
 	case "topic":
+		if !discussionRequireCapability(w, ctx, tx, id, actor, d.Owner, discussionCapCreateTopics, "space_topic_create_forbidden") {
+			return
+		}
 		title, ok := discussionText(in.Title, 80, 320, false)
 		if !ok {
 			reject(w, 400, "invalid_space_title")

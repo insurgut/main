@@ -88,7 +88,7 @@ func TestEncryptedDiscussionEnforcesRosterAndProtectsHistory(t *testing.T) {
 	in.Nonce = "encrypted-next-nonce"
 	f.request("POST", sealed, alice, in, 409, nil)
 	meta := fmt.Sprintf("/v1/spaces/metadata/%d", room.ID)
-	f.request("POST", meta, alice, map[string]any{"action": "role", "member": bobID, "role": "reader"}, 200, nil)
+	f.request("POST", meta, alice, map[string]any{"action": "permissions", "member": bobID, "permissions": (discussionCapabilities(0)).wire()}, 200, nil)
 	f.request("POST", detail, bob, map[string]any{"action": "topic", "title": "reader cannot add a topic"}, 403, nil)
 	var roomID = room.ID
 	f.request("POST", meta, alice, map[string]any{"action": "settings", "slug": "cipher-room", "is_public": true}, 200, nil)

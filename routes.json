@@ -65,6 +65,16 @@
     "path": "/v1/5b73"
   },
   {
+    "method": "POST",
+    "operation": "/v1/me/profile/palette",
+    "path": "/v1/a515"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/me/profile/palette",
+    "path": "/v1/a515"
+  },
+  {
     "method": "PUT",
     "operation": "/v1/me/status",
     "path": "/v1/1fb1"
@@ -398,5 +408,25 @@
     "method": "POST",
     "operation": "/v1/spaces/metadata/{space}",
     "path": "/v1/e1d5/{space}"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/spaces/{space}/notices",
+    "path": "/v1/975f/{space}"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/spaces/{space}/notices",
+    "path": "/v1/975f/{space}"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/gifs/search",
+    "path": "/v1/3be1"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/gifs/{id}",
+    "path": "/v1/2884/{id}"
   }
 ]

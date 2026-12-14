@@ -50,7 +50,7 @@ func (s *service) bindDiscussionEncryptedRoutes(route func(string, http.HandlerF
 func discussionKeys(ctx context.Context, tx *sql.Tx, id int64) ([]discussionPeerKey, error) {
 	rows, err := tx.QueryContext(ctx, `SELECT p.id,coalesce(k.encryption,''),coalesce(k.signature,'') FROM discussion_members m
 	JOIN profiles p ON p.id=m.member LEFT JOIN android_keys_v3 k ON k.owner=p.owner
-	WHERE m.space=? ORDER BY p.id LIMIT ?`, id, encryptedDiscussionMaxMembers+1)
+	WHERE m.space=? AND NOT EXISTS(SELECT 1 FROM discussion_bans b WHERE b.space=m.space AND b.member=p.id) ORDER BY p.id LIMIT ?`, id, encryptedDiscussionMaxMembers+1)
 	if err != nil {
 		return nil, err
 	}
@@ -141,11 +141,11 @@ func (s *service) sendSealedDiscussion(w http.ResponseWriter, r *http.Request) {
 		discussionError(w, err)
 		return
 	}
-	if !s.discussionCanWrite(w, ctx, tx, id, actor, d.Owner) {
-		return
+	required, denial := discussionCapSend, "space_write_forbidden"
+	if in.Topic == 0 {
+		required, denial = discussionCapAnnouncements, "space_announcement_forbidden"
 	}
-	if in.Topic == 0 && !d.Owner {
-		reject(w, 403, "space_broadcast_owner_only")
+	if !discussionRequireCapability(w, ctx, tx, id, actor, d.Owner, required, denial) {
 		return
 	}
 	if in.Topic != 0 {
@@ -268,18 +268,6 @@ func (s *service) sendSealedDiscussion(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	write(w, 201, map[string]any{"id": post, "created": now})
-}
-func (s *service) discussionCanWrite(w http.ResponseWriter, ctx context.Context, tx *sql.Tx, space int64, actor int, owner bool) bool {
-	role, err := discussionRole(ctx, tx, space, actor, owner)
-	if err != nil {
-		internal(w, err)
-		return false
-	}
-	if role == "reader" {
-		reject(w, 403, "space_write_forbidden")
-		return false
-	}
-	return true
 }
 func discussionSealedQuery(r *http.Request) bool {
 	return r.URL.Query().Get("sealed") == strconv.Itoa(1)

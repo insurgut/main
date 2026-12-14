@@ -95,10 +95,10 @@ func TestDiscussionDirectoryOwnerRosterAndModeratorTags(t *testing.T) {
 	if len(roster.Members) != 1 {
 		t.Fatal("member cursor did not advance")
 	}
-	apply := map[string]any{"action": "role", "member": moderator.ID, "role": "moderator"}
+	apply := map[string]any{"action": "permissions", "member": moderator.ID, "permissions": discussionLegacyCapabilities("moderator").wire()}
 	f.request("POST", meta, mod, apply, 403, nil)
 	f.request("POST", meta, owner, apply, 200, &moderator)
-	f.request("POST", meta, owner, map[string]any{"action": "role", "member": creator.ID, "role": "reader"}, 400, nil)
+	f.request("POST", meta, owner, map[string]any{"action": "permissions", "member": creator.ID, "permissions": discussionCapabilities(0).wire()}, 400, nil)
 	var topic discussionTopic
 	f.request("POST", fmt.Sprintf("/v1/spaces/%d", d.ID), owner, map[string]any{"action": "topic", "title": "Было"}, 201, &topic)
 	tag := map[string]any{"action": "topic", "topic": topic.ID, "title": "Стало", "tag": "Решено"}
@@ -109,7 +109,7 @@ func TestDiscussionDirectoryOwnerRosterAndModeratorTags(t *testing.T) {
 	if renamed.Title != "Стало" || renamed.Tag != "Решено" {
 		t.Fatalf("tag not applied: %+v", renamed)
 	}
-	apply["role"] = "reader"
+	apply["permissions"] = discussionCapabilities(0).wire()
 	f.request("POST", meta, owner, apply, 200, &moderator)
 	f.request("POST", meta, mod, tag, 403, nil)
 	var detail struct {
@@ -117,7 +117,7 @@ func TestDiscussionDirectoryOwnerRosterAndModeratorTags(t *testing.T) {
 		Topics []discussionDirectoryTopic
 	}
 	f.request("GET", meta, mod, nil, 200, &detail)
-	if detail.Space.Role != "reader" || len(detail.Topics) != 1 || detail.Topics[0].Tag != "Решено" {
+	if detail.Space.Role != "custom" || detail.Space.Permissions == nil || detail.Space.Permissions.Send || len(detail.Topics) != 1 || detail.Topics[0].Tag != "Решено" {
 		t.Fatalf("bad persisted reader view: %+v", detail)
 	}
 }

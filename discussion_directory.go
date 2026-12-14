@@ -42,14 +42,15 @@ const discussionLinkBase = "yechat://server"
 var discussionSlug = regexp.MustCompile("^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$")
 
 type discussionDirectoryRoom struct {
-	ID     int64  `json:"id"`
-	Title  string `json:"title"`
-	Slug   string `json:"slug"`
-	Public bool   `json:"is_public"`
-	Joined bool   `json:"joined"`
-	URL    string `json:"url"`
-	Owner  bool   `json:"is_owner"`
-	Role   string `json:"role,omitempty"`
+	ID          int64                       `json:"id"`
+	Title       string                      `json:"title"`
+	Slug        string                      `json:"slug"`
+	Public      bool                        `json:"is_public"`
+	Joined      bool                        `json:"joined"`
+	URL         string                      `json:"url"`
+	Owner       bool                        `json:"is_owner"`
+	Role        string                      `json:"role,omitempty"`
+	Permissions *discussionCapabilitiesWire `json:"permissions,omitempty"`
 }
 type discussionDirectoryTopic struct {
 	ID    int64  `json:"id"`
@@ -57,9 +58,12 @@ type discussionDirectoryTopic struct {
 	Tag   string `json:"tag"`
 }
 type discussionDirectoryMember struct {
-	ID       int    `json:"id"`
-	Username string `json:"username"`
-	Role     string `json:"role"`
+	ID                 int                         `json:"id"`
+	Username           string                      `json:"username"`
+	Role               string                      `json:"role,omitempty"`
+	Permissions        *discussionCapabilitiesWire `json:"permissions,omitempty"`
+	CanEditPermissions bool                        `json:"can_edit_permissions,omitempty"`
+	CanBan             bool                        `json:"can_ban,omitempty"`
 }
 
 func (s *service) bindDiscussionDirectoryRoutes(route func(string, http.HandlerFunc)) {
@@ -78,13 +82,7 @@ func (d *discussionDirectoryRoom) setPublicURL() {
 	}
 }
 func discussionRole(ctx context.Context, q discussionQuery, space int64, actor int, owner bool) (string, error) {
-	if owner {
-		return "owner", nil
-	}
-	var role string
-	err := q.QueryRowContext(ctx, `SELECT COALESCE(r.role,'writer') FROM discussion_members m
- LEFT JOIN discussion_member_roles r ON r.space=m.space AND r.member=m.member WHERE m.space=? AND m.member=?`,
-		space, actor).Scan(&role)
+	role, _, err := discussionRoomPermissions(ctx, q, space, actor, owner)
 	return role, err
 }
 func (s *service) discoverDiscussionSpaces(w http.ResponseWriter, r *http.Request) {
@@ -204,7 +202,9 @@ func (s *service) joinPublicDiscussionSpace(w http.ResponseWriter, r *http.Reque
 			return
 		}
 	}
-	room.Role, err = discussionRole(ctx, tx, room.ID, actor, room.Owner)
+	var caps discussionCapabilities
+	room.Role, caps, err = discussionRoomPermissions(ctx, tx, room.ID, actor, room.Owner)
+	room.Permissions = caps.wire()
 	if err != nil {
 		internal(w, err)
 		return
@@ -224,7 +224,9 @@ func discussionReadDirectoryRoom(ctx context.Context, tx *sql.Tx, d discussionSp
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return room, err
 	}
-	room.Role, err = discussionRole(ctx, tx, d.ID, actor, d.Owner)
+	var caps discussionCapabilities
+	room.Role, caps, err = discussionRoomPermissions(ctx, tx, d.ID, actor, d.Owner)
+	room.Permissions = caps.wire()
 	room.setPublicURL()
 	return room, err
 }
@@ -239,11 +241,16 @@ func (s *service) readDiscussionDirectory(w http.ResponseWriter, r *http.Request
 	}
 	query := r.URL.Query()
 	withMembers := query.Get("members") == "1"
+	withRecipients := query.Get("recipients") == "1"
+	if withMembers && withRecipients {
+		reject(w, 400, "invalid_space_page")
+		return
+	}
 	var after int64
 	if raw := query.Get("after"); raw != "" {
 		var err error
 		after, err = strconv.ParseInt(raw, 10, 64)
-		if err != nil || after < 0 || !withMembers {
+		if err != nil || after < 0 || (!withMembers && !withRecipients) {
 			reject(w, 400, "invalid_space_page")
 			return
 		}
@@ -260,8 +267,31 @@ func (s *service) readDiscussionDirectory(w http.ResponseWriter, r *http.Request
 		discussionError(w, err)
 		return
 	}
-	if withMembers && !d.Owner {
-		reject(w, 403, "space_owner_only")
+	caps, err := discussionCapabilitiesFor(ctx, tx, id, actor, d.Owner)
+	if err != nil {
+		discussionError(w, err)
+		return
+	}
+	if withRecipients {
+		if !caps.has(discussionCapEphemeral) {
+			reject(w, 403, "space_ephemeral_forbidden")
+			return
+		}
+		members, next, err := discussionListRecipients(ctx, tx, id, actor, after)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		if err = tx.Commit(); err != nil {
+			internal(w, err)
+			return
+		}
+		w.Header().Set("Cache-Control", "private, no-store")
+		write(w, 200, map[string]any{"members": members, "next": next})
+		return
+	}
+	if withMembers && !caps.has(discussionCapListMembers) {
+		reject(w, 403, "space_members_forbidden")
 		return
 	}
 	room, err := discussionReadDirectoryRoom(ctx, tx, d, actor)
@@ -295,7 +325,7 @@ func (s *service) readDiscussionDirectory(w http.ResponseWriter, r *http.Request
 	}
 	out := map[string]any{"space": room, "topics": topics}
 	if withMembers {
-		members, next, err := discussionListMembers(ctx, tx, id, actor, after)
+		members, next, err := discussionListMembers(ctx, tx, id, actor, after, d.Owner, caps)
 		if err != nil {
 			internal(w, err)
 			return
@@ -309,14 +339,16 @@ func (s *service) readDiscussionDirectory(w http.ResponseWriter, r *http.Request
 	w.Header().Set("Cache-Control", "private, no-store")
 	write(w, 200, out)
 }
-func discussionListMembers(ctx context.Context, tx *sql.Tx, id int64, owner int, after int64) ([]discussionDirectoryMember, int, error) {
+func discussionListMembers(ctx context.Context, tx *sql.Tx, id int64, actor int, after int64, owner bool, caps discussionCapabilities) ([]discussionDirectoryMember, int, error) {
+	admin := owner || caps.has(discussionCapManageMembers) || caps.has(discussionCapBanMembers)
 	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.owner,
- CASE WHEN p.id=? THEN 'owner' ELSE COALESCE(r.role,'writer') END AS role
- FROM discussion_members m JOIN profiles p ON p.id=m.member
+ CASE WHEN s.owner=p.id THEN 'owner' ELSE COALESCE(r.role,'writer') END AS role, c.mask
+ FROM discussion_members m JOIN profiles p ON p.id=m.member JOIN discussion_spaces s ON s.id=m.space
  LEFT JOIN discussion_member_roles r ON r.space=m.space AND r.member=m.member
- WHERE m.space=? AND p.id>?
- UNION ALL SELECT p.id,p.owner,'banned' FROM discussion_bans b JOIN profiles p ON p.id=b.member
- WHERE b.space=? AND p.id>? ORDER BY 1 LIMIT 51`, owner, id, after, id, after)
+ LEFT JOIN discussion_custom_permissions c ON c.space=m.space AND c.member=m.member
+ WHERE m.space=? AND p.id>? AND NOT EXISTS(SELECT 1 FROM discussion_bans b WHERE b.space=m.space AND b.member=m.member)
+ UNION ALL SELECT p.id,p.owner,'banned',NULL FROM discussion_bans b JOIN profiles p ON p.id=b.member
+ WHERE b.space=? AND p.id>? AND ? ORDER BY 1 LIMIT 51`, id, after, id, after, owner)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -329,8 +361,18 @@ func discussionListMembers(ctx context.Context, tx *sql.Tx, id int64, owner int,
 			break
 		}
 		var m discussionDirectoryMember
-		if err = rows.Scan(&m.ID, &m.Username, &m.Role); err != nil {
+		var custom sql.NullInt64
+		if err = rows.Scan(&m.ID, &m.Username, &m.Role, &custom); err != nil {
 			return nil, 0, err
+		}
+		if admin {
+			role, memberCaps := discussionEffectivePermissions(m.Role, custom)
+			m.Role = role
+			m.Permissions = memberCaps.wire()
+			m.CanEditPermissions = discussionCanEditTarget(owner, actor, m.ID, role, caps, memberCaps)
+			m.CanBan = discussionCanBanTarget(owner, actor, m.ID, role, caps, memberCaps)
+		} else {
+			m.Role = ""
 		}
 		members = append(members, m)
 	}
@@ -358,14 +400,15 @@ func discussionRoomHasSeat(ctx context.Context, tx *sql.Tx, space int64, actor i
 }
 
 type discussionDirectoryInput struct {
-	Action string  `json:"action"`
-	Title  *string `json:"title"`
-	Slug   *string `json:"slug"`
-	Public *bool   `json:"is_public"`
-	Member int     `json:"member"`
-	Role   string  `json:"role"`
-	Topic  int64   `json:"topic"`
-	Tag    *string `json:"tag"`
+	Action      string                      `json:"action"`
+	Title       *string                     `json:"title"`
+	Slug        *string                     `json:"slug"`
+	Public      *bool                       `json:"is_public"`
+	Member      int                         `json:"member"`
+	Role        string                      `json:"role"`
+	Topic       int64                       `json:"topic"`
+	Tag         *string                     `json:"tag"`
+	Permissions *discussionCapabilitiesWire `json:"permissions"`
 }
 
 func (s *service) changeDiscussionDirectory(w http.ResponseWriter, r *http.Request) {
@@ -393,13 +436,18 @@ func (s *service) changeDiscussionDirectory(w http.ResponseWriter, r *http.Reque
 		discussionError(w, err)
 		return
 	}
-	if in.Action != "topic" && !d.Owner {
-		reject(w, 403, "space_owner_only")
+	caps, err := discussionCapabilitiesFor(ctx, tx, id, actor, d.Owner)
+	if err != nil {
+		discussionError(w, err)
 		return
 	}
 	var out any
 	switch in.Action {
 	case "settings":
+		if !caps.has(discussionCapSettings) || (!d.Owner && (in.Slug != nil || in.Public != nil)) {
+			reject(w, 403, "space_settings_forbidden")
+			return
+		}
 		var room discussionDirectoryRoom
 		room, err = discussionReadDirectoryRoom(ctx, tx, d, actor)
 		if err != nil {
@@ -407,17 +455,24 @@ func (s *service) changeDiscussionDirectory(w http.ResponseWriter, r *http.Reque
 		}
 		out, err = discussionUpdateDirectory(w, ctx, tx, room, in)
 	case "role":
-		out, err = discussionUpdateRole(w, ctx, tx, id, actor, in)
+		reject(w, 409, "space_custom_permissions_required")
+		return
+	case "permissions":
+		if !caps.has(discussionCapManageMembers | discussionCapListMembers) {
+			reject(w, 403, "space_permissions_forbidden")
+			return
+		}
+		out, err = discussionUpdateCapabilities(w, ctx, tx, id, actor, d.Owner, caps, in)
 	case "ban", "unban":
-		out, err = discussionChangeBan(w, ctx, tx, id, actor, in)
-	case "topic":
-		var role string
-		role, err = discussionRole(ctx, tx, id, actor, d.Owner)
-		if err != nil {
+		var allowed bool
+		allowed, err = discussionAllowBan(w, ctx, tx, id, actor, d.Owner, caps, in)
+		if err != nil || !allowed {
 			break
 		}
-		if role != "owner" && role != "moderator" {
-			reject(w, 403, "space_topic_moderator_only")
+		out, err = discussionChangeBan(w, ctx, tx, id, actor, in)
+	case "topic":
+		if !caps.has(discussionCapEditTopics) {
+			reject(w, 403, "space_topic_edit_forbidden")
 			return
 		}
 		out, err = discussionUpdateTopic(w, ctx, tx, id, in)
@@ -497,30 +552,6 @@ func discussionUpdateDirectory(w http.ResponseWriter, ctx context.Context, tx *s
 	room.URL = ""
 	room.setPublicURL()
 	return room, nil
-}
-func discussionUpdateRole(w http.ResponseWriter, ctx context.Context, tx *sql.Tx, id int64, owner int, in discussionDirectoryInput) (any, error) {
-	if in.Member < 1 || in.Member == owner {
-		reject(w, 400, "invalid_space_member")
-		return nil, nil
-	}
-	switch in.Role {
-	case "moderator", "writer", "reader":
-	default:
-		reject(w, 400, "invalid_space_role")
-		return nil, nil
-	}
-	out := discussionDirectoryMember{ID: in.Member, Role: in.Role}
-	err := tx.QueryRowContext(ctx, `SELECT p.owner FROM discussion_members m JOIN profiles p ON p.id=m.member
- WHERE m.space=? AND m.member=?`, id, in.Member).Scan(&out.Username)
-	if err != nil {
-		return nil, err
-	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO discussion_member_roles(space,member,role) VALUES(?,?,?)
- ON CONFLICT(space,member) DO UPDATE SET role=excluded.role`, id, in.Member, in.Role)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
 }
 func discussionUpdateTopic(w http.ResponseWriter, ctx context.Context, tx *sql.Tx, id int64, in discussionDirectoryInput) (any, error) {
 	if in.Topic < 1 || (in.Title == nil && in.Tag == nil) {
