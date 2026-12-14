@@ -5,21 +5,23 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"slices"
 )
 
 const maximumPublicUsernames = 3
 
 type publicUsernames struct {
-	Username        string   `json:"username"`
-	PrimaryUsername string   `json:"primary_username"`
-	Usernames       []string `json:"usernames"`
+	Username          string   `json:"username"`
+	PrimaryUsername   string   `json:"primary_username"`
+	Usernames         []string `json:"usernames"`
+	InactiveUsernames []string `json:"inactive_usernames"`
 }
 
 type aliasQueryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-const displayUsernameSQL = `COALESCE((SELECT u.alias FROM username_aliases u JOIN profiles p ON p.id=u.profile_id WHERE p.owner=? AND u.position=0),?)`
+const displayUsernameSQL = `COALESCE((SELECT u.alias FROM username_aliases u JOIN profiles p ON p.id=u.profile_id WHERE p.owner=? AND u.position=0 AND u.active=1),?)`
 
 func displayUsername(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -30,8 +32,8 @@ func displayUsername(ctx context.Context, q interface {
 }
 
 func loadPublicUsernames(ctx context.Context, q aliasQueryer, owner string) (publicUsernames, error) {
-	out := publicUsernames{Username: owner, PrimaryUsername: owner, Usernames: []string{owner}}
-	rows, err := q.QueryContext(ctx, `SELECT u.alias,u.position FROM username_aliases u JOIN profiles p ON p.id=u.profile_id WHERE p.owner=? ORDER BY u.position`, owner)
+	out := publicUsernames{Username: owner, PrimaryUsername: owner, Usernames: []string{owner}, InactiveUsernames: []string{}}
+	rows, err := q.QueryContext(ctx, `SELECT u.alias,u.position,u.active FROM username_aliases u JOIN profiles p ON p.id=u.profile_id WHERE p.owner=? ORDER BY u.position`, owner)
 	if err != nil {
 		return out, err
 	}
@@ -40,8 +42,13 @@ func loadPublicUsernames(ctx context.Context, q aliasQueryer, owner string) (pub
 	for rows.Next() {
 		var name string
 		var position int
-		if err = rows.Scan(&name, &position); err != nil {
+		var active bool
+		if err = rows.Scan(&name, &position, &active); err != nil {
 			return out, err
+		}
+		if !active {
+			out.InactiveUsernames = append(out.InactiveUsernames, name)
+			continue
 		}
 		if position < 0 || position >= len(slots) || slots[position] != "" {
 			return out, errors.New("invalid alias position")
@@ -69,8 +76,27 @@ func loadPublicUsernames(ctx context.Context, q aliasQueryer, owner string) (pub
 
 func (s *service) canonicalPublicUsername(ctx context.Context, name string) (string, error) {
 	var owner string
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT p.owner FROM username_aliases u JOIN profiles p ON p.id=u.profile_id WHERE u.alias=?),?)`, name, name).Scan(&owner)
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT p.owner FROM username_aliases u JOIN profiles p ON p.id=u.profile_id WHERE u.alias=? AND u.active=1),?)`, name, name).Scan(&owner)
 	return owner, err
+}
+
+// Existing aliases remain active when upgrading a database created before revocation.
+func migrateUsernameAliasState(db *sql.DB) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var activeColumn int
+	if err = tx.QueryRow(`SELECT count(*) FROM pragma_table_info('username_aliases') WHERE name='active'`).Scan(&activeColumn); err != nil {
+		return err
+	}
+	if activeColumn == 0 {
+		if _, err = tx.Exec(`ALTER TABLE username_aliases ADD COLUMN active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))`); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
 
 func (s *service) getPublicUsernames(w http.ResponseWriter, r *http.Request) {
@@ -92,13 +118,41 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Usernames       []string `json:"usernames"`
-		PrimaryUsername *string  `json:"primary_username"`
-		ReplaceUsername *string  `json:"replace_username"`
-		Nickname        *string  `json:"nickname"`
+		Usernames        []string `json:"usernames"`
+		PrimaryUsername  *string  `json:"primary_username"`
+		ReplaceUsername  *string  `json:"replace_username"`
+		Nickname         *string  `json:"nickname"`
+		RevokeUsername   *string  `json:"revoke_username"`
+		ActivateUsername *string  `json:"activate_username"`
+		ReleaseUsername  *string  `json:"release_username"`
 	}
 	if !readJSON(w, r, 1024, &input) {
 		return
+	}
+	mode, actionName := "", ""
+	for _, action := range []struct {
+		mode string
+		name *string
+	}{
+		{"revoke", input.RevokeUsername}, {"activate", input.ActivateUsername}, {"release", input.ReleaseUsername},
+	} {
+		if action.name == nil {
+			continue
+		}
+		if mode != "" || input.Usernames != nil || input.PrimaryUsername != nil || input.ReplaceUsername != nil || input.Nickname != nil {
+			reject(w, 400, "invalid_username_mode")
+			return
+		}
+		mode = action.mode
+		actionName = normalizeASCIIUsername(*action.name)
+		if !usernamePattern.MatchString(actionName) {
+			reject(w, 400, "invalid_username")
+			return
+		}
+		if actionName == sess.owner {
+			reject(w, 400, "canonical_username_required")
+			return
+		}
 	}
 	var nickname string
 	if input.Nickname != nil {
@@ -123,7 +177,7 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 			reject(w, 400, "invalid_usernames")
 			return
 		}
-	} else {
+	} else if mode == "" {
 		if len(input.Usernames) < 1 || len(input.Usernames) > maximumPublicUsernames {
 			reject(w, 400, "invalid_usernames")
 			return
@@ -165,8 +219,46 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
+	inactive := current.InactiveUsernames
+	if mode != "" {
+		activeIndex := slices.Index(current.Usernames, actionName)
+		inactiveIndex := slices.Index(current.InactiveUsernames, actionName)
+		if activeIndex < 0 && inactiveIndex < 0 {
+			reject(w, 404, "username_unavailable")
+			return
+		}
+		input.Usernames = slices.Clone(current.Usernames)
+		inactive = slices.Clone(inactive)
+		switch mode {
+		case "revoke":
+			if activeIndex < 0 {
+				reject(w, 400, "invalid_username_state")
+				return
+			}
+			input.Usernames = slices.Delete(input.Usernames, activeIndex, activeIndex+1)
+			inactive = append(inactive, actionName)
+		case "activate":
+			if inactiveIndex < 0 {
+				reject(w, 400, "invalid_username_state")
+				return
+			}
+			inactive = slices.Delete(inactive, inactiveIndex, inactiveIndex+1)
+			input.Usernames = append(input.Usernames, actionName)
+		case "release":
+			if inactiveIndex < 0 {
+				reject(w, 400, "invalid_username_state")
+				return
+			}
+			inactive = slices.Delete(inactive, inactiveIndex, inactiveIndex+1)
+		}
+	}
 	previous := current.PrimaryUsername
 	if input.PrimaryUsername != nil {
+		if slices.Contains(inactive, primary) {
+			reject(w, 409, "username_inactive")
+			return
+		}
+
 		exists, replacementExists := false, false
 		for _, username := range current.Usernames {
 			exists = exists || primary == username
@@ -203,13 +295,25 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 		}
 		input.Usernames = next
 	}
+	if mode == "" {
+		for _, name := range input.Usernames {
+			if slices.Contains(inactive, name) {
+				reject(w, 409, "username_inactive")
+				return
+			}
+		}
+	}
+	if len(input.Usernames)+len(inactive) > maximumPublicUsernames {
+		reject(w, 409, "username_slots_full")
+		return
+	}
 	if current.PrimaryUsername == input.Usernames[0] &&
 		len(current.Usernames) == len(input.Usernames) {
 		same := true
 		for i, username := range current.Usernames {
 			same = same && username == input.Usernames[i]
 		}
-		if same && input.Nickname == nil {
+		if same && input.Nickname == nil && mode == "" {
 			write(w, 200, current)
 			return
 		}
@@ -226,13 +330,14 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	for i, name := range input.Usernames {
+	all := append(slices.Clone(input.Usernames), inactive...)
+	for i, name := range all {
 		if name == sess.owner {
 			continue
 		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO username_aliases(alias,profile_id,position)
-     SELECT ?,?,? WHERE NOT EXISTS(SELECT 1 FROM accounts WHERE name=?)
-       ON CONFLICT(alias) DO NOTHING`, name, profileID, i, name)
+		res, err := tx.ExecContext(ctx, `INSERT INTO username_aliases(alias,profile_id,position,active)
+     SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM accounts WHERE name=?)
+       ON CONFLICT(alias) DO NOTHING`, name, profileID, i, i < len(input.Usernames), name)
 		if err != nil {
 			internal(w, err)
 			return
@@ -258,5 +363,5 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	write(w, 200, publicUsernames{Username: sess.owner, PrimaryUsername: input.Usernames[0], Usernames: input.Usernames})
+	write(w, 200, publicUsernames{Username: sess.owner, PrimaryUsername: input.Usernames[0], Usernames: input.Usernames, InactiveUsernames: inactive})
 }

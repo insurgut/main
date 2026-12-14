@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS chat_mutes (
 CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY CHECK(id BETWEEN 100 AND 999), owner TEXT NOT NULL UNIQUE REFERENCES accounts(name), show_online INTEGER NOT NULL DEFAULT 0 CHECK(show_online IN (0,1)));
 CREATE TABLE IF NOT EXISTS username_aliases (
  alias TEXT PRIMARY KEY, profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
- position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 2), UNIQUE(profile_id,position)
+ position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 2), active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)), UNIQUE(profile_id,position)
 );
 CREATE TRIGGER IF NOT EXISTS username_alias_unique AFTER INSERT ON username_aliases
  WHEN EXISTS(SELECT 1 FROM accounts WHERE name=NEW.alias)
@@ -278,6 +278,10 @@ func openService(root, domain, origin string) (*service, error) {
 	if _, err = db.Exec(schema + storySchema + identityRecoverySchema + spaceSchema + discussionEncryptedSchema + discussionDirectorySchema + discussionCustomPermissionsSchema + discussionNoticeSchema); err != nil {
 		return nil, err
 	}
+	if err = migrateUsernameAliasState(db); err != nil {
+		db.Close()
+		return nil, err
+	}
 	if _, err = db.Exec(`INSERT INTO profiles(id,owner)
         SELECT (SELECT COALESCE(max(id),99) FROM profiles) + row_number() OVER (ORDER BY a.rowid), a.name
         FROM accounts a WHERE NOT EXISTS(SELECT 1 FROM profiles p WHERE p.owner=a.name)`); err != nil {
@@ -360,7 +364,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.6.1"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.6.3"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -2303,7 +2307,7 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		row = s.db.QueryRowContext(r.Context(), fields+"p.id=?", now, now, owner, owner, id)
 	} else if usernamePattern.MatchString(target) {
-		row = s.db.QueryRowContext(r.Context(), fields+"p.owner=COALESCE((SELECT pa.owner FROM username_aliases u JOIN profiles pa ON pa.id=u.profile_id WHERE u.alias=?),?)", now, now, owner, owner, target, target)
+		row = s.db.QueryRowContext(r.Context(), fields+"p.owner=COALESCE((SELECT pa.owner FROM username_aliases u JOIN profiles pa ON pa.id=u.profile_id WHERE u.alias=? AND u.active=1),?)", now, now, owner, owner, target, target)
 	} else {
 		reject(w, 400, "invalid_identifier")
 		return
