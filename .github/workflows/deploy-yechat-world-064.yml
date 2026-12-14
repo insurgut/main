@@ -56,8 +56,12 @@ jobs:
           pid=
           trap 'if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi; rm -rf "$work"' EXIT
           go build -tags geodata -buildvcs=false -trimpath -o "$work/yechat-server" .
-          xz -T2 -6 -c "$work/yechat-server" > "$work/new.xz"
-          xz -t "$work/new.xz"
+          split -b 3145728 -d -a 2 "$work/yechat-server" "$work/chunk-"
+          for raw in "$work"/chunk-*; do
+            part=${raw##*-}
+            xz -T1 -4 -c "$raw" > "x${part}.xz"
+            xz -t "x${part}.xz"
+          done
           digest=$(sha256sum "$work/yechat-server" | cut -d ' ' -f1)
           python - "$digest" <<'PY'
           import re, sys
@@ -65,9 +69,16 @@ jobs:
           p = Path("run.py")
           text, n = re.subn(r'(?m)(^\s*digest = ")[0-9a-f]{64}(")', lambda m: m[1]+sys.argv[1]+m[2], p.read_text())
           assert n == 1
-          p.write_text(text)
+          names = tuple(p.name for p in sorted(Path(".").glob("x[0-9][0-9].xz")))
+          assert len(names) >= 2
+          file_line = '    source = Path(__file__).resolve().with_name("x.xz")'
+          assert text.count(file_line) == 1
+          text = text.replace(file_line, '    sources = ' + repr(names))
+          old = '            with lzma.open(source, "rb") as packed:\n                shutil.copyfileobj(packed, output, length=1 << 20)'
+          new = '            for part in sources:\n                with lzma.open(Path(__file__).resolve().with_name(part), "rb") as packed:\n                    shutil.copyfileobj(packed, output, length=1 << 20)'
+          assert text.count(old) == 1
+          p.write_text(text.replace(old, new))
           PY
-          mv "$work/new.xz" x.xz
           mkdir -p "$work/home" "$work/state"
           HOME="$work/home" DATA_DIR="$work/state" CTRLFREE_DOMAIN=main.ctrlfr.ee CTRLFREE_URL=https://main.ctrlfr.ee CTRLFREE_PORT=18042 python3 run.py > "$work/server.log" 2>&1 &
           pid=$!
@@ -85,7 +96,7 @@ jobs:
             test "$(curl -s --max-time 2 -H 'Host: main.ctrlfr.ee' -o /dev/null -w '%{http_code}' "http://127.0.0.1:18042/v1/$route")" = 401
           done
           test "$(curl -s --max-time 2 -X POST -H 'Host: main.ctrlfr.ee' -o /dev/null -w '%{http_code}' http://127.0.0.1:18042/v1/4d85)" = 401
-          git add -- main.go run.py x.xz DATA_CREDITS.md FLAG_ICONS_LICENSE GEOGRAPHY_DATA.md GEOGRAPHY_SNAPSHOT.txt alias_catalog_bridge_test.go build_geo.sh build_geodata.py country_flag_colors.go generate_country_flag_colors.py profile_geodata_embed.go profile_geodata_empty.go profile_geodata_world_test.go profile_geography.go profile_geography_test.go profile_palette.go profile_palette_test.go world_profile_palette_test.go
+          git add -- main.go run.py x[0-9][0-9].xz DATA_CREDITS.md FLAG_ICONS_LICENSE GEOGRAPHY_DATA.md GEOGRAPHY_SNAPSHOT.txt alias_catalog_bridge_test.go build_geo.sh build_geodata.py country_flag_colors.go generate_country_flag_colors.py profile_geodata_embed.go profile_geodata_empty.go profile_geodata_world_test.go profile_geography.go profile_geography_test.go profile_palette.go profile_palette_test.go world_profile_palette_test.go
           git diff --cached --check
       - name: Publish the server-only commit for CtrlFree Git autodeploy
         working-directory: production
@@ -109,9 +120,10 @@ jobs:
                   return json.load(r)
           assert call("GET", "/git/ref/heads/main")["object"]["sha"] == expected, "main changed, no deploy"
           base = call("GET", "/git/commits/"+expected)["tree"]["sha"]
-          names = ["main.go","run.py","x.xz","DATA_CREDITS.md","FLAG_ICONS_LICENSE","GEOGRAPHY_DATA.md","GEOGRAPHY_SNAPSHOT.txt","alias_catalog_bridge_test.go","build_geo.sh","build_geodata.py","country_flag_colors.go","generate_country_flag_colors.py","profile_geodata_embed.go","profile_geodata_empty.go","profile_geodata_world_test.go","profile_geography.go","profile_geography_test.go","profile_palette.go","profile_palette_test.go","world_profile_palette_test.go"]
+          names = ["main.go","run.py","DATA_CREDITS.md","FLAG_ICONS_LICENSE","GEOGRAPHY_DATA.md","GEOGRAPHY_SNAPSHOT.txt","alias_catalog_bridge_test.go","build_geo.sh","build_geodata.py","country_flag_colors.go","generate_country_flag_colors.py","profile_geodata_embed.go","profile_geodata_empty.go","profile_geodata_world_test.go","profile_geography.go","profile_geography_test.go","profile_palette.go","profile_palette_test.go","world_profile_palette_test.go"] + sorted(p.name for p in Path(".").glob("x[0-9][0-9].xz"))
           items = []
           for name in names:
+              print("Packaging", name, Path(name).stat().st_size, flush=True)
               data = base64.b64encode(Path(name).read_bytes()).decode()
               blob = call("POST", "/git/blobs", {"content":data, "encoding":"base64"})["sha"]
               items.append({"path":name, "mode":"100644", "type":"blob", "sha":blob})
