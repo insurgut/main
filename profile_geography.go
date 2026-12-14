@@ -10,49 +10,53 @@ import (
 	"strings"
 )
 
+type catalogPlace struct {
+	country  string
+	rank     int64
+	id       string
+	variants []string
+}
+
 func localGeography(handle string) (appearanceOptions, bool, error) {
 	return lookupGeography(handle, embeddedGeography)
 }
 
 func lookupGeography(handle string, read func(string) ([]byte, error)) (appearanceOptions, bool, error) {
-	k := catalogKey(handle)
-	// Country qualification is deliberately explicit, e.g. springfield_us.
-	base, cc, qualified := handle, "", false
-	if i := strings.LastIndexByte(handle, '_'); i > 1 && len(handle)-i == 3 {
-		left, right := handle[:i], handle[i+1:]
-		if right[0] >= 'a' && right[0] <= 'z' && right[1] >= 'a' && right[1] <= 'z' {
-			base, cc, qualified = left, strings.ToUpper(right), true
+	// First try the nickname itself. An unqualified name never needs a country code.
+	place, found, err := findCatalogPlace(catalogKey(handle), "", read)
+	if err != nil {
+		return appearanceOptions{}, false, err
+	}
+	if !found {
+		// Retain colors on handles people chose before 0.6.5; never generate a suffix.
+		if i := strings.LastIndexByte(handle, '_'); i > 1 && len(handle)-i == 3 {
+			cc := strings.ToUpper(handle[i+1:])
+			if _, ok := countryFlagColors[cc]; ok {
+				place, found, err = findCatalogPlace(catalogKey(handle[:i]), cc, read)
+			}
 		}
 	}
-	if qualified {
-		country, found, err := findGeography(catalogKey(base), cc, read)
-		if err != nil {
-			return appearanceOptions{}, false, err
-		}
-		if found {
-			return geographyPalette(country), true, nil
-		}
-	}
-	country, found, err := findGeography(k, "", read)
 	if err != nil || !found {
 		return appearanceOptions{}, false, err
 	}
-	return geographyPalette(country), true, nil
+	return geographyPalette(place.country), true, nil
 }
 
-func findGeography(key, explicit string, read func(string) ([]byte, error)) (string, bool, error) {
+func findCatalogPlace(key, explicit string, read func(string) ([]byte, error)) (catalogPlace, bool, error) {
+	if len(key) < 2 || len(key) > 32 {
+		return catalogPlace{}, false, nil
+	}
 	raw, err := read(fmt.Sprintf("geodata/%03x.gz", crc32.ChecksumIEEE([]byte(key))%1024))
 	if err != nil {
-		return "", false, err
+		return catalogPlace{}, false, err
 	}
 	z, err := gzip.NewReader(bytes.NewReader(raw))
 	if err != nil {
-		return "", false, err
+		return catalogPlace{}, false, err
 	}
 	defer z.Close()
 	scan := bufio.NewScanner(z)
-	winner := ""
-	top, runner := int64(-1), int64(-1)
+	var winner catalogPlace
 	for scan.Scan() {
 		name, info, ok := strings.Cut(scan.Text(), "\t")
 		if !ok || name < key {
@@ -61,33 +65,31 @@ func findGeography(key, explicit string, read func(string) ([]byte, error)) (str
 		if name > key {
 			break
 		}
-		code, pstr, ok := strings.Cut(info, "\t")
-		if !ok {
+		f := strings.Split(info, "\t")
+		if len(f) != 4 || explicit != "" && f[0] != explicit {
 			continue
 		}
-		pop, err := strconv.ParseInt(pstr, 10, 64)
+		rank, err := strconv.ParseInt(f[1], 10, 64)
 		if err != nil {
-			continue
+			return catalogPlace{}, false, err
 		}
-		if explicit != "" {
-			if explicit == code {
-				return code, true, nil
-			}
-			continue
+		candidate := catalogPlace{country: f[0], rank: rank, id: f[2]}
+		if candidate.id != "0" {
+			candidate.variants = strings.Split(f[3], ",")
 		}
-		if pop == -1 {
-			return code, true, nil
+		// A country name/code uses its own flag even if a village borrows its name.
+		if candidate.id == "0" {
+			return candidate, true, nil
 		}
-		if pop > top {
-			winner, top, runner = code, pop, top
-		} else if pop > runner {
-			runner = pop
+		// Strongest place wins; ties use stable ISO-code order. No visitor sees a suffix.
+		if winner.country == "" || candidate.rank > winner.rank {
+			winner = candidate
 		}
 	}
 	if err := scan.Err(); err != nil {
-		return "", false, err
+		return catalogPlace{}, false, err
 	}
-	return winner, winner != "" && (runner < 0 || top > 0 && top >= 10*max(1, runner)), nil
+	return winner, winner.country != "", nil
 }
 
 func geographyPalette(code string) appearanceOptions {

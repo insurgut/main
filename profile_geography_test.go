@@ -6,22 +6,24 @@ import (
 	"testing"
 )
 
-func TestGeographyStrictCrossCountryMatch(t *testing.T) {
+func TestGeographyWithoutCountrySuffix(t *testing.T) {
 	var out bytes.Buffer
 	w := gzip.NewWriter(&out)
-	_, _ = w.Write([]byte("lima\tPE\t0\nspringfield\tGB\t30000\nspringfield\tUS\t100000\n"))
+	_, _ = w.Write([]byte("lima\tPE\t0\t1\tlima\nspringfield\tGB\t30000\t2\tspringfield\nspringfield\tUS\t100000\t3\tspringfield\ntinyplace\tCA\t0\t4\ttinyplace\ntinyplace\tUS\t0\t5\ttinyplace\n"))
 	if err := w.Close(); err != nil {
 		t.Fatal(err)
 	}
 	read := func(string) ([]byte, error) { return out.Bytes(), nil }
-	if _, ok, _ := findGeography("springfield", "", read); ok {
-		t.Fatal("ambiguous cross-country name matched")
+	for name, want := range map[string]string{"springfield": "US", "tinyplace": "CA", "lima": "PE"} {
+		got, ok, err := findCatalogPlace(name, "", read)
+		if err != nil || !ok || got.country != want {
+			t.Fatalf("%s: %+v %v %v", name, got, ok, err)
+		}
 	}
-	if palette, ok, e := lookupGeography("springfield_us", read); e != nil || !ok || len(palette.Palettes) != 5 {
-		t.Fatal(palette, ok, e)
-	}
-	if palette, ok, e := lookupGeography("lima", read); e != nil || !ok || palette.Custom {
-		t.Fatal(palette, ok, e)
+	for _, name := range []string{"springfield", "springfield_gb", "lima", "tinyplace"} {
+		if p, ok, err := lookupGeography(name, read); err != nil || !ok || p.Custom || len(p.Palettes) != 5 {
+			t.Fatalf("%s: %v %v %v", name, p, ok, err)
+		}
 	}
 }
 
