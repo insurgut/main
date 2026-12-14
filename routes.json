@@ -368,5 +368,35 @@
     "method": "POST",
     "operation": "/v1/spaces/{space}",
     "path": "/v1/ccbf/{space}"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/spaces/{space}/sealed",
+    "path": "/v1/c3bd/{space}"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/spaces/{space}/sealed",
+    "path": "/v1/c3bd/{space}"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/spaces/discovery",
+    "path": "/v1/be7f"
+  },
+  {
+    "method": "GET",
+    "operation": "/v1/spaces/metadata/{space}",
+    "path": "/v1/e1d5/{space}"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/spaces/discovery",
+    "path": "/v1/be7f"
+  },
+  {
+    "method": "POST",
+    "operation": "/v1/spaces/metadata/{space}",
+    "path": "/v1/e1d5/{space}"
   }
 ]

@@ -260,7 +260,7 @@ func openService(root, domain, origin string) (*service, error) {
 		}
 	}()
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(schema + storySchema + identityRecoverySchema + spaceSchema); err != nil {
+	if _, err = db.Exec(schema + storySchema + identityRecoverySchema + spaceSchema + discussionEncryptedSchema + discussionDirectorySchema); err != nil {
 		return nil, err
 	}
 	if _, err = db.Exec(`INSERT INTO profiles(id,owner)
@@ -335,13 +335,15 @@ func internal(w http.ResponseWriter, err error) {
 func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 	s.bindStoryRoutes(route)
 	s.bindDiscussionRoutes(route)
+	s.bindDiscussionEncryptedRoutes(route)
+	s.bindDiscussionDirectoryRoutes(route)
 	s.bindCallRoutes(route)
 	route("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.db.PingContext(r.Context()); err != nil {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.5.1"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.5.3"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)

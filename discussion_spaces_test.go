@@ -49,37 +49,19 @@ func TestDiscussionSpaceInviteBroadcastAndTopics(t *testing.T) {
 		t.Fatal("owner invite did not round-trip under sealing")
 	}
 
-	publish := map[string]any{"action": "post", "body": "Объявление", "topic": 0, "nonce": "nonce-abcdefghij"}
-	f.request("POST", path, bob, publish, 403, nil)
-	var broadcast discussionPost
-	f.request("POST", path, alice, publish, 201, &broadcast)
-	var again discussionPost
-	f.request("POST", path, alice, publish, 200, &again)
-	if again.ID != broadcast.ID {
-		t.Fatal("replay created duplicate broadcast")
-	}
-	publish["body"] = "Другая публикация"
-	f.request("POST", path, alice, publish, 409, nil)
-	f.request("GET", path, bob, nil, 200, &feed)
-	if len(feed.Posts) != 1 || feed.Posts[0].Body != "Объявление" {
-		t.Fatalf("malformed broadcast: %+v", feed.Posts)
-	}
-
+	plain := map[string]any{"action": "post", "body": "legacy plaintext", "topic": 0, "nonce": "test-legacy-plaintext"}
+	f.request("POST", path, alice, plain, 426, nil)
 	var topic discussionTopic
 	f.request("POST", path, bob, map[string]any{"action": "topic", "title": "Обсуждение"}, 201, &topic)
-	question := map[string]any{"action": "post", "body": "Участник пишет", "topic": topic.ID, "nonce": "nonce-0123456789"}
-	f.request("POST", path, bob, question, 201, nil)
-	f.request("POST", path, eve, question, 404, nil)
 	query := path + fmt.Sprintf("?topic=%d", topic.ID)
 	f.request("GET", query, alice, nil, 200, &feed)
-	if len(feed.Topics) != 1 || len(feed.Posts) != 1 || feed.Posts[0].Username != "spacebob" || feed.Posts[0].Body != "Участник пишет" {
-		t.Fatal("topic did not expose correct authorized messages")
+	if len(feed.Topics) != 1 || len(feed.Posts) != 0 {
+		t.Fatal("topic visibility wrong")
 	}
 	var other discussionSpace
 	f.request("POST", "/v1/spaces", alice, create, 201, &other)
 	foreign := fmt.Sprintf("/v1/spaces/%d", other.ID)
 	f.request("GET", foreign+fmt.Sprintf("?topic=%d", topic.ID), alice, nil, 404, nil)
-	f.request("POST", foreign, alice, question, 404, nil)
 	if err := f.s.db.QueryRow("SELECT COUNT(*) FROM messages").Scan(new(int)); err != nil {
 		t.Fatalf("existing DM schema inaccessible: %v", err)
 	}

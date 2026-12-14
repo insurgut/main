@@ -60,12 +60,18 @@ type discussionSpace struct {
 type discussionTopic struct {
 	ID    int64  `json:"id"`
 	Title string `json:"title"`
+	Tag   string `json:"tag,omitempty"`
 }
 type discussionPost struct {
-	ID       int64  `json:"id"`
-	Username string `json:"username"`
-	Body     string `json:"body"`
-	Created  int64  `json:"created"`
+	ID         int64  `json:"id"`
+	Username   string `json:"username"`
+	Body       string `json:"body,omitempty"`
+	Created    int64  `json:"created"`
+	Writer     int64  `json:"writer,omitempty"`
+	Nonce      string `json:"nonce,omitempty"`
+	Ciphertext string `json:"ciphertext,omitempty"`
+	Packet     string `json:"packet,omitempty"`
+	WriterKey  string `json:"writer_key,omitempty"`
 }
 
 func (s *service) bindDiscussionRoutes(route func(string, http.HandlerFunc)) {
@@ -192,6 +198,18 @@ func (s *service) changeDiscussionSpaces(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		status = http.StatusOK
+		if !discussionJoinAllowed(w, ctx, tx, out.ID, actor) {
+			return
+		}
+		seat, err := discussionRoomHasSeat(ctx, tx, out.ID, actor)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		if !seat {
+			reject(w, 409, "space_member_cap")
+			return
+		}
 	default:
 		reject(w, 400, "invalid_space_action")
 		return
@@ -245,6 +263,7 @@ func discussionError(w http.ResponseWriter, err error) {
 	internal(w, err)
 }
 func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "private, no-store")
 	id, ok := discussionID(w, r)
 	if !ok {
 		return
@@ -268,9 +287,14 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	d, _, invite, err := discussionMember(ctx, tx, id, active(r).owner)
+	d, actor, invite, err := discussionMember(ctx, tx, id, active(r).owner)
 	if err != nil {
 		discussionError(w, err)
+		return
+	}
+	role, err := discussionRole(ctx, tx, id, actor, d.Owner)
+	if err != nil {
+		internal(w, err)
 		return
 	}
 	if d.Owner {
@@ -288,7 +312,7 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id,title FROM discussion_topics WHERE space=? ORDER BY id LIMIT 50`, id)
+	rows, err := tx.QueryContext(ctx, `SELECT t.id,t.title,COALESCE(g.tag,'') FROM discussion_topics t LEFT JOIN discussion_topic_tags g ON g.topic=t.id WHERE t.space=? ORDER BY t.id LIMIT 50`, id)
 	if err != nil {
 		internal(w, err)
 		return
@@ -296,7 +320,7 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 	topics := []discussionTopic{}
 	for rows.Next() {
 		var item discussionTopic
-		if err = rows.Scan(&item.ID, &item.Title); err != nil {
+		if err = rows.Scan(&item.ID, &item.Title, &item.Tag); err != nil {
 			rows.Close()
 			internal(w, err)
 			return
@@ -309,8 +333,14 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	rows, err = tx.QueryContext(ctx, `SELECT a.id,p.owner,a.body,a.created FROM discussion_posts a
- JOIN profiles p ON p.id=a.writer WHERE a.space=? AND a.topic=? AND (?=0 OR a.id<?) ORDER BY a.id DESC LIMIT 51`, id, topic, before, before)
+	sealedOK := discussionSealedQuery(r)
+	rows, err = tx.QueryContext(ctx, `SELECT a.id,p.owner,a.body,a.created,a.writer,a.nonce,
+ COALESCE(c.ciphertext,''), COALESCE(c.writer_key,''), COALESCE(e.packet,'')
+ FROM discussion_posts a JOIN profiles p ON p.id=a.writer
+ LEFT JOIN discussion_cipher c ON c.post=a.id
+ LEFT JOIN discussion_envelope e ON e.post=a.id AND e.recipient=?
+ WHERE a.space=? AND a.topic=? AND (?=0 OR a.id<?) AND (c.post IS NULL OR (? AND e.post IS NOT NULL))
+ ORDER BY a.id DESC LIMIT 51`, actor, id, topic, before, before, sealedOK)
 	if err != nil {
 		internal(w, err)
 		return
@@ -319,18 +349,22 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		var item discussionPost
 		var sealed []byte
-		if err = rows.Scan(&item.ID, &item.Username, &sealed, &item.Created); err != nil {
+		if err = rows.Scan(&item.ID, &item.Username, &sealed, &item.Created, &item.Writer, &item.Nonce,
+			&item.Ciphertext, &item.WriterKey, &item.Packet); err != nil {
 			rows.Close()
 			internal(w, err)
 			return
 		}
-		raw, err := s.openSecret(fmt.Sprintf("discussion-post:%d", item.ID), sealed)
-		if err != nil {
-			rows.Close()
-			internal(w, err)
-			return
+		if item.Ciphertext == "" {
+			raw, err := s.openSecret(fmt.Sprintf("discussion-post:%d", item.ID), sealed)
+			if err != nil {
+				rows.Close()
+				internal(w, err)
+				return
+			}
+			item.Body = string(raw)
+			item.Writer, item.Nonce = 0, ""
 		}
-		item.Body = string(raw)
 		posts = append(posts, item)
 	}
 	err = rows.Err()
@@ -348,7 +382,7 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	write(w, 200, map[string]any{"space": d, "topics": topics, "posts": posts, "next": next})
+	write(w, 200, map[string]any{"space": d, "topics": topics, "posts": posts, "next": next, "sealed": true, "role": role})
 }
 func (s *service) changeDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 	id, ok := discussionID(w, r)
@@ -379,6 +413,9 @@ func (s *service) changeDiscussionSpace(w http.ResponseWriter, r *http.Request) 
 	d, actor, _, err := discussionMember(ctx, tx, id, name)
 	if err != nil {
 		discussionError(w, err)
+		return
+	}
+	if !s.discussionCanWrite(w, ctx, tx, id, actor, d.Owner) {
 		return
 	}
 	now := s.stamp()
@@ -412,70 +449,9 @@ func (s *service) changeDiscussionSpace(w http.ResponseWriter, r *http.Request) 
 		}
 		result = discussionTopic{ID: child, Title: title}
 	case "post":
-		body, ok := discussionText(in.Body, 4096, 8192, true)
-		if !ok || in.Topic < 0 || !messageIDPattern.MatchString(in.Nonce) {
-			reject(w, 400, "invalid_space_post")
-			return
-		}
-		if in.Topic == 0 && !d.Owner {
-			reject(w, 403, "space_broadcast_owner_only")
-			return
-		}
-		if in.Topic > 0 {
-			var one int
-			if err = tx.QueryRowContext(ctx, `SELECT 1 FROM discussion_topics WHERE space=? AND id=?`, id, in.Topic).Scan(&one); err != nil {
-				discussionError(w, err)
-				return
-			}
-		}
-		var count int
-		if err = tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM discussion_posts WHERE space=?`, id).Scan(&count); err != nil {
-			internal(w, err)
-			return
-		}
-		if count >= 50_000 {
-			reject(w, 409, "space_posts_limit")
-			return
-		}
-		res, err := tx.ExecContext(ctx, `INSERT INTO discussion_posts(space,topic,writer,nonce,body,created)
-  VALUES(?,?,?,?,x'',?) ON CONFLICT(space,writer,nonce) DO NOTHING`, id, in.Topic, actor, in.Nonce, now)
-		if err != nil {
-			internal(w, err)
-			return
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			internal(w, err)
-			return
-		}
-		var post discussionPost
-		var priorTopic int64
-		var priorBody []byte
-		if err = tx.QueryRowContext(ctx, `SELECT id,topic,body,created FROM discussion_posts WHERE space=? AND writer=? AND nonce=?`, id, actor, in.Nonce).Scan(&post.ID, &priorTopic, &priorBody, &post.Created); err != nil {
-			internal(w, err)
-			return
-		}
-		tag := fmt.Sprintf("discussion-post:%d", post.ID)
-		if n == 1 {
-			if _, err = tx.ExecContext(ctx, `UPDATE discussion_posts SET body=? WHERE id=?`, s.sealSecret(tag, []byte(body)), post.ID); err != nil {
-				internal(w, err)
-				return
-			}
-		} else {
-			status = http.StatusOK
-			prior, err := s.openSecret(tag, priorBody)
-			if err != nil {
-				internal(w, err)
-				return
-			}
-			if priorTopic != in.Topic || string(prior) != body {
-				reject(w, 409, "space_nonce_conflict")
-				return
-			}
-		}
-		post.Body = body
-		post.Username = name
-		result = post
+		// Do not allow outdated clients to downgrade new content to server-readable text.
+		reject(w, http.StatusUpgradeRequired, "space_sealed_required")
+		return
 	default:
 		reject(w, 400, "invalid_space_action")
 		return
