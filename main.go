@@ -346,7 +346,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.5.4"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.5.5"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -409,6 +409,22 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 	route("GET /v1/file/{id}", s.authorize(s.download))
 }
 
+// servingOrigin accepts only exact public names routed to this installation.
+func (s *service) servingOrigin(host string) string {
+	name := strings.TrimSuffix(strings.ToLower(host), ":443")
+	if name == s.domain {
+		return s.origin
+	}
+	switch s.domain {
+	case "main.ctrlfr.ee", "ye-chat.ru", "api.ye-chat.ru":
+		switch name {
+		case "main.ctrlfr.ee", "ye-chat.ru", "api.ye-chat.ru":
+			return "https://" + name
+		}
+	}
+	return ""
+}
+
 func (s *service) routes() http.Handler {
 	mux, route := compactRouter()
 	s.bindRoutes(route)
@@ -416,11 +432,12 @@ func (s *service) routes() http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
-		if !strings.EqualFold(r.Host, s.domain) && !strings.EqualFold(r.Host, s.domain+":443") {
+		origin := s.servingOrigin(r.Host)
+		if origin == "" {
 			reject(w, 421, "invalid_host")
 			return
 		}
-		if origin := r.Header.Get("Origin"); origin != "" && origin != s.origin {
+		if supplied := r.Header.Get("Origin"); supplied != "" && supplied != origin {
 			reject(w, 403, "invalid_origin")
 			return
 		}
@@ -2323,10 +2340,10 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		if styledPortrait && portraitCredit != "" {
 			_ = json.Unmarshal([]byte(portraitCredit), &reply.PortraitDetails)
 		}
-		reply.AvatarURL = s.origin + compactResource("/v1/avatars/{identifier}", reply.Username)
+		reply.AvatarURL = s.servingOrigin(r.Host) + compactResource("/v1/avatars/{identifier}", reply.Username)
 	}
 	if background && allowed[prefs.Background] {
-		reply.BackgroundURL = s.origin + compactResource("/v1/profile-backgrounds/{identifier}", reply.Username)
+		reply.BackgroundURL = s.servingOrigin(r.Host) + compactResource("/v1/profile-backgrounds/{identifier}", reply.Username)
 	}
 	if appearance {
 		reply.ProfileTextX = &textX
@@ -2652,7 +2669,7 @@ func (s *service) putAvatar(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	write(w, 200, map[string]string{"avatar_url": s.origin + compactResource("/v1/avatars/{identifier}", owner)})
+	write(w, 200, map[string]string{"avatar_url": s.servingOrigin(r.Host) + compactResource("/v1/avatars/{identifier}", owner)})
 }
 
 func (s *service) deleteAvatar(w http.ResponseWriter, r *http.Request) {
@@ -2735,7 +2752,7 @@ func (s *service) putProfileBackground(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	write(w, 200, map[string]string{"background_url": s.origin + compactResource("/v1/profile-backgrounds/{identifier}", owner)})
+	write(w, 200, map[string]string{"background_url": s.servingOrigin(r.Host) + compactResource("/v1/profile-backgrounds/{identifier}", owner)})
 }
 
 func (s *service) deleteProfileBackground(w http.ResponseWriter, r *http.Request) {
