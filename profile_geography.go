@@ -8,6 +8,7 @@ import (
 	"hash/crc32"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 type catalogPlace struct {
@@ -17,29 +18,60 @@ type catalogPlace struct {
 	variants []string
 }
 
+// A small fixed-size cache for repeated profile and palette requests. It
+// contains only results from the immutable, embedded public place catalog.
+type geographyResult struct {
+	handle  string
+	country string
+}
+
+var geographyCache [4096]atomic.Pointer[geographyResult]
+
 func localGeography(handle string) (appearanceOptions, bool, error) {
-	return lookupGeography(handle, embeddedGeography)
+	if !cityDataEnabled || !stylePublicHandle.MatchString(handle) {
+		return appearanceOptions{}, false, nil
+	}
+	slot := &geographyCache[crc32.ChecksumIEEE([]byte(handle))%uint32(len(geographyCache))]
+	hit := slot.Load()
+	if hit == nil || hit.handle != handle {
+		place, found, err := lookupGeographyPlace(handle, embeddedGeography)
+		if err != nil {
+			return appearanceOptions{}, false, err
+		}
+		hit = &geographyResult{handle: handle}
+		if found {
+			hit.country = place.country
+		}
+		slot.Store(hit)
+	}
+	if hit.country == "" {
+		return appearanceOptions{}, false, nil
+	}
+	return geographyPalette(hit.country), true, nil
 }
 
 func lookupGeography(handle string, read func(string) ([]byte, error)) (appearanceOptions, bool, error) {
-	// First try the nickname itself. An unqualified name never needs a country code.
-	place, found, err := findCatalogPlace(catalogKey(handle), "", read)
-	if err != nil {
-		return appearanceOptions{}, false, err
-	}
-	if !found {
-		// Retain colors on handles people chose before 0.6.5; never generate a suffix.
-		if i := strings.LastIndexByte(handle, '_'); i > 1 && len(handle)-i == 3 {
-			cc := strings.ToUpper(handle[i+1:])
-			if _, ok := countryFlagColors[cc]; ok {
-				place, found, err = findCatalogPlace(catalogKey(handle[:i]), cc, read)
-			}
-		}
-	}
+	place, found, err := lookupGeographyPlace(handle, read)
 	if err != nil || !found {
 		return appearanceOptions{}, false, err
 	}
 	return geographyPalette(place.country), true, nil
+}
+
+func lookupGeographyPlace(handle string, read func(string) ([]byte, error)) (catalogPlace, bool, error) {
+	// First try the nickname itself. An unqualified name never needs a country code.
+	place, found, err := findCatalogPlace(catalogKey(handle), "", read)
+	if err != nil || found {
+		return place, found, err
+	}
+	// Existing manually suffixed handles still retain their previous country.
+	if i := strings.LastIndexByte(handle, '_'); i > 1 && len(handle)-i == 3 {
+		cc := strings.ToUpper(handle[i+1:])
+		if _, ok := countryFlagColors[cc]; ok {
+			return findCatalogPlace(catalogKey(handle[:i]), cc, read)
+		}
+	}
+	return catalogPlace{}, false, nil
 }
 
 func findCatalogPlace(key, explicit string, read func(string) ([]byte, error)) (catalogPlace, bool, error) {

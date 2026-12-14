@@ -366,7 +366,19 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.6.5"})
+		if r.URL.Query().Get("catalog_check") == "1" {
+			// Fixed public probes only, with no account or nickname availability data.
+			matches := make(map[string]int, 3)
+			for _, username := range []string{"warsaw", "moskva", "kuala_lumpur"} {
+				options, ok, _ := localGeography(username)
+				if ok {
+					matches[username] = len(options.Palettes)
+				}
+			}
+			write(w, 200, map[string]any{"status": "ok", "version": "0.6.8", "city_palettes": matches})
+			return
+		}
+		write(w, 200, map[string]string{"status": "ok", "version": "0.6.8"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -2241,40 +2253,41 @@ func (s *service) sweep(ctx context.Context, startup bool) error {
 }
 
 type profileInfo struct {
-	PrimaryUsername  string           `json:"primary_username,omitempty"`
-	Usernames        []string         `json:"usernames,omitempty"`
-	AvatarRadius     int              `json:"avatar_radius"`
-	CoverRadius      int              `json:"cover_radius"`
-	NameFont         int              `json:"name_font"`
-	UsernameFont     int              `json:"username_font"`
-	UsernameContrast int              `json:"username_contrast"`
-	UsernameColors   []string         `json:"username_colors,omitempty"`
-	PortraitDetails  *portraitLicense `json:"portrait_details,omitempty"`
-	StyledPortrait   bool             `json:"styled_portrait,omitempty"`
-	ID               int              `json:"id"`
-	Username         string           `json:"username"`
-	Online           *bool            `json:"online"`
-	HasChat          bool             `json:"has_chat"`
-	KeysReady        bool             `json:"keys_ready"`
-	ShowOnline       *bool            `json:"show_online,omitempty"`
-	HasPassword      *bool            `json:"has_password,omitempty"`
-	Nickname         string           `json:"nickname,omitempty"`
-	AvatarURL        string           `json:"avatar_url,omitempty"`
-	BackgroundURL    string           `json:"background_url,omitempty"`
-	ProfileTextX     *float64         `json:"profile_text_x,omitempty"`
-	ProfileTextY     *float64         `json:"profile_text_y,omitempty"`
-	AvatarX          *float64         `json:"avatar_x,omitempty"`
-	AvatarY          *float64         `json:"avatar_y,omitempty"`
-	NameX            *float64         `json:"name_x,omitempty"`
-	NameY            *float64         `json:"name_y,omitempty"`
-	UsernameX        *float64         `json:"username_x,omitempty"`
-	UsernameY        *float64         `json:"username_y,omitempty"`
-	Status           string           `json:"status,omitempty"`
-	StatusEmoji      string           `json:"status_emoji,omitempty"`
-	LastSeen         int64            `json:"last_seen,omitempty"`
-	About            string           `json:"about,omitempty"`
-	Privacy          *profilePrivacy  `json:"privacy,omitempty"`
-	BlockedByMe      bool             `json:"blocked_by_me,omitempty"`
+	UsernameAppearance *profileAppearanceHint `json:"username_appearance,omitempty"`
+	PrimaryUsername    string                 `json:"primary_username,omitempty"`
+	Usernames          []string               `json:"usernames,omitempty"`
+	AvatarRadius       int                    `json:"avatar_radius"`
+	CoverRadius        int                    `json:"cover_radius"`
+	NameFont           int                    `json:"name_font"`
+	UsernameFont       int                    `json:"username_font"`
+	UsernameContrast   int                    `json:"username_contrast"`
+	UsernameColors     []string               `json:"username_colors,omitempty"`
+	PortraitDetails    *portraitLicense       `json:"portrait_details,omitempty"`
+	StyledPortrait     bool                   `json:"styled_portrait,omitempty"`
+	ID                 int                    `json:"id"`
+	Username           string                 `json:"username"`
+	Online             *bool                  `json:"online"`
+	HasChat            bool                   `json:"has_chat"`
+	KeysReady          bool                   `json:"keys_ready"`
+	ShowOnline         *bool                  `json:"show_online,omitempty"`
+	HasPassword        *bool                  `json:"has_password,omitempty"`
+	Nickname           string                 `json:"nickname,omitempty"`
+	AvatarURL          string                 `json:"avatar_url,omitempty"`
+	BackgroundURL      string                 `json:"background_url,omitempty"`
+	ProfileTextX       *float64               `json:"profile_text_x,omitempty"`
+	ProfileTextY       *float64               `json:"profile_text_y,omitempty"`
+	AvatarX            *float64               `json:"avatar_x,omitempty"`
+	AvatarY            *float64               `json:"avatar_y,omitempty"`
+	NameX              *float64               `json:"name_x,omitempty"`
+	NameY              *float64               `json:"name_y,omitempty"`
+	UsernameX          *float64               `json:"username_x,omitempty"`
+	UsernameY          *float64               `json:"username_y,omitempty"`
+	Status             string                 `json:"status,omitempty"`
+	StatusEmoji        string                 `json:"status_emoji,omitempty"`
+	LastSeen           int64                  `json:"last_seen,omitempty"`
+	About              string                 `json:"about,omitempty"`
+	Privacy            *profilePrivacy        `json:"privacy,omitempty"`
+	BlockedByMe        bool                   `json:"blocked_by_me,omitempty"`
 }
 
 const presenceLifetime = 45
@@ -2410,6 +2423,7 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if reply.Username == owner {
+		reply.UsernameAppearance = fastProfileAppearance(aliases.PrimaryUsername)
 		reply.HasPassword = &password
 		reply.ShowOnline = &visible
 		reply.Privacy = &prefs
