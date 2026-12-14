@@ -94,11 +94,29 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 	var input struct {
 		Usernames       []string `json:"usernames"`
 		PrimaryUsername *string  `json:"primary_username"`
+		ReplaceUsername *string  `json:"replace_username"`
+		Nickname        *string  `json:"nickname"`
 	}
 	if !readJSON(w, r, 1024, &input) {
 		return
 	}
-	var primary string
+	var nickname string
+	if input.Nickname != nil {
+		var valid bool
+		nickname, valid = normalizeProfileNickname(*input.Nickname)
+		if !valid {
+			reject(w, 400, "invalid_nickname")
+			return
+		}
+	}
+	var primary, replace string
+	if input.ReplaceUsername != nil {
+		replace = normalizeASCIIUsername(*input.ReplaceUsername)
+		if input.PrimaryUsername == nil || !usernamePattern.MatchString(replace) || replace == sess.owner {
+			reject(w, 400, "invalid_username_replacement")
+			return
+		}
+	}
 	if input.PrimaryUsername != nil {
 		primary = normalizeASCIIUsername(*input.PrimaryUsername)
 		if len(input.Usernames) != 0 || !usernamePattern.MatchString(primary) {
@@ -149,13 +167,32 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 	}
 	previous := current.PrimaryUsername
 	if input.PrimaryUsername != nil {
-		exists := false
+		exists, replacementExists := false, false
 		for _, username := range current.Usernames {
 			exists = exists || primary == username
+			replacementExists = replacementExists || replace == username
+		}
+		if !exists {
+			var taken bool
+			err = tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM accounts WHERE name=?)
+         OR EXISTS(SELECT 1 FROM username_aliases WHERE alias=?)`, primary, primary).Scan(&taken)
+			if err != nil {
+				internal(w, err)
+				return
+			}
+			if taken {
+				reject(w, 409, "username_unavailable")
+				return
+			}
+		}
+		if replace != "" && (!replacementExists || exists || replace == primary) {
+			reject(w, 409, "username_list_changed")
+			return
 		}
 		next := []string{primary}
 		for i, username := range current.Usernames {
-			if username == primary || (!exists && i == 0 && username != sess.owner) {
+			if username == primary || username == replace ||
+				(replace == "" && !exists && i == 0 && username != sess.owner) {
 				continue
 			}
 			next = append(next, username)
@@ -172,7 +209,7 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 		for i, username := range current.Usernames {
 			same = same && username == input.Usernames[i]
 		}
-		if same {
+		if same && input.Nickname == nil {
 			write(w, 200, current)
 			return
 		}
@@ -207,6 +244,13 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 		}
 		if changed != 1 {
 			reject(w, 409, "username_unavailable")
+			return
+		}
+	}
+	if input.Nickname != nil {
+		if _, err = tx.ExecContext(ctx, `INSERT INTO profile_details(owner,nickname) VALUES(?,?)
+        ON CONFLICT(owner) DO UPDATE SET nickname=excluded.nickname`, sess.owner, nickname); err != nil {
+			internal(w, err)
 			return
 		}
 	}

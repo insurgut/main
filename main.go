@@ -360,7 +360,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.6.0"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.6.1"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -3008,6 +3008,14 @@ func (s *service) setUsername(w http.ResponseWriter, r *http.Request) {
 	write(w, 200, map[string]string{"username": next})
 }
 
+func normalizeProfileNickname(raw string) (string, bool) {
+	value := strings.TrimSpace(raw)
+	allowed := len([]rune(value)) <= 32 && !strings.ContainsFunc(value, func(c rune) bool {
+		return unicode.IsControl(c) || unicode.In(c, unicode.Cf)
+	})
+	return value, allowed
+}
+
 func (s *service) setNickname(w http.ResponseWriter, r *http.Request) {
 	owner := active(r).owner
 	if !s.limit(w, r, "nickname:"+owner, 30, 3600) {
@@ -3023,8 +3031,8 @@ func (s *service) setNickname(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400, "invalid_nickname")
 		return
 	}
-	value := strings.TrimSpace(*in.Nickname)
-	if len([]rune(value)) > 32 || strings.ContainsFunc(value, func(c rune) bool { return unicode.IsControl(c) || unicode.In(c, unicode.Cf) }) {
+	value, valid := normalizeProfileNickname(*in.Nickname)
+	if !valid {
 		reject(w, 400, "invalid_nickname")
 		return
 	}
