@@ -335,6 +335,12 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 		if name == sess.owner {
 			continue
 		}
+		// Existing names, including legacy collisions, are never stripped or blocked
+		// from reordering, revocation/restoration, or unrelated profile edits.
+		if !slices.Contains(current.Usernames, name) && !slices.Contains(current.InactiveUsernames, name) &&
+			!allowCityClaim(w, ctx, tx, name, sess.owner) {
+			return
+		}
 		res, err := tx.ExecContext(ctx, `INSERT INTO username_aliases(alias,profile_id,position,active)
      SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM accounts WHERE name=?)
        ON CONFLICT(alias) DO NOTHING`, name, profileID, i, i < len(input.Usernames), name)

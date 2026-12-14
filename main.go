@@ -56,11 +56,13 @@ CREATE INDEX IF NOT EXISTS message_hides_owner_cursor ON message_hides(owner,cur
 CREATE TABLE IF NOT EXISTS chat_mutes (
     owner INTEGER NOT NULL REFERENCES profiles(id), peer INTEGER NOT NULL REFERENCES profiles(id),
     until INTEGER NOT NULL, PRIMARY KEY(owner,peer));
+CREATE INDEX IF NOT EXISTS accounts_geography_key ON accounts(replace(name,'_',''));
 CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY CHECK(id BETWEEN 100 AND 999), owner TEXT NOT NULL UNIQUE REFERENCES accounts(name), show_online INTEGER NOT NULL DEFAULT 0 CHECK(show_online IN (0,1)));
 CREATE TABLE IF NOT EXISTS username_aliases (
  alias TEXT PRIMARY KEY, profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
  position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 2), active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)), UNIQUE(profile_id,position)
 );
+CREATE INDEX IF NOT EXISTS username_alias_geography_key ON username_aliases(replace(alias,'_',''));
 CREATE TRIGGER IF NOT EXISTS username_alias_unique AFTER INSERT ON username_aliases
  WHEN EXISTS(SELECT 1 FROM accounts WHERE name=NEW.alias)
  BEGIN SELECT RAISE(ABORT,'username unavailable'); END;
@@ -364,7 +366,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.6.4"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.6.5"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -756,6 +758,9 @@ func (s *service) activate(w http.ResponseWriter, r *http.Request) {
 	}
 	if changed != 1 {
 		reject(w, 401, "invalid_credentials")
+		return
+	}
+	if !allowCityClaim(w, r.Context(), tx, name, "") {
 		return
 	}
 	result, err = tx.ExecContext(r.Context(), `INSERT INTO accounts(name,secret,password,last_step) SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM username_aliases WHERE alias=?) ON CONFLICT(name) DO NOTHING`, name, encrypted, password, step, name)
@@ -2984,6 +2989,10 @@ func (s *service) setUsername(w http.ResponseWriter, r *http.Request) {
 		// Older releases changed the account name without rebinding its authenticator.
 		// Keep login and the active session intact. Public names can still be edited.
 		reject(w, 409, "legacy_login_name")
+		return
+	}
+	if !allowCityClaim(w, r.Context(), tx, next, old) {
+		clear(rawSecret)
 		return
 	}
 	nextSecret := s.sealSecret(next, rawSecret)
