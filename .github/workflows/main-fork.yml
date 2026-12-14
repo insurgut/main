@@ -1,9 +1,9 @@
-name: yeчат 0.5.9 APK
+name: yeчат 0.6.0 APK
 
 on:
   push:
     branches: [main-fork-build]
-    paths: ['fork/ru-yechat-059.patch.gz.b64', '.github/workflows/main-fork.yml']
+    paths: ['fork/ru-yechat-060.patch.gz.b64', '.github/workflows/main-fork.yml']
 
 permissions:
   contents: read
@@ -70,8 +70,9 @@ jobs:
           base64 -d ../overlay/*/fork/ru-yechat-057.patch.gz.b64 | gzip -d | git apply
           python3 ../overlay/*/fork/yechat-058/apply.py
           base64 -d ../overlay/*/fork/ru-yechat-059.patch.gz.b64 | gzip -d | git apply
+          base64 -d ../overlay/*/fork/ru-yechat-060.patch.gz.b64 | gzip -d | git apply
           printf 'TELEGRAM_API_ID=0\nTELEGRAM_API_HASH=00000000000000000000000000000000\n' > secrets.properties
-      - name: Confirm the 0.5.9 palette sources
+      - name: Confirm the 0.6.0 palette sources
         run: |
           test -f upstream/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
           test -f upstream/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatGifSearch.kt
@@ -80,17 +81,17 @@ jobs:
           grep -Fq 'publishedHistoryDelta' upstream/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
       - name: Verify username palettes
         working-directory: upstream
-        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:testFossDebugUnitTest --tests dev.kyralabs.pingogram.navigation.UsernameAppearanceTest --tests dev.kyralabs.pingogram.navigation.UsernameColorWheelTest --tests dev.kyralabs.pingogram.navigation.UsernameWheelThirdRingTest -Pversion=0.5.9 --stacktrace --no-daemon
+        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:testFossDebugUnitTest --tests dev.kyralabs.pingogram.navigation.UsernameAppearanceTest --tests dev.kyralabs.pingogram.navigation.UsernameColorWheelTest --tests dev.kyralabs.pingogram.navigation.UsernameWheelThirdRingTest -Pversion=0.6.0 --stacktrace --no-daemon
       - name: Assemble APK
         working-directory: upstream
-        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug -Pversion=0.5.9 --stacktrace --no-daemon
+        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug -Pversion=0.6.0 --stacktrace --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-0.5.9-arm64
+          name: yechat-0.6.0-arm64
           path: upstream/app/build/outputs/apk/foss/debug/*arm64-v8a*.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-0.5.9-x86_64-test
+          name: yechat-0.6.0-x86_64-test
           path: upstream/app/build/outputs/apk/foss/debug/*x86_64*.apk
           if-no-files-found: warn
