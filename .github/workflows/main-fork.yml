@@ -84,6 +84,9 @@ jobs:
       - name: Verify client and server route contract
         working-directory: upstream
         run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :core:tdlib:testDebugUnitTest --tests dev.kyralabs.pingogram.core.tdlib.main.YeChatRouteContractTest -Pversion=0.6.2 --stacktrace --no-daemon
+      - name: Verify actual message and call notification icons
+        working-directory: upstream
+        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :core:notifications:testDebugUnitTest --tests '*NotificationRendererTest' --tests '*CallNotificationFocusTest' -Pversion=0.6.2 --stacktrace --no-daemon
       - name: Verify username palettes
         working-directory: upstream
         run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:testFossDebugUnitTest --tests dev.kyralabs.pingogram.navigation.UsernameAppearanceTest --tests dev.kyralabs.pingogram.navigation.UsernameColorWheelTest --tests dev.kyralabs.pingogram.navigation.UsernameWheelThirdRingTest -Pversion=0.6.2 --stacktrace --no-daemon
