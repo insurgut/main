@@ -92,28 +92,38 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var input struct {
-		Usernames []string `json:"usernames"`
+		Usernames       []string `json:"usernames"`
+		PrimaryUsername *string  `json:"primary_username"`
 	}
 	if !readJSON(w, r, 1024, &input) {
 		return
 	}
-	if len(input.Usernames) < 1 || len(input.Usernames) > maximumPublicUsernames {
-		reject(w, 400, "invalid_usernames")
-		return
-	}
-	seen := map[string]bool{}
-	for i, raw := range input.Usernames {
-		name := normalizeASCIIUsername(raw)
-		if !usernamePattern.MatchString(name) || seen[name] {
+	var primary string
+	if input.PrimaryUsername != nil {
+		primary = normalizeASCIIUsername(*input.PrimaryUsername)
+		if len(input.Usernames) != 0 || !usernamePattern.MatchString(primary) {
 			reject(w, 400, "invalid_usernames")
 			return
 		}
-		seen[name] = true
-		input.Usernames[i] = name
-	}
-	if !seen[sess.owner] {
-		reject(w, 400, "canonical_username_required")
-		return
+	} else {
+		if len(input.Usernames) < 1 || len(input.Usernames) > maximumPublicUsernames {
+			reject(w, 400, "invalid_usernames")
+			return
+		}
+		seen := map[string]bool{}
+		for i, raw := range input.Usernames {
+			name := normalizeASCIIUsername(raw)
+			if !usernamePattern.MatchString(name) || seen[name] {
+				reject(w, 400, "invalid_usernames")
+				return
+			}
+			seen[name] = true
+			input.Usernames[i] = name
+		}
+		if !seen[sess.owner] {
+			reject(w, 400, "canonical_username_required")
+			return
+		}
 	}
 	ctx := r.Context()
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -132,10 +142,40 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	previous, err := displayUsername(ctx, tx, sess.owner)
+	current, err := loadPublicUsernames(ctx, tx, sess.owner)
 	if err != nil {
 		internal(w, err)
 		return
+	}
+	previous := current.PrimaryUsername
+	if input.PrimaryUsername != nil {
+		exists := false
+		for _, username := range current.Usernames {
+			exists = exists || primary == username
+		}
+		next := []string{primary}
+		for i, username := range current.Usernames {
+			if username == primary || (!exists && i == 0 && username != sess.owner) {
+				continue
+			}
+			next = append(next, username)
+		}
+		if len(next) > maximumPublicUsernames {
+			reject(w, 409, "username_slots_full")
+			return
+		}
+		input.Usernames = next
+	}
+	if current.PrimaryUsername == input.Usernames[0] &&
+		len(current.Usernames) == len(input.Usernames) {
+		same := true
+		for i, username := range current.Usernames {
+			same = same && username == input.Usernames[i]
+		}
+		if same {
+			write(w, 200, current)
+			return
+		}
 	}
 	if previous != input.Usernames[0] {
 		if _, err = tx.ExecContext(ctx, `DELETE FROM profile_palette WHERE owner=?`, sess.owner); err != nil {

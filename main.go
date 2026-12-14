@@ -360,7 +360,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.5.9"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.6.0"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -2977,7 +2977,9 @@ func (s *service) setUsername(w http.ResponseWriter, r *http.Request) {
 	}
 	rawSecret, err := s.openSecret(old, oldSecret)
 	if err != nil {
-		internal(w, err)
+		// Older releases changed the account name without rebinding its authenticator.
+		// Keep login and the active session intact. Public names can still be edited.
+		reject(w, 409, "legacy_login_name")
 		return
 	}
 	nextSecret := s.sealSecret(next, rawSecret)
