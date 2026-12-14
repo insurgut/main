@@ -63,6 +63,7 @@ CREATE INDEX IF NOT EXISTS login_steps_expiration ON login_steps(expires);
 CREATE TABLE IF NOT EXISTS profile_palette (owner TEXT PRIMARY KEY REFERENCES accounts(name) ON DELETE CASCADE, options TEXT NOT NULL DEFAULT '{}', portrait_url TEXT NOT NULL DEFAULT '', expires INTEGER NOT NULL DEFAULT 0, colors TEXT NOT NULL DEFAULT '[]', portrait BLOB, portrait_credit TEXT NOT NULL DEFAULT '');
 CREATE TABLE IF NOT EXISTS profile_details (owner TEXT PRIMARY KEY REFERENCES accounts(name), nickname TEXT NOT NULL DEFAULT '', avatar BLOB);
 CREATE TABLE IF NOT EXISTS profile_appearance (owner TEXT PRIMARY KEY REFERENCES accounts(name), background BLOB, text_x REAL NOT NULL DEFAULT 0.5 CHECK(text_x BETWEEN 0 AND 1), text_y REAL NOT NULL DEFAULT 0.72 CHECK(text_y BETWEEN 0 AND 1));
+CREATE TABLE IF NOT EXISTS profile_style (owner TEXT PRIMARY KEY REFERENCES accounts(name) ON UPDATE CASCADE ON DELETE CASCADE, avatar_radius INTEGER NOT NULL DEFAULT 46 CHECK(avatar_radius BETWEEN 0 AND 46), cover_radius INTEGER NOT NULL DEFAULT 36 CHECK(cover_radius BETWEEN 0 AND 36), name_font INTEGER NOT NULL DEFAULT 0 CHECK(name_font BETWEEN 0 AND 2), username_font INTEGER NOT NULL DEFAULT 0 CHECK(username_font BETWEEN 0 AND 2), username_contrast INTEGER NOT NULL DEFAULT 0 CHECK(username_contrast BETWEEN 0 AND 2));
 CREATE TABLE IF NOT EXISTS profile_layout (owner TEXT PRIMARY KEY REFERENCES accounts(name), avatar_x REAL NOT NULL DEFAULT 0.5, avatar_y REAL NOT NULL DEFAULT 0.34, name_x REAL NOT NULL DEFAULT 0.5, name_y REAL NOT NULL DEFAULT 0.66, username_x REAL NOT NULL DEFAULT 0.5, username_y REAL NOT NULL DEFAULT 0.78);
 CREATE TABLE IF NOT EXISTS service_migrations (id TEXT PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS profile_privacy (
@@ -346,7 +347,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.5.5"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.5.7"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -360,6 +361,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 	route("PUT /v1/me/profile/background", s.authorize(s.putProfileBackground))
 	route("DELETE /v1/me/profile/background", s.authorize(s.deleteProfileBackground))
 	route("PUT /v1/me/profile/layout", s.authorize(s.setProfileLayout))
+	route("GET /v1/me/profile/palette", s.authorize(s.profilePaletteEligibility))
 	route("POST /v1/me/profile/palette", s.authorize(s.previewProfilePalette))
 	route("PUT /v1/me/profile/palette", s.authorize(s.saveProfilePalette))
 	route("PUT /v1/me/status", s.authorize(s.setProfileStatus))
@@ -2215,33 +2217,38 @@ func (s *service) sweep(ctx context.Context, startup bool) error {
 }
 
 type profileInfo struct {
-	UsernameColors  []string         `json:"username_colors,omitempty"`
-	PortraitDetails *portraitLicense `json:"portrait_details,omitempty"`
-	StyledPortrait  bool             `json:"styled_portrait,omitempty"`
-	ID              int              `json:"id"`
-	Username        string           `json:"username"`
-	Online          *bool            `json:"online"`
-	HasChat         bool             `json:"has_chat"`
-	KeysReady       bool             `json:"keys_ready"`
-	ShowOnline      *bool            `json:"show_online,omitempty"`
-	HasPassword     *bool            `json:"has_password,omitempty"`
-	Nickname        string           `json:"nickname,omitempty"`
-	AvatarURL       string           `json:"avatar_url,omitempty"`
-	BackgroundURL   string           `json:"background_url,omitempty"`
-	ProfileTextX    *float64         `json:"profile_text_x,omitempty"`
-	ProfileTextY    *float64         `json:"profile_text_y,omitempty"`
-	AvatarX         *float64         `json:"avatar_x,omitempty"`
-	AvatarY         *float64         `json:"avatar_y,omitempty"`
-	NameX           *float64         `json:"name_x,omitempty"`
-	NameY           *float64         `json:"name_y,omitempty"`
-	UsernameX       *float64         `json:"username_x,omitempty"`
-	UsernameY       *float64         `json:"username_y,omitempty"`
-	Status          string           `json:"status,omitempty"`
-	StatusEmoji     string           `json:"status_emoji,omitempty"`
-	LastSeen        int64            `json:"last_seen,omitempty"`
-	About           string           `json:"about,omitempty"`
-	Privacy         *profilePrivacy  `json:"privacy,omitempty"`
-	BlockedByMe     bool             `json:"blocked_by_me,omitempty"`
+	AvatarRadius     int              `json:"avatar_radius"`
+	CoverRadius      int              `json:"cover_radius"`
+	NameFont         int              `json:"name_font"`
+	UsernameFont     int              `json:"username_font"`
+	UsernameContrast int              `json:"username_contrast"`
+	UsernameColors   []string         `json:"username_colors,omitempty"`
+	PortraitDetails  *portraitLicense `json:"portrait_details,omitempty"`
+	StyledPortrait   bool             `json:"styled_portrait,omitempty"`
+	ID               int              `json:"id"`
+	Username         string           `json:"username"`
+	Online           *bool            `json:"online"`
+	HasChat          bool             `json:"has_chat"`
+	KeysReady        bool             `json:"keys_ready"`
+	ShowOnline       *bool            `json:"show_online,omitempty"`
+	HasPassword      *bool            `json:"has_password,omitempty"`
+	Nickname         string           `json:"nickname,omitempty"`
+	AvatarURL        string           `json:"avatar_url,omitempty"`
+	BackgroundURL    string           `json:"background_url,omitempty"`
+	ProfileTextX     *float64         `json:"profile_text_x,omitempty"`
+	ProfileTextY     *float64         `json:"profile_text_y,omitempty"`
+	AvatarX          *float64         `json:"avatar_x,omitempty"`
+	AvatarY          *float64         `json:"avatar_y,omitempty"`
+	NameX            *float64         `json:"name_x,omitempty"`
+	NameY            *float64         `json:"name_y,omitempty"`
+	UsernameX        *float64         `json:"username_x,omitempty"`
+	UsernameY        *float64         `json:"username_y,omitempty"`
+	Status           string           `json:"status,omitempty"`
+	StatusEmoji      string           `json:"status_emoji,omitempty"`
+	LastSeen         int64            `json:"last_seen,omitempty"`
+	About            string           `json:"about,omitempty"`
+	Privacy          *profilePrivacy  `json:"privacy,omitempty"`
+	BlockedByMe      bool             `json:"blocked_by_me,omitempty"`
 }
 
 const presenceLifetime = 45
@@ -2266,9 +2273,9 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
         COALESCE(d.nickname,''),COALESCE(d.avatar, pp.portrait) IS NOT NULL,a.password IS NOT NULL,COALESCE(pp.colors,'[]'),pp.portrait IS NOT NULL AND d.avatar IS NULL,COALESCE(pp.portrait_credit,''),
         pa.background IS NOT NULL,pa.owner IS NOT NULL,COALESCE(pa.text_x,0.5),COALESCE(pa.text_y,0.72),
         pl.owner IS NOT NULL,ps.owner IS NOT NULL,COALESCE(pl.avatar_x,0.5),COALESCE(pl.avatar_y,0.34),COALESCE(pl.name_x,0.5),COALESCE(pl.name_y,0.66),COALESCE(pl.username_x,0.5),COALESCE(pl.username_y,0.78),
-        COALESCE(ps.mode,'auto'),COALESCE(ps.emoji,''),COALESCE(ps.last_active,0)
+        COALESCE(ps.mode,'auto'),COALESCE(ps.emoji,''),COALESCE(ps.last_active,0),COALESCE(pst.avatar_radius,46),COALESCE(pst.cover_radius,36),COALESCE(pst.name_font,0),COALESCE(pst.username_font,0),COALESCE(pst.username_contrast,0)
         FROM profiles p JOIN accounts a ON a.name=p.owner LEFT JOIN profile_details d ON d.owner=p.owner
-        LEFT JOIN profile_palette pp ON pp.owner=p.owner LEFT JOIN profile_appearance pa ON pa.owner=p.owner LEFT JOIN profile_layout pl ON pl.owner=p.owner LEFT JOIN profile_status ps ON ps.owner=p.owner WHERE `
+        LEFT JOIN profile_style pst ON pst.owner=p.owner LEFT JOIN profile_palette pp ON pp.owner=p.owner LEFT JOIN profile_appearance pa ON pa.owner=p.owner LEFT JOIN profile_layout pl ON pl.owner=p.owner LEFT JOIN profile_status ps ON ps.owner=p.owner WHERE `
 	now := s.stamp()
 	var row *sql.Row
 	id, parseErr := strconv.Atoi(target)
@@ -2293,7 +2300,7 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 	var layout, statusPresent bool
 	var avatarX, avatarY, nameX, nameY, usernameX, usernameY float64
 	err := row.Scan(&reply.ID, &reply.Username, &visible, &online, &reply.HasChat, &reply.KeysReady, &reply.Nickname, &avatar, &password, &colors, &styledPortrait, &portraitCredit, &background, &appearance, &textX, &textY,
-		&layout, &statusPresent, &avatarX, &avatarY, &nameX, &nameY, &usernameX, &usernameY, &mode, &reply.StatusEmoji, &lastActive)
+		&layout, &statusPresent, &avatarX, &avatarY, &nameX, &nameY, &usernameX, &usernameY, &mode, &reply.StatusEmoji, &lastActive, &reply.AvatarRadius, &reply.CoverRadius, &reply.NameFont, &reply.UsernameFont, &reply.UsernameContrast)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "user_unavailable")
 		return
@@ -2770,29 +2777,92 @@ func (s *service) setProfileLayout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		AvatarX   *float64 `json:"avatar_x"`
-		AvatarY   *float64 `json:"avatar_y"`
-		NameX     *float64 `json:"name_x"`
-		NameY     *float64 `json:"name_y"`
-		UsernameX *float64 `json:"username_x"`
-		UsernameY *float64 `json:"username_y"`
+		AvatarRadius     *int     `json:"avatar_radius"`
+		CoverRadius      *int     `json:"cover_radius"`
+		NameFont         *int     `json:"name_font"`
+		UsernameFont     *int     `json:"username_font"`
+		UsernameContrast *int     `json:"username_contrast"`
+		AvatarX          *float64 `json:"avatar_x"`
+		AvatarY          *float64 `json:"avatar_y"`
+		NameX            *float64 `json:"name_x"`
+		NameY            *float64 `json:"name_y"`
+		UsernameX        *float64 `json:"username_x"`
+		UsernameY        *float64 `json:"username_y"`
 	}
 	if !readJSON(w, r, 1024, &in) {
 		return
 	}
+
 	values := []*float64{in.AvatarX, in.AvatarY, in.NameX, in.NameY, in.UsernameX, in.UsernameY}
+	hasGeometry := false
 	for _, v := range values {
-		if v == nil || *v != *v || *v < 0.06 || *v > 0.94 {
-			reject(w, 400, "invalid_profile_layout")
-			return
+		if v != nil {
+			hasGeometry = true
 		}
 	}
-	_, err := s.db.ExecContext(r.Context(), `INSERT INTO profile_layout(owner,avatar_x,avatar_y,name_x,name_y,username_x,username_y) VALUES(?,?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET avatar_x=excluded.avatar_x,avatar_y=excluded.avatar_y,name_x=excluded.name_x,name_y=excluded.name_y,username_x=excluded.username_x,username_y=excluded.username_y`, owner, *in.AvatarX, *in.AvatarY, *in.NameX, *in.NameY, *in.UsernameX, *in.UsernameY)
+	if hasGeometry {
+		for _, v := range values {
+			if v == nil || *v != *v || *v < 0.06 || *v > 0.94 {
+				reject(w, 400, "invalid_profile_layout")
+				return
+			}
+		}
+	}
+	choices := []*int{in.AvatarRadius, in.CoverRadius, in.NameFont, in.UsernameFont, in.UsernameContrast}
+	limits := []int{46, 36, 2, 2, 2}
+	hasStyle := false
+	for i, v := range choices {
+		if v != nil {
+			hasStyle = true
+			if *v < 0 || *v > limits[i] {
+				reject(w, 400, "invalid_profile_layout")
+				return
+			}
+		}
+	}
+	if !hasGeometry && !hasStyle {
+		reject(w, 400, "invalid_profile_layout")
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		internal(w, err)
 		return
 	}
-	write(w, 200, map[string]any{"avatar_x": *in.AvatarX, "avatar_y": *in.AvatarY, "name_x": *in.NameX, "name_y": *in.NameY, "username_x": *in.UsernameX, "username_y": *in.UsernameY})
+	defer tx.Rollback()
+	if hasGeometry {
+		_, err = tx.ExecContext(ctx, `INSERT INTO profile_layout(owner,avatar_x,avatar_y,name_x,name_y,username_x,username_y) VALUES(?,?,?,?,?,?,?) ON CONFLICT(owner) DO UPDATE SET avatar_x=excluded.avatar_x,avatar_y=excluded.avatar_y,name_x=excluded.name_x,name_y=excluded.name_y,username_x=excluded.username_x,username_y=excluded.username_y`, owner, *in.AvatarX, *in.AvatarY, *in.NameX, *in.NameY, *in.UsernameX, *in.UsernameY)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+	}
+	if hasStyle {
+		args := []any{owner}
+		for _, v := range choices {
+			args = append(args, v)
+		}
+		for _, v := range choices {
+			args = append(args, v)
+		}
+		_, err = tx.ExecContext(ctx, `INSERT INTO profile_style(owner,avatar_radius,cover_radius,name_font,username_font,username_contrast)
+        VALUES(?,COALESCE(?,46),COALESCE(?,36),COALESCE(?,0),COALESCE(?,0),COALESCE(?,0))
+        ON CONFLICT(owner) DO UPDATE SET avatar_radius=COALESCE(?,avatar_radius),cover_radius=COALESCE(?,cover_radius),name_font=COALESCE(?,name_font),username_font=COALESCE(?,username_font),username_contrast=COALESCE(?,username_contrast)`, args...)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+	}
+	if err = tx.Commit(); err != nil {
+		internal(w, err)
+		return
+	}
+	result := map[string]any{}
+	if hasGeometry {
+		result = map[string]any{"avatar_x": *in.AvatarX, "avatar_y": *in.AvatarY, "name_x": *in.NameX, "name_y": *in.NameY, "username_x": *in.UsernameX, "username_y": *in.UsernameY}
+	}
+	write(w, 200, result)
 }
 
 func (s *service) setProfileStatus(w http.ResponseWriter, r *http.Request) {

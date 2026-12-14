@@ -500,23 +500,29 @@ func (s *service) saveProfilePalette(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var options appearanceOptions
-	var stored, portraitURL string
+	var stored, portraitURL, portraitCredit string
+	var portrait []byte
 	var expires int64
-	err := s.db.QueryRowContext(r.Context(), `SELECT options,portrait_url,expires FROM profile_palette WHERE owner=?`, owner).Scan(&stored, &portraitURL, &expires)
+	err := s.db.QueryRowContext(r.Context(), `SELECT options,portrait_url,expires,portrait,portrait_credit FROM profile_palette WHERE owner=?`, owner).Scan(&stored, &portraitURL, &expires, &portrait, &portraitCredit)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		internal(w, err)
 		return
 	}
-	if err == nil && expires > s.stamp() {
+	if err == nil {
 		_ = json.Unmarshal([]byte(stored), &options)
 	}
-	if !acceptedProfilePalette(input.Colors, options) || input.Portrait && (!options.Portrait || options.PortraitDetails == nil || !safePortraitURL(portraitURL)) {
+	options.Custom = strings.HasPrefix(owner, "li")
+	keepPortrait := input.Portrait && len(portrait) > 0 && portraitCredit != ""
+	if !acceptedProfilePalette(input.Colors, options) ||
+		input.Portrait && !keepPortrait && (expires <= s.stamp() || !options.Portrait || options.PortraitDetails == nil || !safePortraitURL(portraitURL)) {
 		reject(w, 400, "invalid_appearance")
 		return
 	}
-	var portrait []byte
-	portraitCredit := ""
-	if input.Portrait {
+	if !input.Portrait {
+		portrait = nil
+		portraitCredit = ""
+	}
+	if input.Portrait && !keepPortrait {
 		raw, err := catalogRequest(r.Context(), portraitURL, 480<<10)
 		if err != nil {
 			reject(w, 503, "appearance_unavailable")
@@ -562,4 +568,46 @@ func normalizeASCIIUsername(raw string) string {
 		}
 		return r
 	}, strings.TrimPrefix(strings.TrimSpace(raw), "@"))
+}
+
+// Reports an owner's cached status without consulting an external catalog.
+func (s *service) profilePaletteEligibility(w http.ResponseWriter, r *http.Request) {
+	owner := active(r).owner
+	if !s.limit(w, r, "profile-style-eligibility:"+owner, 120, 3600) {
+		return
+	}
+	state := "unknown"
+	var options appearanceOptions
+	var raw, credit string
+	var expires int64
+	err := s.db.QueryRowContext(r.Context(), `SELECT options,expires,CASE WHEN portrait IS NOT NULL THEN portrait_credit ELSE '' END FROM profile_palette WHERE owner=?`, owner).Scan(&raw, &expires, &credit)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		internal(w, err)
+		return
+	}
+	if err == nil && json.Unmarshal([]byte(raw), &options) != nil {
+		options = appearanceOptions{}
+		expires = 0
+	}
+	options.Custom = strings.HasPrefix(owner, "li")
+	if expires <= s.stamp() {
+		options.Portrait = false
+		options.PortraitDetails = nil
+	}
+	if credit != "" {
+		var chosen portraitLicense
+		if json.Unmarshal([]byte(credit), &chosen) == nil {
+			options.Portrait = true
+			options.PortraitDetails = &chosen
+		}
+	}
+	if options.Custom || len(options.Palettes) > 0 || options.Portrait && options.PortraitDetails != nil {
+		state = "eligible"
+	} else if expires > s.stamp() {
+		state = "ineligible"
+	}
+	write(w, 200, struct {
+		Eligibility string `json:"eligibility"`
+		appearanceOptions
+	}{state, options})
 }

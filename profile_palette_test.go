@@ -214,3 +214,40 @@ func TestViewingProfileNeverCallsCatalog(t *testing.T) {
 	f.request("GET", "/v1/me", owner, nil, 200, nil)
 	f.request("GET", "/v1/avatars/sample_artist", viewer, nil, 404, nil)
 }
+
+func TestProfileAppearanceEligibilityUsesOnlyOwnerCache(t *testing.T) {
+	f := newChatActionFixture(t)
+	person, _ := f.signup("sample_artist", "")
+	custom, _ := f.signup("li_owner", "")
+	previous := profileCatalogHTTP
+	defer func() { profileCatalogHTTP = previous }()
+	profileCatalogHTTP = &http.Client{Transport: paletteMockHTTP(func(r *http.Request) string { t.Fatal("eligibility called catalog"); return "" })}
+	check := func(token, want string) {
+		var answer struct {
+			Eligibility string `json:"eligibility"`
+			appearanceOptions
+		}
+		f.request("GET", "/v1/me/profile/palette", token, nil, 200, &answer)
+		if answer.Eligibility != want {
+			t.Fatalf("got %v, want %s", answer, want)
+		}
+	}
+	f.request("GET", "/v1/me/profile/palette", "", nil, 401, nil)
+	check(person, "unknown")
+	check(custom, "eligible")
+	f.request("PUT", "/v1/me/profile/palette", custom, map[string]any{"username": "li_owner", "colors": []string{"#001122"}}, 204, nil)
+	if _, err := f.s.db.Exec("INSERT INTO profile_palette(owner,options,expires) VALUES (?,?,?)", "sample_artist", "{}", f.tick.Load()+2); err != nil {
+		t.Fatal(err)
+	}
+	check(person, "ineligible")
+	f.tick.Add(3)
+	check(person, "unknown")
+	if _, err := f.s.db.Exec("UPDATE profile_palette SET options=? WHERE owner=?",
+		`{"palettes":[["#001122"]]}`, "sample_artist"); err != nil {
+		t.Fatal(err)
+	}
+	check(person, "eligible")
+	f.request("PUT", "/v1/me/profile/palette", person, map[string]any{"username": "sample_artist", "colors": []string{"#001122"}}, 204, nil)
+	f.request("PUT", "/v1/me/username", person, map[string]string{"username": "another_artist"}, 200, nil)
+	check(person, "unknown")
+}

@@ -65,6 +65,11 @@
     "path": "/v1/5b73"
   },
   {
+    "method": "GET",
+    "operation": "/v1/me/profile/palette",
+    "path": "/v1/a515"
+  },
+  {
     "method": "POST",
     "operation": "/v1/me/profile/palette",
     "path": "/v1/a515"
