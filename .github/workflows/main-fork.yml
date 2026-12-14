@@ -1,9 +1,9 @@
-name: yeчат 0.5.1 APK
+name: yeчат 0.5.2 APK
 
 on:
   push:
     branches: [main-fork-build]
-    paths: ['fork/ru-yechat-051.patch.gz.b64', '.github/workflows/main-fork.yml']
+    paths: ['fork/ru-yechat-052.patch.gz.b64', '.github/workflows/main-fork.yml']
 
 permissions:
   contents: read
@@ -32,6 +32,8 @@ jobs:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
+        with:
+          cache-read-only: false
       - name: Apply MAIN transport
         working-directory: upstream
         run: |
@@ -57,22 +59,25 @@ jobs:
           base64 -d ../overlay/*/fork/ru-yechat-049.patch.gz.b64 | gzip -d | git apply
           base64 -d ../overlay/*/fork/ru-yechat-050.patch.gz.b64 | gzip -d | git apply
           base64 -d ../overlay/*/fork/ru-yechat-051.patch.gz.b64 | gzip -d | git apply
+          base64 -d ../overlay/*/fork/ru-yechat-052.patch.gz.b64 | gzip -d | git apply
           printf 'TELEGRAM_API_ID=0\nTELEGRAM_API_HASH=00000000000000000000000000000000\n' > secrets.properties
-      - name: Confirm the 0.5.1 patch was applied
+      - name: Confirm the 0.5.2 patch was applied
         run: |
           test -f upstream/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
           test -f upstream/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatGifSearch.kt
+          test -f upstream/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChatSurface.kt
+          grep -Fq 'verifiedGifFile' upstream/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatGifSearch.kt
           grep -Fq 'publishedHistoryDelta' upstream/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
       - name: Assemble APK
         working-directory: upstream
-        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug -Pversion=0.5.1 --stacktrace --no-daemon
+        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug -Pversion=0.5.2 --stacktrace --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-0.5.1-arm64
+          name: yechat-0.5.2-arm64
           path: upstream/app/build/outputs/apk/foss/debug/*arm64-v8a*.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-0.5.1-x86_64-test
+          name: yechat-0.5.2-x86_64-test
           path: upstream/app/build/outputs/apk/foss/debug/*x86_64*.apk
           if-no-files-found: warn
