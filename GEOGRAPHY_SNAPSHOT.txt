@@ -1,0 +1,4 @@
+GeoNames (https://www.geonames.org/), CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/). Normalized and aggregated.
+allCountries.zip sha256 1212e84781604e5bd979ba5ba694386ffb7c863993cd1b3d76466a18770b5603
+countryInfo.txt sha256 79f8f59ea01cbb40438bf1856dd6c2ff201f03f8fc72d0530b2646aaf603ef04
+252 countries or territories; 5235283 class-P records before name filtering

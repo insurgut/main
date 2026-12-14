@@ -364,7 +364,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.6.3"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.6.4"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)

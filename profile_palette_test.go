@@ -54,22 +54,20 @@ func TestCatalogUsesExactNormalizedNames(t *testing.T) {
 			t.Error("credentials sent")
 		}
 		switch r.URL.Host {
-		case "geocoding-api.open-meteo.com":
-			return `{"generationtime_ms":1,"results":[{"name":"New York","country_code":"US","feature_code":"PPL","population":8000000}]}`
 		case "musicbrainz.org":
-			return `{"count":0,"artists":[]}`
+			return `{"count":1,"artists":[{"name":"Synthetic Fixture Artist"}]}`
 		default:
 			t.Error("unexpected provider")
 			return ""
 		}
 	})}
 	styleLookupNext.Store(0)
-	a, err := checkAppearance(t.Context(), "new_york")
+	a, err := checkAppearance(t.Context(), "synthetic_fixture_artist")
 	if err != nil || len(a.Palettes) != 5 || a.Portrait {
 		t.Fatal(a, err)
 	}
 	styleLookupNext.Store(0)
-	a, err = checkAppearance(t.Context(), "york")
+	a, err = checkAppearance(t.Context(), "synthetic_fixture")
 	if err != nil || len(a.Palettes) != 0 {
 		t.Fatal(a, err)
 	}

@@ -286,6 +286,9 @@ func pickCity(cities []catalogEntity) (catalogEntity, bool) {
 var styleLookupNext atomic.Int64
 
 func checkAppearance(ctx context.Context, owner string) (appearanceOptions, error) {
+	if local, found, _ := localGeography(owner); found {
+		return local, nil
+	}
 	if strings.HasPrefix(owner, "li") {
 		return appearanceOptions{Custom: true}, nil
 	}
@@ -298,17 +301,6 @@ func checkAppearance(ctx context.Context, owner string) (appearanceOptions, erro
 		return appearanceOptions{}, errors.New("lookup busy")
 	}
 	term := strings.ReplaceAll(owner, "_", " ")
-	type geoRow struct {
-		Name       string
-		Feature    string `json:"feature_code"`
-		Country    string `json:"country_code"`
-		Population int64
-	}
-	var geo struct {
-		Results    []geoRow
-		Error      bool
-		Generation *float64 `json:"generationtime_ms"`
-	}
 	var music struct {
 		Count   *int
 		Artists []struct {
@@ -323,28 +315,11 @@ func checkAppearance(ctx context.Context, owner string) (appearanceOptions, erro
 		}
 		return json.Unmarshal(raw, dest)
 	}
-	a := make(chan error, 1)
-	go func() {
-		a <- request("geocoding-api.open-meteo.com", "/v1/search", url.Values{"name": {term}, "count": {"30"}, "language": {"en"}}, &geo)
-	}()
 	e := request("musicbrainz.org", "/ws/2/artist", url.Values{"query": {`artist:"` + term + `"`}, "limit": {"20"}, "fmt": {"json"}}, &music)
-	if other := <-a; other != nil || geo.Error || geo.Generation == nil || e != nil || music.Count == nil {
+	if e != nil || music.Count == nil {
 		return appearanceOptions{}, errors.New("catalog unavailable")
 	}
 	key := catalogKey(term)
-	var city geoRow
-	var second int64
-	for _, v := range geo.Results {
-		if catalogKey(v.Name) != key || !strings.HasPrefix(v.Feature, "PPL") || v.Population <= 0 {
-			continue
-		}
-		if v.Population > city.Population {
-			second = city.Population
-			city = v
-		} else if v.Population > second {
-			second = v.Population
-		}
-	}
 	musicians := 0
 	for _, v := range music.Artists {
 		match := catalogKey(v.Name) == key
@@ -357,12 +332,7 @@ func checkAppearance(ctx context.Context, owner string) (appearanceOptions, erro
 			musicians++
 		}
 	}
-	if city.Population > 0 && musicians == 0 && city.Population/10 >= second {
-		if colors := placeTonesByCountry[city.Country]; len(colors) == 3 {
-			return appearanceOptions{Palettes: catalogPalettes(colors)}, nil
-		}
-	}
-	if city.Population == 0 && musicians == 1 {
+	if musicians == 1 {
 		return appearanceOptions{Palettes: [][]string{
 			{"#A882FF", "#FF69AC", "#FFBC8E"}, {"#FF5186", "#FFCD5D"}, {"#38C0F3", "#6E8AFF", "#BD85FF"},
 			{"#4CD7B0", "#33ACE4"}, {"#F7C47F", "#EE859B", "#CB8DFF"},
@@ -452,6 +422,9 @@ func (s *service) saveProfilePalette(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal([]byte(stored), &options)
 	}
 	options.Custom = strings.HasPrefix(primary, "li")
+	if local, found, _ := localGeography(primary); found {
+		options = local
+	}
 	keepPortrait := input.Portrait && len(portrait) > 0 && portraitCredit != ""
 	if !acceptedProfilePalette(input.Colors, options) ||
 		input.Portrait && !keepPortrait {
@@ -512,7 +485,9 @@ func (s *service) profilePaletteEligibility(w http.ResponseWriter, r *http.Reque
 	options.Custom = strings.HasPrefix(primary, "li")
 	options.Portrait = false
 	options.PortraitDetails = nil
-	if !options.Custom && expires <= s.stamp() {
+	if local, found, _ := localGeography(primary); found {
+		options = local
+	} else if !options.Custom && expires <= s.stamp() {
 		if fresh, err := s.refreshProfileOptions(r.Context(), active(r), primary); err == nil {
 			options = fresh
 			expires = s.stamp() + 86400
