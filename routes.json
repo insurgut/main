@@ -90,6 +90,16 @@
     "path": "/v1/8911"
   },
   {
+    "method": "GET",
+    "operation": "/v1/me/usernames",
+    "path": "/v1/1917"
+  },
+  {
+    "method": "PUT",
+    "operation": "/v1/me/usernames",
+    "path": "/v1/1917"
+  },
+  {
     "method": "PUT",
     "operation": "/v1/me/nickname",
     "path": "/v1/c4d0"

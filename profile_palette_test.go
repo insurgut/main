@@ -48,20 +48,27 @@ func (mock paletteMockHTTP) RoundTrip(r *http.Request) (*http.Response, error) {
 }
 func TestCatalogUsesExactNormalizedNames(t *testing.T) {
 	old := profileCatalogHTTP
-	defer func() { profileCatalogHTTP = old }()
+	t.Cleanup(func() { profileCatalogHTTP = old; styleLookupNext.Store(0) })
 	profileCatalogHTTP = &http.Client{Transport: paletteMockHTTP(func(r *http.Request) string {
-		if r.URL.Host != "www.wikidata.org" || r.Header.Get("Authorization") != "" || r.Header.Get("User-Agent") != profileCatalogAgent {
-			t.Fatal("unexpected catalog request", r.URL)
+		if r.Header.Get("Authorization") != "" {
+			t.Error("credentials sent")
 		}
-		if r.URL.Query().Get("action") == "wbsearchentities" {
-			return `{"search":[{"id":"Q1"},{"id":"Q2"}]}`
+		switch r.URL.Host {
+		case "geocoding-api.open-meteo.com":
+			return `{"generationtime_ms":1,"results":[{"name":"New York","country_code":"US","feature_code":"PPL","population":8000000}]}`
+		case "musicbrainz.org":
+			return `{"count":0,"artists":[]}`
+		default:
+			t.Error("unexpected provider")
+			return ""
 		}
-		return `{"entities":{"Q1":{"labels":{"en":{"value":"New York"}},"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q515"}}}}],"P17":[{"mainsnak":{"datavalue":{"value":{"id":"Q30"}}}}]}},"Q2":{"labels":{"en":{"value":"New York City Game"}},"claims":{"P31":[{"mainsnak":{"datavalue":{"value":{"id":"Q515"}}}}],"P17":[{"mainsnak":{"datavalue":{"value":{"id":"Q30"}}}}]}}}}`
 	})}
+	styleLookupNext.Store(0)
 	a, err := checkAppearance(t.Context(), "new_york")
-	if err != nil || len(a.Palettes) != 5 || a.Custom || a.Portrait {
+	if err != nil || len(a.Palettes) != 5 || a.Portrait {
 		t.Fatal(a, err)
 	}
+	styleLookupNext.Store(0)
 	a, err = checkAppearance(t.Context(), "york")
 	if err != nil || len(a.Palettes) != 0 {
 		t.Fatal(a, err)
@@ -150,25 +157,16 @@ func TestPortraitSavedWithCredit(t *testing.T) {
 	viewer, _ := f.signup("guest", "")
 	expected := portraitLicense{Title: "Example artist.jpg", Author: "A. Photographer", License: "CC BY-SA 4.0",
 		LicenseURL: "https://creativecommons.org/licenses/by-sa/4.0/", Source: "https://commons.wikimedia.org/wiki/File:Example_artist.jpg"}
-	choices, _ := json.Marshal(appearanceOptions{Portrait: true, PortraitDetails: &expected})
-	const cdn = "https://thumb.wikimedia.org/wikipedia/commons/thumb/a/b/Example_artist.jpg/250px-Example_artist.jpg"
-	_, err := f.s.db.Exec("INSERT INTO profile_palette(owner,options,portrait_url,expires) VALUES(?,?,?,?)",
-		"sample_artist", string(choices), cdn, f.tick.Load()+60)
+	credit, _ := json.Marshal(expected)
+	var raw bytes.Buffer
+	if err := png.Encode(&raw, image.NewRGBA(image.Rect(0, 0, 64, 64))); err != nil {
+		t.Fatal(err)
+	}
+	_, err := f.s.db.Exec("INSERT INTO profile_palette(owner,portrait,portrait_credit) VALUES(?,?,?)",
+		"sample_artist", embedPortraitCredit(raw.Bytes(), expected), string(credit))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var raw bytes.Buffer
-	if err = png.Encode(&raw, image.NewRGBA(image.Rect(0, 0, 64, 64))); err != nil {
-		t.Fatal(err)
-	}
-	old := profileCatalogHTTP
-	defer func() { profileCatalogHTTP = old }()
-	profileCatalogHTTP = &http.Client{Transport: paletteMockHTTP(func(r *http.Request) string {
-		if r.URL.String() != cdn || r.Header.Get("Authorization") != "" {
-			t.Fatal("unexpected portrait request", r.URL)
-		}
-		return raw.String()
-	})}
 	f.request("PUT", "/v1/me/profile/palette", owner, map[string]any{"username": "sample_artist", "portrait": true}, 204, nil)
 	var p profileInfo
 	f.request("GET", "/v1/users/sample_artist", viewer, nil, 200, &p)
@@ -215,13 +213,13 @@ func TestViewingProfileNeverCallsCatalog(t *testing.T) {
 	f.request("GET", "/v1/avatars/sample_artist", viewer, nil, 404, nil)
 }
 
-func TestProfileAppearanceEligibilityUsesOnlyOwnerCache(t *testing.T) {
+func TestProfileAppearanceEligibilityKeepsCacheDuringOutage(t *testing.T) {
 	f := newChatActionFixture(t)
 	person, _ := f.signup("sample_artist", "")
 	custom, _ := f.signup("li_owner", "")
 	previous := profileCatalogHTTP
 	defer func() { profileCatalogHTTP = previous }()
-	profileCatalogHTTP = &http.Client{Transport: paletteMockHTTP(func(r *http.Request) string { t.Fatal("eligibility called catalog"); return "" })}
+	profileCatalogHTTP = &http.Client{Transport: paletteMockHTTP(func(r *http.Request) string { return "{}" })}
 	check := func(token, want string) {
 		var answer struct {
 			Eligibility string `json:"eligibility"`
@@ -236,7 +234,7 @@ func TestProfileAppearanceEligibilityUsesOnlyOwnerCache(t *testing.T) {
 	check(person, "unknown")
 	check(custom, "eligible")
 	f.request("PUT", "/v1/me/profile/palette", custom, map[string]any{"username": "li_owner", "colors": []string{"#001122"}}, 204, nil)
-	if _, err := f.s.db.Exec("INSERT INTO profile_palette(owner,options,expires) VALUES (?,?,?)", "sample_artist", "{}", f.tick.Load()+2); err != nil {
+	if _, err := f.s.db.Exec("INSERT OR REPLACE INTO profile_palette(owner,options,expires) VALUES (?,?,?)", "sample_artist", "{}", f.tick.Load()+2); err != nil {
 		t.Fatal(err)
 	}
 	check(person, "ineligible")

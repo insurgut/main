@@ -57,6 +57,19 @@ CREATE TABLE IF NOT EXISTS chat_mutes (
     owner INTEGER NOT NULL REFERENCES profiles(id), peer INTEGER NOT NULL REFERENCES profiles(id),
     until INTEGER NOT NULL, PRIMARY KEY(owner,peer));
 CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY CHECK(id BETWEEN 100 AND 999), owner TEXT NOT NULL UNIQUE REFERENCES accounts(name), show_online INTEGER NOT NULL DEFAULT 0 CHECK(show_online IN (0,1)));
+CREATE TABLE IF NOT EXISTS username_aliases (
+ alias TEXT PRIMARY KEY, profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
+ position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 2), UNIQUE(profile_id,position)
+);
+CREATE TRIGGER IF NOT EXISTS username_alias_unique AFTER INSERT ON username_aliases
+ WHEN EXISTS(SELECT 1 FROM accounts WHERE name=NEW.alias)
+ BEGIN SELECT RAISE(ABORT,'username unavailable'); END;
+CREATE TRIGGER IF NOT EXISTS username_canonical_insert_unique BEFORE INSERT ON accounts
+ WHEN EXISTS(SELECT 1 FROM username_aliases WHERE alias=NEW.name)
+ BEGIN SELECT RAISE(ABORT,'username unavailable'); END;
+CREATE TRIGGER IF NOT EXISTS username_canonical_update_unique BEFORE UPDATE OF name ON accounts
+ WHEN EXISTS(SELECT 1 FROM username_aliases WHERE alias=NEW.name)
+ BEGIN SELECT RAISE(ABORT,'username unavailable'); END;
 CREATE TABLE IF NOT EXISTS android_keys (owner TEXT PRIMARY KEY REFERENCES accounts(name), encryption TEXT NOT NULL, signature TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS login_steps (ticket BLOB PRIMARY KEY, owner TEXT NOT NULL REFERENCES accounts(name), expires INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS login_steps_expiration ON login_steps(expires);
@@ -347,7 +360,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 			reject(w, 503, "unavailable")
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.5.7"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.5.9"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -366,6 +379,8 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 	route("PUT /v1/me/profile/palette", s.authorize(s.saveProfilePalette))
 	route("PUT /v1/me/status", s.authorize(s.setProfileStatus))
 	route("PUT /v1/me/username", s.authorize(s.setUsername))
+	route("GET /v1/me/usernames", s.authorize(s.getPublicUsernames))
+	route("PUT /v1/me/usernames", s.authorize(s.setPublicUsernames))
 	route("PUT /v1/me/nickname", s.authorize(s.setNickname))
 	route("POST /v1/auth/logout", s.authorize(s.logout))
 	route("PUT /v1/auth/password", s.authorize(s.changePassword))
@@ -739,7 +754,7 @@ func (s *service) activate(w http.ResponseWriter, r *http.Request) {
 		reject(w, 401, "invalid_credentials")
 		return
 	}
-	result, err = tx.ExecContext(r.Context(), `INSERT INTO accounts(name,secret,password,last_step) VALUES(?,?,?,?) ON CONFLICT(name) DO NOTHING`, name, encrypted, password, step)
+	result, err = tx.ExecContext(r.Context(), `INSERT INTO accounts(name,secret,password,last_step) SELECT ?,?,?,? WHERE NOT EXISTS(SELECT 1 FROM username_aliases WHERE alias=?) ON CONFLICT(name) DO NOTHING`, name, encrypted, password, step, name)
 	if err != nil {
 		internal(w, err)
 		return
@@ -2217,6 +2232,8 @@ func (s *service) sweep(ctx context.Context, startup bool) error {
 }
 
 type profileInfo struct {
+	PrimaryUsername  string           `json:"primary_username,omitempty"`
+	Usernames        []string         `json:"usernames,omitempty"`
 	AvatarRadius     int              `json:"avatar_radius"`
 	CoverRadius      int              `json:"cover_radius"`
 	NameFont         int              `json:"name_font"`
@@ -2286,7 +2303,7 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		row = s.db.QueryRowContext(r.Context(), fields+"p.id=?", now, now, owner, owner, id)
 	} else if usernamePattern.MatchString(target) {
-		row = s.db.QueryRowContext(r.Context(), fields+"p.owner=?", now, now, owner, owner, target)
+		row = s.db.QueryRowContext(r.Context(), fields+"p.owner=COALESCE((SELECT pa.owner FROM username_aliases u JOIN profiles pa ON pa.id=u.profile_id WHERE u.alias=?),?)", now, now, owner, owner, target, target)
 	} else {
 		reject(w, 400, "invalid_identifier")
 		return
@@ -2308,6 +2325,15 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		internal(w, err)
 		return
+	}
+	aliases, err := loadPublicUsernames(r.Context(), s.db, reply.Username)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if len(aliases.Usernames) > 1 {
+		reply.PrimaryUsername = aliases.PrimaryUsername
+		reply.Usernames = aliases.Usernames
 	}
 	prefs, about, err := readPrivacyRow(r.Context(), s.db, reply.Username)
 	if err != nil {
@@ -2626,11 +2652,17 @@ func (s *service) avatar(w http.ResponseWriter, r *http.Request) {
 		reject(w, 404, "avatar_unavailable")
 		return
 	}
+	canonical, err := s.canonicalPublicUsername(r.Context(), name)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	name = canonical
 	if !s.profileMediaAllowed(w, r, name, false) {
 		return
 	}
 	var data []byte
-	err := s.db.QueryRowContext(r.Context(), `SELECT COALESCE(d.avatar, pp.portrait) FROM profiles p LEFT JOIN profile_details d ON d.owner=p.owner LEFT JOIN profile_palette pp ON pp.owner=p.owner WHERE p.owner=? AND COALESCE(d.avatar, pp.portrait) IS NOT NULL`, name).Scan(&data)
+	err = s.db.QueryRowContext(r.Context(), `SELECT COALESCE(d.avatar, pp.portrait) FROM profiles p LEFT JOIN profile_details d ON d.owner=p.owner LEFT JOIN profile_palette pp ON pp.owner=p.owner WHERE p.owner=? AND COALESCE(d.avatar, pp.portrait) IS NOT NULL`, name).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "avatar_unavailable")
 		return
@@ -2709,11 +2741,17 @@ func (s *service) profileBackground(w http.ResponseWriter, r *http.Request) {
 		reject(w, 404, "background_unavailable")
 		return
 	}
+	canonical, err := s.canonicalPublicUsername(r.Context(), name)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	name = canonical
 	if !s.profileMediaAllowed(w, r, name, true) {
 		return
 	}
 	var data []byte
-	err := s.db.QueryRowContext(r.Context(), `SELECT background FROM profile_appearance WHERE owner=? AND background IS NOT NULL`, name).Scan(&data)
+	err = s.db.QueryRowContext(r.Context(), `SELECT background FROM profile_appearance WHERE owner=? AND background IS NOT NULL`, name).Scan(&data)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "background_unavailable")
 		return
@@ -2928,7 +2966,23 @@ func (s *service) setUsername(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	res, err := tx.ExecContext(r.Context(), `UPDATE accounts SET name=? WHERE name=? AND NOT EXISTS(SELECT 1 FROM accounts WHERE name=?)`, next, old, next)
+	var oldSecret []byte
+	if err = tx.QueryRowContext(r.Context(), `SELECT secret FROM accounts WHERE name=?`, old).Scan(&oldSecret); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			reject(w, 409, "username_changed")
+			return
+		}
+		internal(w, err)
+		return
+	}
+	rawSecret, err := s.openSecret(old, oldSecret)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	nextSecret := s.sealSecret(next, rawSecret)
+	clear(rawSecret)
+	res, err := tx.ExecContext(r.Context(), `UPDATE accounts SET name=?,secret=? WHERE name=? AND NOT EXISTS(SELECT 1 FROM accounts WHERE name=?) AND NOT EXISTS(SELECT 1 FROM username_aliases WHERE alias=?)`, next, nextSecret, old, next, next)
 	if err != nil {
 		internal(w, err)
 		return
