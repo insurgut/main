@@ -212,6 +212,8 @@ def verify():
     ]:
         tree = ET.parse(path)
         assert [x.get(A + "pathData") for x in tree.findall(".//path")] == [canonical], path
+    launcher = [*Path("app/src").glob("*/res/drawable*/ic_launcher_foreground.xml")]
+    assert launcher == [Path("app/src/main/res/drawable/ic_launcher_foreground.xml")], launcher
     for p in [*LOGOS, *Path(".").glob(f"**/res/**/{OLD_DRAWABLE}.xml"),
               *Path(".").glob(f"**/res/**/{OLD_WORDMARK}.xml")]:
         assert not Path(p).exists(), p
@@ -226,6 +228,8 @@ def verify():
             continue
         src = f.read_text(encoding="utf-8")
         assert not re.search(rf"\b({OLD_DRAWABLE}|{OLD_WORDMARK})\b", src), f
+        if f.suffix == ".xml":
+            assert not re.search(r"M(?:69\.9174|21\.8297|19\.4656)\b", src), f
     print("yeчат branding: 15 animated scenes, launcher and Monet, profile QR, widgets, store and notifications checked")
 
 def nonzero_mark(mark):
@@ -293,6 +297,9 @@ private fun Wordmark() {
 
 def apply():
     mark = version_asset()
+    # The debug source set has higher merge priority. Its old gradient vector
+    # overrides BOTH the adaptive launcher foreground and the splash icon.
+    Path("app/src/debug/res/drawable/ic_launcher_foreground.xml").unlink(missing_ok=True)
     Path("core/ui/src/main/res/drawable/ic_yechat_mark.xml").write_text(
         Path("app/src/main/res/drawable/yechat_brand_mark.xml").read_text()
         .replace('android:width="48dp"', 'android:width="24dp"')
