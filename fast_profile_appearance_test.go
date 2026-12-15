@@ -1,4 +1,4 @@
-//go:build geodata
+//go:build geodata || catalogtest
 
 package main
 
@@ -51,7 +51,7 @@ func TestFastCatalogDeploymentProbes(t *testing.T) {
 		Palettes map[string]int `json:"city_palettes"`
 	}
 	f.request("GET", "/healthz?catalog_check=1", "", nil, 200, &health)
-	if health.Status != "ok" || health.Version != "0.6.8" || len(health.Palettes) != 3 {
+	if health.Status != "ok" || health.Version != "0.6.9" || len(health.Palettes) != 3 {
 		t.Fatal(health)
 	}
 	for _, name := range []string{"warsaw", "moskva", "kuala_lumpur"} {

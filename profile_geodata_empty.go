@@ -1,11 +1,20 @@
-//go:build !geodata
+//go:build !geodata && assetdisk
 
 package main
 
-import "errors"
+import (
+	"os"
+)
 
-func embeddedGeography(_ string) ([]byte, error) {
-	return nil, errors.New("offline geography data not bundled")
+func assetDirectory() string {
+	if s := os.Getenv("YECHAT_CATALOG_DIR"); s != "" {
+		return s
+	}
+	return "catalog-assets"
 }
 
-const cityDataEnabled = false
+var defaultAssets = os.DirFS(assetDirectory())
+var defaultCatalog = newPackedGeography(defaultAssets)
+var cityDataEnabled = hasPackedGeography(defaultAssets)
+
+func embeddedGeography(name string) ([]byte, error) { return defaultCatalog.read(name) }
