@@ -38,6 +38,24 @@ type appearanceOptions struct {
 	PortraitURL     string           `json:"-"`
 }
 
+// Only emit a hint when the existing local rules can positively confirm it.
+type profileAppearanceHint struct {
+	Username string `json:"username"`
+	appearanceOptions
+}
+
+func fastProfileAppearance(username string) *profileAppearanceHint {
+	if options, found, _ := localGeography(username); found {
+		return &profileAppearanceHint{Username: username, appearanceOptions: options}
+	}
+	if strings.HasPrefix(username, "li") {
+		return &profileAppearanceHint{Username: username, appearanceOptions: appearanceOptions{Custom: true}}
+	}
+	// Artist and portrait lookup stays on its original separate endpoint;
+	// fetching a profile must never wait for an external catalog.
+	return nil
+}
+
 type catalogEntity struct {
 	Labels  map[string]struct{ Value string }
 	Aliases map[string][]struct{ Value string }
