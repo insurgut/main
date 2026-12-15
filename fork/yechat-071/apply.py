@@ -228,6 +228,29 @@ def verify():
         assert not re.search(rf"\b({OLD_DRAWABLE}|{OLD_WORDMARK})\b", src), f
     print("yeчат branding: 15 animated scenes, launcher and Monet, profile QR, widgets, store and notifications checked")
 
+def nonzero_mark(mark):
+    # The canonical Android vector uses evenOdd. Illustrations use non-zero winding:
+    # reverse the two letter outlines without changing the enclosing silhouette.
+    pieces = re.findall(r"M[^M]+", mark)
+    assert len(pieces) == 4
+    result = [pieces[0]]
+    for piece in pieces[1:3]:
+        segments, point = [], None
+        for command, args in re.findall(r"([MLHVCZ])([^MLHVCZ]*)", piece):
+            values = tuple(map(float, re.findall(r"-?\d+(?:\.\d+)?", args)))
+            if command == "M":
+                point = values
+            elif command in "LHVC":
+                end = {"L": lambda: values, "H": lambda: (values[0], point[1]),
+                       "V": lambda: (point[0], values[0]), "C": lambda: values[4:]}[command]()
+                reverse = ("C", values[2:4] + values[:2] + point) if command == "C" else ("L", point)
+                segments.append(reverse)
+                point = end
+        assert point and segments
+        commands = [("M", point), *reversed(segments)]
+        result.append(" ".join(c + " ".join(f"{n:g}" for n in v) for c, v in commands) + " Z")
+    return " ".join([*result, pieces[3]])
+
 def scale_mark(mark, cx, cy, width):
     # The canonical mark uses only absolute M/L/H/V/C/Z and explicit coordinates.
     scale = width / 1002
@@ -292,7 +315,7 @@ def apply():
             continue
         changed.append(p.name)
         n = int(re.search(r"-s(\d+)", p.stem)[1])
-        new_path = scale_mark(mark, float(g[1]), float(g[2]), widths[n])
+        new_path = scale_mark(nonzero_mark(mark), float(g[1]), float(g[2]), widths[n])
         # Preserve timing, geometry of other layers, and the original s16 clock hub.
         s, count = re.subn(rf'<path id="{OLD_ANIMATION}/body"[^\n]*/>',
                            f'<path id="anim-yechat/body" class="slot-primary" data-paint="fill" d="{new_path}"/>', s)
