@@ -30,6 +30,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -61,6 +62,9 @@ CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY CHECK(id BETWEEN 100
 CREATE TABLE IF NOT EXISTS username_aliases (
  alias TEXT PRIMARY KEY, profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
  position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 2), active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)), UNIQUE(profile_id,position)
+);
+CREATE TABLE IF NOT EXISTS hidden_canonical_usernames (
+ profile_id INTEGER PRIMARY KEY REFERENCES profiles(id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS username_alias_geography_key ON username_aliases(replace(alias,'_',''));
 CREATE TRIGGER IF NOT EXISTS username_alias_unique AFTER INSERT ON username_aliases
@@ -277,7 +281,7 @@ func openService(root, domain, origin string) (*service, error) {
 		}
 	}()
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(schema + storySchema + identityRecoverySchema + spaceSchema + discussionEncryptedSchema + discussionDirectorySchema + discussionCustomPermissionsSchema + discussionNoticeSchema); err != nil {
+	if _, err = db.Exec(schema + storySchema + identityRecoverySchema + spaceSchema + discussionEncryptedSchema + discussionDirectorySchema + discussionCustomPermissionsSchema + discussionNoticeSchema + paletteSourceSchema); err != nil {
 		return nil, err
 	}
 	if err = migrateUsernameAliasState(db); err != nil {
@@ -375,10 +379,10 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 					matches[username] = len(options.Palettes)
 				}
 			}
-			write(w, 200, map[string]any{"status": "ok", "version": "0.6.9", "city_palettes": matches})
+			write(w, 200, map[string]any{"status": "ok", "version": "0.7.0", "city_palettes": matches})
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.6.9"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.7.0"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -2253,41 +2257,45 @@ func (s *service) sweep(ctx context.Context, startup bool) error {
 }
 
 type profileInfo struct {
-	UsernameAppearance *profileAppearanceHint `json:"username_appearance,omitempty"`
-	PrimaryUsername    string                 `json:"primary_username,omitempty"`
-	Usernames          []string               `json:"usernames,omitempty"`
-	AvatarRadius       int                    `json:"avatar_radius"`
-	CoverRadius        int                    `json:"cover_radius"`
-	NameFont           int                    `json:"name_font"`
-	UsernameFont       int                    `json:"username_font"`
-	UsernameContrast   int                    `json:"username_contrast"`
-	UsernameColors     []string               `json:"username_colors,omitempty"`
-	PortraitDetails    *portraitLicense       `json:"portrait_details,omitempty"`
-	StyledPortrait     bool                   `json:"styled_portrait,omitempty"`
-	ID                 int                    `json:"id"`
-	Username           string                 `json:"username"`
-	Online             *bool                  `json:"online"`
-	HasChat            bool                   `json:"has_chat"`
-	KeysReady          bool                   `json:"keys_ready"`
-	ShowOnline         *bool                  `json:"show_online,omitempty"`
-	HasPassword        *bool                  `json:"has_password,omitempty"`
-	Nickname           string                 `json:"nickname,omitempty"`
-	AvatarURL          string                 `json:"avatar_url,omitempty"`
-	BackgroundURL      string                 `json:"background_url,omitempty"`
-	ProfileTextX       *float64               `json:"profile_text_x,omitempty"`
-	ProfileTextY       *float64               `json:"profile_text_y,omitempty"`
-	AvatarX            *float64               `json:"avatar_x,omitempty"`
-	AvatarY            *float64               `json:"avatar_y,omitempty"`
-	NameX              *float64               `json:"name_x,omitempty"`
-	NameY              *float64               `json:"name_y,omitempty"`
-	UsernameX          *float64               `json:"username_x,omitempty"`
-	UsernameY          *float64               `json:"username_y,omitempty"`
-	Status             string                 `json:"status,omitempty"`
-	StatusEmoji        string                 `json:"status_emoji,omitempty"`
-	LastSeen           int64                  `json:"last_seen,omitempty"`
-	About              string                 `json:"about,omitempty"`
-	Privacy            *profilePrivacy        `json:"privacy,omitempty"`
-	BlockedByMe        bool                   `json:"blocked_by_me,omitempty"`
+	UsernameAppearance        *profileAppearanceHint  `json:"username_appearance,omitempty"`
+	UsernameAppearanceSources []profileAppearanceHint `json:"username_appearance_sources,omitempty"`
+	UsernameAppearanceSource  string                  `json:"username_appearance_source,omitempty"`
+	PrimaryUsername           string                  `json:"primary_username"`
+	Usernames                 []string                `json:"usernames"`
+	AvatarRadius              int                     `json:"avatar_radius"`
+	CoverRadius               int                     `json:"cover_radius"`
+	NameFont                  int                     `json:"name_font"`
+	UsernameFont              int                     `json:"username_font"`
+	UsernameContrast          int                     `json:"username_contrast"`
+	UsernameColors            []string                `json:"username_colors,omitempty"`
+	PortraitDetails           *portraitLicense        `json:"portrait_details,omitempty"`
+	StyledPortrait            bool                    `json:"styled_portrait,omitempty"`
+	ID                        int                     `json:"id"`
+	Username                  string                  `json:"username"`
+	Online                    *bool                   `json:"online"`
+	HasChat                   bool                    `json:"has_chat"`
+	KeysReady                 bool                    `json:"keys_ready"`
+	ShowOnline                *bool                   `json:"show_online,omitempty"`
+	HasPassword               *bool                   `json:"has_password,omitempty"`
+	Nickname                  string                  `json:"nickname,omitempty"`
+	AvatarURL                 string                  `json:"avatar_url,omitempty"`
+	BackgroundURL             string                  `json:"background_url,omitempty"`
+	ProfileTextX              *float64                `json:"profile_text_x,omitempty"`
+	ProfileTextY              *float64                `json:"profile_text_y,omitempty"`
+	AvatarX                   *float64                `json:"avatar_x,omitempty"`
+	AvatarY                   *float64                `json:"avatar_y,omitempty"`
+	NameX                     *float64                `json:"name_x,omitempty"`
+	NameY                     *float64                `json:"name_y,omitempty"`
+	UsernameX                 *float64                `json:"username_x,omitempty"`
+	UsernameY                 *float64                `json:"username_y,omitempty"`
+	Status                    string                  `json:"status,omitempty"`
+	StatusEmoji               string                  `json:"status_emoji,omitempty"`
+	LastSeen                  int64                   `json:"last_seen,omitempty"`
+	About                     string                  `json:"about,omitempty"`
+	Privacy                   *profilePrivacy         `json:"privacy,omitempty"`
+	BlockedByMe               bool                    `json:"blocked_by_me,omitempty"`
+
+	CanonicalUsernameHidden bool `json:"canonical_username_hidden,omitempty"`
 }
 
 const presenceLifetime = 45
@@ -2325,7 +2333,8 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		row = s.db.QueryRowContext(r.Context(), fields+"p.id=?", now, now, owner, owner, id)
 	} else if usernamePattern.MatchString(target) {
-		row = s.db.QueryRowContext(r.Context(), fields+"p.owner=COALESCE((SELECT pa.owner FROM username_aliases u JOIN profiles pa ON pa.id=u.profile_id WHERE u.alias=? AND u.active=1),?)", now, now, owner, owner, target, target)
+		row = s.db.QueryRowContext(r.Context(), fields+`p.owner=COALESCE((SELECT pa.owner FROM username_aliases u JOIN profiles pa ON pa.id=u.profile_id WHERE u.alias=? AND u.active=1),?)
+ AND (? OR p.owner<>? OR NOT EXISTS(SELECT 1 FROM hidden_canonical_usernames h WHERE h.profile_id=p.id))`, now, now, owner, owner, target, target, self, target)
 	} else {
 		reject(w, 400, "invalid_identifier")
 		return
@@ -2353,9 +2362,12 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	if len(aliases.Usernames) > 1 {
-		reply.PrimaryUsername = aliases.PrimaryUsername
-		reply.Usernames = aliases.Usernames
+	reply.PrimaryUsername = aliases.PrimaryUsername
+	reply.Usernames = aliases.Usernames
+	reply.CanonicalUsernameHidden = slices.Contains(aliases.InactiveUsernames, reply.Username)
+	mediaIdentifier := reply.Username
+	if reply.CanonicalUsernameHidden {
+		mediaIdentifier = "id-" + strconv.Itoa(reply.ID)
 	}
 	prefs, about, err := readPrivacyRow(r.Context(), s.db, reply.Username)
 	if err != nil {
@@ -2395,10 +2407,10 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		if styledPortrait && portraitCredit != "" {
 			_ = json.Unmarshal([]byte(portraitCredit), &reply.PortraitDetails)
 		}
-		reply.AvatarURL = s.servingOrigin(r.Host) + compactResource("/v1/avatars/{identifier}", reply.Username)
+		reply.AvatarURL = s.servingOrigin(r.Host) + compactResource("/v1/avatars/{identifier}", mediaIdentifier)
 	}
 	if background && allowed[prefs.Background] {
-		reply.BackgroundURL = s.servingOrigin(r.Host) + compactResource("/v1/profile-backgrounds/{identifier}", reply.Username)
+		reply.BackgroundURL = s.servingOrigin(r.Host) + compactResource("/v1/profile-backgrounds/{identifier}", mediaIdentifier)
 	}
 	if appearance {
 		reply.ProfileTextX = &textX
@@ -2423,7 +2435,11 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if reply.Username == owner {
-		reply.UsernameAppearance = fastProfileAppearance(aliases.PrimaryUsername)
+		reply.UsernameAppearance, reply.UsernameAppearanceSources, reply.UsernameAppearanceSource, err = paletteProfileFields(r.Context(), s.db, owner, aliases)
+		if err != nil {
+			internal(w, err)
+			return
+		}
 		reply.HasPassword = &password
 		reply.ShowOnline = &visible
 		reply.Privacy = &prefs
@@ -2670,17 +2686,27 @@ func (s *service) finishLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *service) avatar(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("identifier")
-	if !usernamePattern.MatchString(name) {
+	identifier := r.PathValue("identifier")
+	if strings.HasPrefix(identifier, "id-") {
+		viewer, err := s.profileMediaViewer(r)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		if viewer == "" {
+			reject(w, 404, "avatar_unavailable")
+			return
+		}
+	}
+	name, err := s.publicMediaOwner(r.Context(), identifier)
+	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "avatar_unavailable")
 		return
 	}
-	canonical, err := s.canonicalPublicUsername(r.Context(), name)
 	if err != nil {
 		internal(w, err)
 		return
 	}
-	name = canonical
 	if !s.profileMediaAllowed(w, r, name, false) {
 		return
 	}
@@ -2731,7 +2757,12 @@ func (s *service) putAvatar(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	write(w, 200, map[string]string{"avatar_url": s.servingOrigin(r.Host) + compactResource("/v1/avatars/{identifier}", owner)})
+	mediaIdentifier, err := s.ownMediaIdentifier(r.Context(), owner)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, map[string]string{"avatar_url": s.servingOrigin(r.Host) + compactResource("/v1/avatars/{identifier}", mediaIdentifier)})
 }
 
 func (s *service) deleteAvatar(w http.ResponseWriter, r *http.Request) {
@@ -2759,17 +2790,27 @@ func (s *service) deleteAvatar(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *service) profileBackground(w http.ResponseWriter, r *http.Request) {
-	name := r.PathValue("identifier")
-	if !usernamePattern.MatchString(name) {
+	identifier := r.PathValue("identifier")
+	if strings.HasPrefix(identifier, "id-") {
+		viewer, err := s.profileMediaViewer(r)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		if viewer == "" {
+			reject(w, 404, "background_unavailable")
+			return
+		}
+	}
+	name, err := s.publicMediaOwner(r.Context(), identifier)
+	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "background_unavailable")
 		return
 	}
-	canonical, err := s.canonicalPublicUsername(r.Context(), name)
 	if err != nil {
 		internal(w, err)
 		return
 	}
-	name = canonical
 	if !s.profileMediaAllowed(w, r, name, true) {
 		return
 	}
@@ -2820,7 +2861,12 @@ func (s *service) putProfileBackground(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	write(w, 200, map[string]string{"background_url": s.servingOrigin(r.Host) + compactResource("/v1/profile-backgrounds/{identifier}", owner)})
+	mediaIdentifier, err := s.ownMediaIdentifier(r.Context(), owner)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	write(w, 200, map[string]string{"background_url": s.servingOrigin(r.Host) + compactResource("/v1/profile-backgrounds/{identifier}", mediaIdentifier)})
 }
 
 func (s *service) deleteProfileBackground(w http.ResponseWriter, r *http.Request) {
