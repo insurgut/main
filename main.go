@@ -375,10 +375,10 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 					matches[username] = len(options.Palettes)
 				}
 			}
-			write(w, 200, map[string]any{"status": "ok", "version": "0.6.8", "city_palettes": matches})
+			write(w, 200, map[string]any{"status": "ok", "version": "0.6.9", "city_palettes": matches})
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.6.8"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.6.9"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
