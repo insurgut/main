@@ -6,6 +6,8 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strconv"
+	"strings"
 )
 
 const maximumPublicUsernames = 3
@@ -21,7 +23,13 @@ type aliasQueryer interface {
 	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }
 
-const displayUsernameSQL = `COALESCE((SELECT u.alias FROM username_aliases u JOIN profiles p ON p.id=u.profile_id WHERE p.owner=? AND u.position=0 AND u.active=1),?)`
+// The canonical account name still occupies a reserved slot, even when it
+// stops being public. The two arguments remain the owner and legacy fallback.
+const displayUsernameSQL = `COALESCE((SELECT COALESCE(
+  (SELECT u.alias FROM username_aliases u WHERE u.profile_id=p.id AND u.active=1
+     AND (u.position=0 OR hidden.profile_id IS NOT NULL) ORDER BY u.position LIMIT 1),
+  CASE WHEN hidden.profile_id IS NULL THEN p.owner ELSE '' END)
+  FROM profiles p LEFT JOIN hidden_canonical_usernames hidden ON hidden.profile_id=p.id WHERE p.owner=?),?)`
 
 func displayUsername(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
@@ -32,19 +40,27 @@ func displayUsername(ctx context.Context, q interface {
 }
 
 func loadPublicUsernames(ctx context.Context, q aliasQueryer, owner string) (publicUsernames, error) {
-	out := publicUsernames{Username: owner, PrimaryUsername: owner, Usernames: []string{owner}, InactiveUsernames: []string{}}
-	rows, err := q.QueryContext(ctx, `SELECT u.alias,u.position,u.active FROM username_aliases u JOIN profiles p ON p.id=u.profile_id WHERE p.owner=? ORDER BY u.position`, owner)
+	out := publicUsernames{Username: owner, Usernames: []string{}, InactiveUsernames: []string{}}
+	rows, err := q.QueryContext(ctx, `SELECT u.alias,u.position,u.active FROM username_aliases u JOIN profiles p ON p.id=u.profile_id WHERE p.owner=?
+ UNION ALL
+ SELECT p.owner,-1,NOT EXISTS(SELECT 1 FROM hidden_canonical_usernames h WHERE h.profile_id=p.id) FROM profiles p WHERE p.owner=?
+ ORDER BY 2`, owner, owner)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 	var slots [maximumPublicUsernames]string
+	canonicalVisible := true
 	for rows.Next() {
 		var name string
 		var position int
 		var active bool
 		if err = rows.Scan(&name, &position, &active); err != nil {
 			return out, err
+		}
+		if position == -1 {
+			canonicalVisible = active
+			continue
 		}
 		if !active {
 			out.InactiveUsernames = append(out.InactiveUsernames, name)
@@ -58,25 +74,55 @@ func loadPublicUsernames(ctx context.Context, q aliasQueryer, owner string) (pub
 	if err = rows.Err(); err != nil {
 		return out, err
 	}
-	for i, s := range slots {
-		if s == "" {
-			slots[i] = owner
-			break
+	if canonicalVisible {
+		for i, name := range slots {
+			if name == "" {
+				slots[i] = owner
+				break
+			}
+		}
+	} else {
+		out.InactiveUsernames = append(out.InactiveUsernames, owner)
+	}
+	for _, name := range slots {
+		if name != "" {
+			out.Usernames = append(out.Usernames, name)
 		}
 	}
-	out.Usernames = make([]string, 0, maximumPublicUsernames)
-	for _, s := range slots {
-		if s != "" {
-			out.Usernames = append(out.Usernames, s)
-		}
+	if len(out.Usernames) != 0 {
+		out.PrimaryUsername = out.Usernames[0]
 	}
-	out.PrimaryUsername = out.Usernames[0]
 	return out, nil
 }
 
-func (s *service) canonicalPublicUsername(ctx context.Context, name string) (string, error) {
+// Media lookups share the public username rules. An explicit id- prefix keeps
+// numeric usernames backward compatible and ID links independent of aliases.
+func (s *service) publicMediaOwner(ctx context.Context, target string) (string, error) {
 	var owner string
-	err := s.db.QueryRowContext(ctx, `SELECT COALESCE((SELECT p.owner FROM username_aliases u JOIN profiles p ON p.id=u.profile_id WHERE u.alias=? AND u.active=1),?)`, name, name).Scan(&owner)
+	if raw, ok := strings.CutPrefix(target, "id-"); ok {
+		id, err := strconv.Atoi(raw)
+		if len(raw) != 3 || err != nil || id < 100 || id > 999 {
+			return "", sql.ErrNoRows
+		}
+		err = s.db.QueryRowContext(ctx, `SELECT owner FROM profiles WHERE id=?`, id).Scan(&owner)
+		return owner, err
+	}
+	if !usernamePattern.MatchString(target) {
+		return "", sql.ErrNoRows
+	}
+	err := s.db.QueryRowContext(ctx, `SELECT p.owner FROM profiles p
+  WHERE p.owner=COALESCE((SELECT pa.owner FROM username_aliases u JOIN profiles pa ON pa.id=u.profile_id WHERE u.alias=? AND u.active=1),?)
+    AND (p.owner<>? OR NOT EXISTS(SELECT 1 FROM hidden_canonical_usernames h WHERE h.profile_id=p.id))`, target, target, target).Scan(&owner)
+	return owner, err
+}
+
+func (s *service) ownMediaIdentifier(ctx context.Context, owner string) (string, error) {
+	var id int
+	var hidden bool
+	err := s.db.QueryRowContext(ctx, `SELECT p.id,EXISTS(SELECT 1 FROM hidden_canonical_usernames h WHERE h.profile_id=p.id) FROM profiles p WHERE p.owner=?`, owner).Scan(&id, &hidden)
+	if hidden {
+		return "id-" + strconv.Itoa(id), err
+	}
 	return owner, err
 }
 
@@ -149,7 +195,7 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 			reject(w, 400, "invalid_username")
 			return
 		}
-		if actionName == sess.owner {
+		if mode == "release" && actionName == sess.owner {
 			reject(w, 400, "canonical_username_required")
 			return
 		}
@@ -178,7 +224,7 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	} else if mode == "" {
-		if len(input.Usernames) < 1 || len(input.Usernames) > maximumPublicUsernames {
+		if input.Usernames == nil || len(input.Usernames) > maximumPublicUsernames {
 			reject(w, 400, "invalid_usernames")
 			return
 		}
@@ -191,10 +237,6 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 			}
 			seen[name] = true
 			input.Usernames[i] = name
-		}
-		if !seen[sess.owner] {
-			reject(w, 400, "canonical_username_required")
-			return
 		}
 	}
 	ctx := r.Context()
@@ -220,6 +262,10 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	inactive := current.InactiveUsernames
+	if mode == "" && input.PrimaryUsername == nil && !slices.Contains(inactive, sess.owner) && !slices.Contains(input.Usernames, sess.owner) {
+		reject(w, 400, "canonical_username_required")
+		return
+	}
 	if mode != "" {
 		activeIndex := slices.Index(current.Usernames, actionName)
 		inactiveIndex := slices.Index(current.InactiveUsernames, actionName)
@@ -232,7 +278,7 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 		switch mode {
 		case "revoke":
 			if activeIndex < 0 {
-				reject(w, 400, "invalid_username_state")
+				write(w, 200, current)
 				return
 			}
 			input.Usernames = slices.Delete(input.Usernames, activeIndex, activeIndex+1)
@@ -307,22 +353,27 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 		reject(w, 409, "username_slots_full")
 		return
 	}
-	if current.PrimaryUsername == input.Usernames[0] &&
-		len(current.Usernames) == len(input.Usernames) {
-		same := true
-		for i, username := range current.Usernames {
-			same = same && username == input.Usernames[i]
-		}
-		if same && input.Nickname == nil && mode == "" {
-			write(w, 200, current)
-			return
-		}
+	if mode == "" && input.Nickname == nil && slices.Equal(current.Usernames, input.Usernames) {
+		write(w, 200, current)
+		return
 	}
-	if previous != input.Usernames[0] {
-		if _, err = tx.ExecContext(ctx, `DELETE FROM profile_palette WHERE owner=?`, sess.owner); err != nil {
-			internal(w, err)
-			return
-		}
+	nextPrimary := ""
+	if len(input.Usernames) > 0 {
+		nextPrimary = input.Usernames[0]
+	}
+	nextHidden := slices.Contains(inactive, sess.owner)
+	if nextHidden {
+		_, err = tx.ExecContext(ctx, `INSERT INTO hidden_canonical_usernames(profile_id) VALUES(?) ON CONFLICT DO NOTHING`, profileID)
+	} else {
+		_, err = tx.ExecContext(ctx, `DELETE FROM hidden_canonical_usernames WHERE profile_id=?`, profileID)
+	}
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	if err = clearInactivePaletteSource(ctx, tx, sess.owner, input.Usernames, previous != nextPrimary); err != nil {
+		internal(w, err)
+		return
 	}
 	// Clear only this owner's old public aliases inside the transaction; on any
 	// unavailable name the transaction is rolled back and the old list stays.
@@ -369,5 +420,5 @@ func (s *service) setPublicUsernames(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
-	write(w, 200, publicUsernames{Username: sess.owner, PrimaryUsername: input.Usernames[0], Usernames: input.Usernames, InactiveUsernames: inactive})
+	write(w, 200, publicUsernames{Username: sess.owner, PrimaryUsername: nextPrimary, Usernames: append([]string{}, input.Usernames...), InactiveUsernames: append([]string{}, inactive...)})
 }

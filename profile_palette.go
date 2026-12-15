@@ -3,7 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -361,25 +360,6 @@ func checkAppearance(ctx context.Context, owner string) (appearanceOptions, erro
 
 var stylePublicHandle = regexp.MustCompile(`^[a-z0-9_]{3,32}$`)
 
-func (s *service) refreshProfileOptions(ctx context.Context, sess session, primary string) (appearanceOptions, error) {
-	ctxLookup, cancel := context.WithTimeout(ctx, 6*time.Second)
-	defer cancel()
-	options, err := checkAppearance(ctxLookup, primary)
-	if err != nil {
-		return appearanceOptions{}, err
-	}
-	raw, _ := json.Marshal(options)
-	result, err := s.db.ExecContext(ctx, `INSERT INTO profile_palette(owner,options,portrait_url,expires) SELECT ?,?,'',? WHERE EXISTS(SELECT 1 FROM sessions WHERE token=? AND owner=? AND expires>?) AND `+displayUsernameSQL+`=?
- ON CONFLICT(owner) DO UPDATE SET options=excluded.options,portrait_url='',expires=excluded.expires`, sess.owner, string(raw), s.stamp()+86400, sess.token, sess.owner, s.stamp(), sess.owner, sess.owner, primary)
-	if err != nil {
-		return appearanceOptions{}, err
-	}
-	if n, _ := result.RowsAffected(); n != 1 {
-		return appearanceOptions{}, errors.New("username changed")
-	}
-	return options, nil
-}
-
 func (s *service) previewProfilePalette(w http.ResponseWriter, r *http.Request) {
 	s.profilePaletteEligibility(w, r)
 }
@@ -406,65 +386,7 @@ func acceptedProfilePalette(colors []string, options appearanceOptions) bool {
 }
 
 func (s *service) saveProfilePalette(w http.ResponseWriter, r *http.Request) {
-	session := active(r)
-	owner := session.owner
-	primary, err := displayUsername(r.Context(), s.db, owner)
-	if err != nil {
-		internal(w, err)
-		return
-	}
-	if !s.limit(w, r, "profile-style-save:"+owner, 20, 3600) {
-		return
-	}
-	var input struct {
-		Username string
-		Colors   []string
-		Portrait bool
-	}
-	if !readJSON(w, r, 1024, &input) {
-		return
-	}
-	if input.Username != owner {
-		reject(w, 409, "username_changed")
-		return
-	}
-	var options appearanceOptions
-	var stored, portraitCredit string
-	var portrait []byte
-	err = s.db.QueryRowContext(r.Context(), `SELECT options,portrait,portrait_credit FROM profile_palette WHERE owner=?`, owner).Scan(&stored, &portrait, &portraitCredit)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		internal(w, err)
-		return
-	}
-	if err == nil {
-		_ = json.Unmarshal([]byte(stored), &options)
-	}
-	options.Custom = strings.HasPrefix(primary, "li")
-	if local, found, _ := localGeography(primary); found {
-		options = local
-	}
-	keepPortrait := input.Portrait && len(portrait) > 0 && portraitCredit != ""
-	if !acceptedProfilePalette(input.Colors, options) ||
-		input.Portrait && !keepPortrait {
-		reject(w, 400, "invalid_appearance")
-		return
-	}
-	if !input.Portrait {
-		portrait = nil
-		portraitCredit = ""
-	}
-	raw, _ := json.Marshal(input.Colors)
-	res, err := s.db.ExecContext(r.Context(), `INSERT INTO profile_palette(owner,colors,portrait,portrait_credit) SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM sessions WHERE token=? AND owner=? AND expires>?) AND `+displayUsernameSQL+`=?
-   ON CONFLICT(owner) DO UPDATE SET colors=excluded.colors,portrait=excluded.portrait,portrait_credit=excluded.portrait_credit`, owner, string(raw), portrait, portraitCredit, session.token, owner, s.stamp(), owner, owner, primary)
-	if err != nil {
-		internal(w, err)
-		return
-	}
-	if n, _ := res.RowsAffected(); n != 1 {
-		reject(w, 409, "username_changed")
-		return
-	}
-	w.WriteHeader(204)
+	s.saveSourcedProfilePalette(w, r)
 }
 
 func normalizeASCIIUsername(raw string) string {
@@ -476,64 +398,6 @@ func normalizeASCIIUsername(raw string) string {
 	}, strings.TrimPrefix(strings.TrimSpace(raw), "@"))
 }
 
-// Refreshes only the authenticated primary username when cached eligibility is absent or expired.
 func (s *service) profilePaletteEligibility(w http.ResponseWriter, r *http.Request) {
-	owner := active(r).owner
-	primary, err := displayUsername(r.Context(), s.db, owner)
-	if err != nil {
-		internal(w, err)
-		return
-	}
-	if !s.limit(w, r, "profile-style-eligibility:"+owner, 120, 3600) {
-		return
-	}
-	state := "unknown"
-	var options appearanceOptions
-	var raw, credit string
-	var expires int64
-	err = s.db.QueryRowContext(r.Context(), `SELECT options,expires,CASE WHEN portrait IS NOT NULL THEN portrait_credit ELSE '' END FROM profile_palette WHERE owner=?`, owner).Scan(&raw, &expires, &credit)
-	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		internal(w, err)
-		return
-	}
-	if err == nil && json.Unmarshal([]byte(raw), &options) != nil {
-		options = appearanceOptions{}
-		expires = 0
-	}
-	options.Custom = strings.HasPrefix(primary, "li")
-	options.Portrait = false
-	options.PortraitDetails = nil
-	if local, found, _ := localGeography(primary); found {
-		options = local
-	} else if !options.Custom && expires <= s.stamp() {
-		if fresh, err := s.refreshProfileOptions(r.Context(), active(r), primary); err == nil {
-			options = fresh
-			expires = s.stamp() + 86400
-		}
-	}
-	if credit != "" {
-		var chosen portraitLicense
-		if json.Unmarshal([]byte(credit), &chosen) == nil {
-			options.Portrait = true
-			options.PortraitDetails = &chosen
-		}
-	}
-	if options.Custom || len(options.Palettes) > 0 || options.Portrait && options.PortraitDetails != nil {
-		state = "eligible"
-	} else if expires > s.stamp() {
-		state = "ineligible"
-	}
-	latest, err := displayUsername(r.Context(), s.db, owner)
-	if err != nil {
-		internal(w, err)
-		return
-	}
-	if latest != primary {
-		reject(w, 409, "username_changed")
-		return
-	}
-	write(w, 200, struct {
-		Eligibility string `json:"eligibility"`
-		appearanceOptions
-	}{state, options})
+	s.sourcedPaletteEligibility(w, r)
 }
