@@ -1,0 +1,185 @@
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+index 86b3091..f2d5716 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+@@ -781,6 +781,7 @@ internal class MainClient(private val context: Context, slot: Int) {
+     private var chatStateAvailable = false
+     private var chatStateOwner = ""
+     private var foldersAvailable = false
++    private var folderOwner = ""
+     private var nextPeerLookup = 0L
+     private var nextProfileRefresh = 0L
+     private var profileRefreshOffset = 0
+@@ -1721,9 +1722,17 @@ internal class MainClient(private val context: Context, slot: Int) {
+         return snapshot()
+     }
+ 
+-    @Synchronized fun saveFolders(settings: MainFolders): AccountView {
+-        val answer = authorized("PUT", "/v1/me/chat-folders", settings.encode())
++    @Synchronized fun loadFolders(): AccountView =
++        acceptFolders(authorized("GET", "/v1/me/chat-folders"))
++
++    @Synchronized fun saveFolders(settings: MainFolders): AccountView =
++        acceptFolders(authorized("PUT", "/v1/me/chat-folders", settings.encode()))
++
++    private fun acceptFolders(answer: JSONObject): AccountView {
++        MainFolders.read(answer)
+         account.put("chat_folders", answer)
++        foldersAvailable = true
++        folderOwner = name
+         save()
+         return snapshot()
+     }
+@@ -1798,6 +1807,7 @@ internal class MainClient(private val context: Context, slot: Int) {
+             }
+         }
+         val folders = result.optJSONObject("chat_folders")
++        folderOwner = name
+         foldersAvailable = folders != null
+         if (folders != null && account.optJSONObject("chat_folders")?.optLong("revision") != folders.optLong("revision")) {
+             account.put("chat_folders", folders)
+@@ -2007,6 +2017,6 @@ internal class MainClient(private val context: Context, slot: Int) {
+         return AccountView(me,chats,history,people,recentPeople,
+             chatDetails.takeIf { chatStateOwner == name }, chatStateAvailable && chatStateOwner == name,
+             account.optJSONObject("chat_folders")?.let { runCatching { MainFolders.read(it) }.getOrNull() } ?: MainFolders(),
+-            foldersAvailable && chatStateOwner == name, drafts)
++            foldersAvailable && folderOwner == name, drafts)
+     }
+ }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+index 817817b..63d32dd 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+@@ -702,7 +702,18 @@ class MainRelayClient internal constructor(
+ 
+     private suspend fun dispatch(function: TdApi.Function<*>): TdApi.Object {
+         YeChatProxyRuntime.handle(function)?.let { return it }
+-        val view = snapshot
++        val current = snapshot
++        val needsFolders = when (function) {
++            is TdApi.GetChatFolder, is TdApi.CreateChatFolder, is TdApi.EditChatFolder,
++            is TdApi.DeleteChatFolder, is TdApi.ReorderChatFolders -> true
++            is TdApi.ToggleChatIsPinned -> function.chatList is TdApi.ChatListFolder
++            else -> false
++        }
++        val view = if (current != null && needsFolders) {
++            resolveFolderState(current.foldersAvailable, current) {
++                relay.loadFolders().also { publish(it) }
++            }
++        } else current
+         if (function is TdApi.GetAuthorizationState) {
+             return if (view == null) TdApi.AuthorizationStateWaitPhoneNumber() else TdApi.AuthorizationStateReady()
+         }
+@@ -1176,7 +1187,7 @@ class MainRelayClient internal constructor(
+                     canBeReplied = true
+                     canBeEdited = message.mine && message.forwardedFrom.isBlank()
+                     canBeForwarded = true
+-                    canBePinned = view.chatStateAvailable
++                    canBePinned = true
+                     canBeDeletedForAllUsers = message.mine
+                     canBeDeletedOnlyForSelf = true
+                     canBeCopied = true
+@@ -1203,7 +1214,7 @@ class MainRelayClient internal constructor(
+             is TdApi.GetStoryInteractions -> storyFeed.interactions(view.me.id.toLong(), function.storyId)
+             is TdApi.GetChatPostedToChatPageStories -> storyFeed.profileStories(view.me.id.toLong(), function)
+             is TdApi.GetMessageAvailableReactions -> {
+-                val reactions = if (view.chatStateAvailable) mainReactions else emptyList()
++                val reactions = if (function.messageId in 1 until LOCAL_MESSAGE_BASE) mainReactions else emptyList()
+                 TdApi.AvailableReactions(
+                     reactions.map { TdApi.AvailableReaction(TdApi.ReactionTypeEmoji(it), false) }.toTypedArray(),
+                     emptyArray(), emptyArray(), false, false, null,
+@@ -1384,14 +1395,13 @@ class MainRelayClient internal constructor(
+                 val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404,"Чат недоступен")
+                 val seq = function.messageIds.maxOrNull() ?: return TdApi.Ok()
+                 val last = view.history[peer].orEmpty().lastOrNull { !it.mine && it.seq in 1..seq }
+-                if (last != null && view.chatStateAvailable) publish(relay.markRead(peer,last.seq))
++                if (last != null) publish(relay.markRead(peer,last.seq))
+                 if (view.chats.any { it.username == peer && it.markedUnread }) publish(relay.markUnread(peer, false))
+                 TdApi.Ok()
+             }
+             is TdApi.GetChatFolder -> view.folders.folders.firstOrNull { it.id==function.chatFolderId }?.tdFolder()
+                 ?: TdApi.Error(404,"Папка недоступна")
+             is TdApi.CreateChatFolder -> {
+-                if (!view.foldersAvailable) return unsupported()
+                 val id = generateSequence { kotlin.random.Random.nextInt(1,Int.MAX_VALUE) }
+                     .first { candidate -> view.folders.folders.none { it.id == candidate } }
+                 val folder = function.folder.toMain(id) ?: return TdApi.Error(400, "Неверные настройки папки")
+@@ -1399,7 +1409,6 @@ class MainRelayClient internal constructor(
+                 folder.info()
+             }
+             is TdApi.EditChatFolder -> {
+-                if (!view.foldersAvailable) return unsupported("EditChatFolder: server has no folder state")
+                 if (view.folders.folders.none { it.id == function.chatFolderId }) return TdApi.Error(404, "Папка недоступна")
+                 val folder = function.folder.toMain(function.chatFolderId)
+                     ?: return TdApi.Error(400, "Неверные настройки папки")
+@@ -1407,13 +1416,12 @@ class MainRelayClient internal constructor(
+                 folder.info()
+             }
+             is TdApi.DeleteChatFolder -> {
+-                if (!view.foldersAvailable || function.leaveChatIds.isNotEmpty()) return unsupported()
++                if (function.leaveChatIds.isNotEmpty()) return unsupported()
+                 publish(relay.saveFolders(view.folders.remove(function.chatFolderId)))
+                 TdApi.Ok()
+             }
+             is TdApi.GetChatFolderChatsToLeave -> TdApi.Chats(0,longArrayOf())
+             is TdApi.ReorderChatFolders -> {
+-                if (!view.foldersAvailable) return unsupported()
+                 val order = function.chatFolderIds.toList().toMutableList()
+                 if (order.toSet() != view.folders.folders.map { it.id }.toSet()) return TdApi.Error(400,"Неверный порядок папок")
+                 order.add(function.mainChatListPosition.coerceIn(0,order.size),0)
+@@ -1461,7 +1469,7 @@ class MainRelayClient internal constructor(
+         ))
+ 
+     private suspend fun changeReaction(view: AccountView, id: Long, seq: Long, emoji: String): TdApi.Object {
+-        if (!view.chatStateAvailable) return unsupported()
++        if (seq !in 1 until LOCAL_MESSAGE_BASE) return TdApi.Error(409, "Дождись подтверждения отправки.")
+         val peer = view.handleFor(id) ?: return TdApi.Error(404, "Чат недоступен")
+         publish(relay.changeReaction(peer, seq, emoji))
+         return TdApi.Ok()
+@@ -1530,7 +1538,7 @@ class MainRelayClient internal constructor(
+         else attachment(content)?.let { relay.sendMedia(peer, it, reply) }
+ 
+     private suspend fun pinMessage(view: AccountView, id: Long, seq: Long, pinned: Boolean): TdApi.Object {
+-        if (!view.chatStateAvailable) return unsupported()
++        if (seq !in 1 until LOCAL_MESSAGE_BASE) return TdApi.Error(409, "Дождись подтверждения отправки.")
+         val peer = view.handleFor(id) ?: return TdApi.Error(404, "Чат недоступен")
+         publish(relay.pinMessage(peer, seq, pinned))
+         return TdApi.Ok()
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatFolderAccess.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatFolderAccess.kt
+new file mode 100644
+index 0000000..54ff5b4
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatFolderAccess.kt
+@@ -0,0 +1,7 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++// A missing initial sync is not an unsupported operation. Never manufacture an
++// empty revision or overwrite another device's changes if the read fails.
++internal inline fun <T> resolveFolderState(
++    ready: Boolean, current: T, load: () -> T,
++): T = if (ready) current else load()
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatFolderAccessTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatFolderAccessTest.kt
+new file mode 100644
+index 0000000..3483c93
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatFolderAccessTest.kt
+@@ -0,0 +1,19 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import org.junit.jupiter.api.Assertions.assertEquals
++import org.junit.jupiter.api.Assertions.assertThrows
++import org.junit.jupiter.api.Test
++
++class YeChatFolderAccessTest {
++    @Test fun coldStartFetchesServerRevisionBeforeEditing() {
++        val cached = MainFolders(revision = 3)
++        val remote = MainFolders(revision = 7, folders = listOf(MainFolder(91, "Дом")))
++        val saved = resolveFolderState(false, cached) { remote }.save(MainFolder(42, "Работа"))
++        assertEquals(7L, saved.revision)
++        assertEquals(listOf(91, 42), saved.folders.map { it.id })
++        assertEquals(remote, resolveFolderState(true, remote) { error("unexpected second request") })
++        assertThrows(java.io.IOException::class.java) {
++            resolveFolderState(false, cached) { throw java.io.IOException() }
++        }
++    }
++}
