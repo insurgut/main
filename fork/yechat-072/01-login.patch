@@ -1,0 +1,140 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt
+index 54363a7..eb268cc 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt
+@@ -1,6 +1,9 @@
+ package dev.kyralabs.pingogram.navigation
+ 
+ import dev.kyralabs.pingogram.core.ui.R as UiR
++import androidx.activity.compose.BackHandler
++import dev.kyralabs.pingogram.core.tdlib.main.needsFreshYeChatCode
++import dev.kyralabs.pingogram.feature.auth.ui.components.AuthNotice
+ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+ import androidx.compose.material3.MaterialShapes
+ import dev.kyralabs.pingogram.feature.auth.ui.components.AuthPasswordField
+@@ -86,13 +89,22 @@ private fun MainSignInForm(relay: MainRelayClient) {
+             } catch (cancelled: CancellationException) {
+                 throw cancelled
+             } catch (failure: Exception) {
++                if (failure.needsFreshYeChatCode()) {
++                    ticket = null
++                    password = ""
++                    code = ""
++                    showCode = true
++                }
+                 if (failure is YeChatIdentityLocked) {
+                     identityLocked = true
+                     ticket = null
+                     code = ""
+                     password = ""
+                 }
+-                error = failure.localizedMessage ?: "Не удалось выполнить операцию"
++                error = when (failure) {
++                    is java.io.IOException -> "Нет связи с сервером. Проверь подключение и повтори."
++                    else -> failure.localizedMessage ?: "Не удалось выполнить операцию"
++                }
+             } finally {
+                 busy = false
+             }
+@@ -150,6 +162,20 @@ private fun MainSignInForm(relay: MainRelayClient) {
+         } else registering = !registering
+         error = null
+     }
++    BackHandler(enabled = (showCode || registering) && !confirmRecovery) {
++        if (!busy) {
++            when {
++                showSetupKey -> showSetupKey = false
++                ticket != null -> {
++                    ticket = null
++                    password = ""
++                    code = ""
++                    error = null
++                }
++                else -> backOrRegister()
++            }
++        }
++    }
+     AuthStepLayout(
+         title = when {
+             recovering -> "Восстановление входа"
+@@ -163,7 +189,9 @@ private fun MainSignInForm(relay: MainRelayClient) {
+         primaryAction = {
+             AuthPrimaryButton(
+                 text = when {
++                    ticket != null -> if (recovering) "Подтвердить пароль" else "Войти"
+                     enrollment != null -> "Создать аккаунт"
++                    showCode -> "Подтвердить код"
+                     registering -> "Настроить Google Authenticator"
+                     else -> "Далее"
+                 },
+@@ -188,21 +216,21 @@ private fun MainSignInForm(relay: MainRelayClient) {
+             Text(if (showSetupKey) "Скрыть ключ" else "Ввести ключ вручную")
+         }
+         if (showSetupKey) {
+-            Text("В Google Authenticator выбери «Ввести ключ настройки» и тип «По времени».")
++            AuthNotice("В Google Authenticator выбери «Ввести ключ настройки» и тип «По времени».")
+             SelectionContainer {
+                 Text(setup.key, style = MaterialTheme.typography.bodyLarge)
+             }
+         }
+     }
+     if (recovering && showCode && ticket == null) {
+-        Text("Введи новый код из Authenticator. Код, использованный при предыдущем входе, повторно не подойдёт.")
++        AuthNotice("Введи новый код из Authenticator. Код, использованный при предыдущем входе, повторно не подойдёт.")
+     }
+         when {
+-            ticket != null -> AuthPasswordField(password, { password = it }, "Облачный пароль",
++            ticket != null -> AuthPasswordField(password, { password = it; error = null }, "Облачный пароль",
+                 error = error, enabled = !busy, onDone = proceed)
+-            showCode -> AuthCodeField(code, { code = it.filter { digit -> digit in '0'..'9' }.take(6) },
++            showCode -> AuthCodeField(code, { error = null; code = it.filter { digit -> digit in '0'..'9' }.take(6) },
+                 "Код из Google Authenticator", error, proceed, enabled = !busy)
+-            else -> AuthCodeField(username, { username = it.take(33) }, "Юзернейм",
++            else -> AuthCodeField(username, { username = it.take(33); error = null }, "Юзернейм",
+                 error, proceed, isNumeric = false, enabled = !busy)
+         }
+         if (identityLocked && !recovering) {
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatLoginPolicy.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatLoginPolicy.kt
+new file mode 100644
+index 0000000..7500173
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatLoginPolicy.kt
+@@ -0,0 +1,5 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++// A wrong password may be retried with the same ticket. An expired ticket may never be reused.
++public fun Throwable.needsFreshYeChatCode(): Boolean =
++    this is Failure && status == 401 && code == "login_step_expired"
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatLoginPolicyTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatLoginPolicyTest.kt
+new file mode 100644
+index 0000000..d58afdf
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatLoginPolicyTest.kt
+@@ -0,0 +1,14 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import org.junit.jupiter.api.Assertions.assertFalse
++import org.junit.jupiter.api.Assertions.assertTrue
++import org.junit.jupiter.api.Test
++
++class YeChatLoginPolicyTest {
++    @Test fun onlyExpiredChallengeRestartsSecondFactor() {
++        assertTrue(Failure(401, "login_step_expired", "").needsFreshYeChatCode())
++        assertFalse(Failure(401, "invalid_credentials", "").needsFreshYeChatCode())
++        assertFalse(Failure(401, "invalid_token", "").needsFreshYeChatCode())
++        assertFalse(java.io.IOException().needsFreshYeChatCode())
++    }
++}
+diff --git a/feature/auth/src/main/kotlin/dev/kyralabs/pingogram/feature/auth/ui/components/AuthComponents.kt b/feature/auth/src/main/kotlin/dev/kyralabs/pingogram/feature/auth/ui/components/AuthComponents.kt
+index 57e74a4..3e429ac 100644
+--- a/feature/auth/src/main/kotlin/dev/kyralabs/pingogram/feature/auth/ui/components/AuthComponents.kt
++++ b/feature/auth/src/main/kotlin/dev/kyralabs/pingogram/feature/auth/ui/components/AuthComponents.kt
+@@ -359,7 +359,7 @@ private fun ButtonLabel(
+ 
+ /** A notice inside a step, on a tonal surface: e.g. why a password cannot be recovered. */
+ @Composable
+-internal fun AuthNotice(
++fun AuthNotice(
+     text: String,
+     modifier: Modifier = Modifier,
+ ) {
