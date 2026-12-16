@@ -1,0 +1,363 @@
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+index 62a8d82..86b3091 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+@@ -258,7 +258,7 @@ data class ProfilePrivacySettings(
+         )
+     }
+ }
+-internal data class Message(val seq: Long, val id: String, val text: String, val time: Long, val mine: Boolean, val version: Int, val edited: Boolean, val pending: Boolean, val media: JSONObject? = null, val replyTo: Long = 0, val forwardedFrom: String = "")
++internal data class Message(val seq: Long, val id: String, val text: String, val time: Long, val mine: Boolean, val version: Int, val edited: Boolean, val pending: Boolean, val media: JSONObject? = null, val replyTo: Long = 0, val forwardedFrom: String = "", val rejected: Int = 0)
+ internal data class Conversation(val username: String, val latest: Message, val contact: Person?, val pinned: Boolean = false, val archived: Boolean = false, val unread: Int = 0, val readByPeer: Long = 0, val readByMe: Long = 0, val profileId: Int = 0, val muteUntil: Long = 0, val markedUnread: Boolean = false, val explicitlyUnmuted: Boolean = false)
+ internal data class Reaction(val emoji: String, val mine: Boolean)
+ internal data class ChatDetails(val peer: String, val pin: Long, val reactions: Map<Long, List<Reaction>>, val typing: Boolean = false)
+@@ -854,7 +854,7 @@ internal class MainClient(private val context: Context, slot: Int) {
+         // Preserve any locally readable history; but do not replay plaintext queued under the old identity.
+         val profile = profiles.optJSONObject(pending.username) ?: JSONObject()
+         profile.put("keys", replacement).put("published", true).put("me", me).put("token", pending.token)
+-        profile.remove("outbox")
++        discardOldOutbox(profile)
+         profiles.put(pending.username, profile)
+         state.put("active", pending.username)
+         identity.remove(id)
+@@ -863,6 +863,19 @@ internal class MainClient(private val context: Context, slot: Int) {
+         return snapshot()
+     }
+ 
++    private fun discardOldOutbox(profile: JSONObject) {
++        profile.remove("outbox")
++        val chats = profile.optJSONObject("peers") ?: return
++        for (peer in chats.keys()) {
++            val history = chats.optJSONObject(peer)?.optJSONObject("history") ?: continue
++            for (id in history.keys()) {
++                history.optJSONObject(id)?.takeIf { it.optBoolean("pending") }?.let {
++                    it.put("pending", false).put("rejected", 409)
++                }
++            }
++        }
++    }
++
+     @Synchronized fun enroll(username: String): Enrollment {
+         require(handlePattern.matches(username)) { "Допустимы 3–32 латинских буквы, цифры и подчёркивания." }
+         val reply = Wire.api("POST", "/v1/auth/enroll", body = json("username" to username))
+@@ -891,7 +904,7 @@ internal class MainClient(private val context: Context, slot: Int) {
+                 if (candidate.optString("encryption_key") == remote.optString("encryption_key") &&
+                     candidate.optString("signature_key") == remote.optString("signature_key")) {
+                     profile.put("keys", candidate).put("published", true)
+-                    profile.remove("outbox")
++                    discardOldOutbox(profile)
+                     prepared.remove(identityId)
+                     profiles.put(username, profile)
+                     save()
+@@ -1352,6 +1365,9 @@ internal class MainClient(private val context: Context, slot: Int) {
+ 
+     @Synchronized fun deleteChat(peer: String, removeFromList: Boolean = true): AccountView {
+         val history = peers.optJSONObject(peer)?.optJSONObject("history")
++        check(history?.keys()?.asSequence()?.none { history.optJSONObject(it)?.optBoolean("pending") == true } != false) {
++            "Дождись завершения отправки."
++        }
+         var maxSeq = 0L
+         history?.keys()?.asSequence()?.forEach { id -> maxSeq = max(maxSeq, history.optJSONObject(id)?.optLong("seq") ?: 0L) }
+         val hidden = account.node("hidden_chats")
+@@ -1383,14 +1399,12 @@ internal class MainClient(private val context: Context, slot: Int) {
+         }
+ 
+     @Synchronized fun sendMedia(peer: String, attachment: MainAttachment, replyTo: Long = 0): Pair<AccountView, String> {
+-        flush()
+         val metadata = prepareAttachment(peer, attachment)
+         return send(peer, attachment.caption.take(2048), metadata, replyTo)
+     }
+ 
+     @Synchronized fun sendAlbum(peer: String, items: List<MainAttachment>, replyTo: Long): Pair<AccountView, List<String>> {
+         require(items.size in 1..10)
+-        flush()
+         val albumId = (UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE).coerceAtLeast(1)
+         val uploads = items.map { item ->
+             prepareAttachment(peer, item).put("album_id", albumId)
+@@ -1400,7 +1414,6 @@ internal class MainClient(private val context: Context, slot: Int) {
+         }
+         account.items("outbox").put(json("items" to JSONArray(queued)))
+         save()
+-        flush()
+         return snapshot() to queued.map { it.getString("client_id") }
+     }
+ 
+@@ -1501,11 +1514,9 @@ internal class MainClient(private val context: Context, slot: Int) {
+     }
+ 
+     @Synchronized fun send(peer: String, text: String, media: JSONObject? = null, replyTo: Long = 0, forwardedFrom: String = ""): Pair<AccountView, String> {
+-        flush()
+         val outgoing = createOutgoing(peer, text, media, replyTo, forwardedFrom)
+         account.items("outbox").put(outgoing)
+         save()
+-        flush()
+         return snapshot() to outgoing.getString("client_id")
+     }
+ 
+@@ -1526,6 +1537,9 @@ internal class MainClient(private val context: Context, slot: Int) {
+         val targetKey = keyFor(peer, refresh = true)
+         val sealed = Encryption.seal(keys, targetKey, name, peer, id, 1, payload, format)
+         val record = json("id" to id, "text" to text, "time" to System.currentTimeMillis()/1000, "mine" to true, "version" to 1, "pending" to true, "reply_to" to replyTo, "forwarded_from" to forwardedFrom)
++        val localId = nextLocalMessageId(account.optLong("last_local_id"))
++        account.put("last_local_id", localId)
++        record.put("local_id", localId)
+         peers.node(peer).node("history").put(id, record)
+         val outgoing = json("recipient" to peer, "client_id" to id, "ciphertext" to sealed,
+             "recipient_key" to encryptionFingerprint(targetKey.getString("encryption_key")))
+@@ -1537,32 +1551,36 @@ internal class MainClient(private val context: Context, slot: Int) {
+         return outgoing
+     }
+ 
+-    private fun flush() {
++    // Called with the relay lock held. Publish a receipt before requesting the next history page.
++    @Synchronized fun deliverQueued(): AccountView? {
+         val pending = account.items("outbox")
+-        while (pending.length() > 0) {
++        if (pending.length() == 0) return null
++        run {
+             val next = pending.getJSONObject(0)
+             val batch = next.optJSONArray("items")
+             try {
+-                if (batch == null) confirmOutgoing(authorized("POST", "/v1/messages", next))
++                if (batch == null) confirmOutgoing(next, authorized("POST", "/v1/messages", next))
+                 else flushAlbum(next, batch)
+             } catch (error: Failure) {
+-                if (error.status in setOf(400, 403, 404, 409, 413, 422) && error.code.isNotEmpty()) {
++                if (terminalRejection(error.status, error.code)) {
+                     val rejected = batch?.objects() ?: listOf(next)
+                     for (item in rejected) {
+                         val history = peers.node(item.getString("recipient")).node("history")
+                         val id = item.getString("client_id")
+-                        if (history.optJSONObject(id)?.optBoolean("pending") == true) history.remove(id)
++                        history.optJSONObject(id)?.takeIf { it.optBoolean("pending") }?.let {
++                            it.put("pending", false).put("rejected", error.status)
++                        }
+                     }
+-                    pending.remove(0)
+-                    save()
+-                }
+-                throw error
++                } else throw error
+             }
+             pending.remove(0)
+             save()
+         }
++        return snapshot()
+     }
+ 
++    @Synchronized fun hasQueuedMessages(): Boolean = account.items("outbox").length() > 0
++
+     private fun flushAlbum(next: JSONObject, batch: JSONArray) {
+         val items = batch.objects()
+         val sent = try {
+@@ -1571,17 +1589,20 @@ internal class MainClient(private val context: Context, slot: Int) {
+             if (error.status != 404 || error.code.isNotEmpty()) throw error
+             // The previous server can deliver each encrypted album item separately.
+             for (item in items) {
+-                confirmOutgoing(authorized("POST", "/v1/messages", item))
++                confirmOutgoing(item, authorized("POST", "/v1/messages", item))
+                 save()
+             }
+             return
+         }
+         check(sent.map { it.getString("client_id") } == items.map { it.getString("client_id") })
+-        sent.forEach(::confirmOutgoing)
++        items.zip(sent).forEach { (item, receipt) -> confirmOutgoing(item, receipt) }
+     }
+ 
+-    private fun confirmOutgoing(reply: JSONObject) {
+-        val local = peers.node(reply.getString("recipient")).node("history").getJSONObject(reply.getString("client_id"))
++    private fun confirmOutgoing(item: JSONObject, reply: JSONObject) {
++        check(isMatchingReceipt(item.getString("client_id"), item.getString("recipient"),
++            reply.getString("client_id"), reply.getString("recipient"), reply.getLong("seq")))
++        val local = peers.node(item.getString("recipient")).node("history").optJSONObject(item.getString("client_id"))
++            ?: return // A pre-upgrade local chat may already have been deleted.
+         local.put("seq", reply.getLong("seq")).put("time", reply.getLong("created_at")).put("pending", false)
+     }
+ 
+@@ -1614,7 +1635,12 @@ internal class MainClient(private val context: Context, slot: Int) {
+     }
+ 
+     @Synchronized fun delete(peer: String, message: Message, forEveryone: Boolean = true): AccountView {
+-        require(message.seq > 0 && (!forEveryone || message.mine))
++        if (message.rejected != 0 && !forEveryone) {
++            peers.node(peer).node("history").remove(message.id)
++            save()
++            return snapshot()
++        }
++        require(message.seq in 1 until LOCAL_MESSAGE_BASE && (!forEveryone || message.mine))
+         val path = if (forEveryone) "/v1/messages/${message.seq}" else "/v1/me/messages/${message.seq}"
+         authorized("DELETE", path)
+         if (!forEveryone) account.node("hidden_messages").put(message.seq.toString(), true)
+@@ -1808,8 +1834,7 @@ internal class MainClient(private val context: Context, slot: Int) {
+ 
+     @Synchronized fun pollMessages(): Pair<AccountView?, Boolean> {
+         ensureKeys()
+-        var changed = account.items("outbox").length() > 0
+-        flush()
++        var changed = false
+         var more = false
+         for (changes in listOf(false, true)) {
+             val cursor = if (changes) "edits_after" else "after"
+@@ -1947,8 +1972,8 @@ internal class MainClient(private val context: Context, slot: Int) {
+         val history=peers.keys().asSequence().associateWith {
+             peers.getJSONObject(it).node("history").keys().asSequence().mapNotNull { id ->
+                 val data=peers.getJSONObject(it).node("history").optJSONObject(id)
+-                data?.takeUnless { row -> account.node("hidden_messages").has(row.optLong("seq").toString()) }?.let { d -> Message(d.optLong("seq"), id, d.optString("text"), d.optLong("time"), d.optBoolean("mine"),
+-                    d.optInt("version",1),d.optBoolean("edited"),d.optBoolean("pending"), d.optJSONObject("media"), d.optLong("reply_to"), d.optString("forwarded_from")) }
++                data?.takeUnless { row -> account.node("hidden_messages").has(row.optLong("seq").toString()) }?.let { d -> Message(d.optLong("seq", d.optLong("local_id")), id, d.optString("text"), d.optLong("time"), d.optBoolean("mine"),
++                    d.optInt("version",1),d.optBoolean("edited"),d.optBoolean("pending"), d.optJSONObject("media"), d.optLong("reply_to"), d.optString("forwarded_from"), d.optInt("rejected")) }
+             }.sortedWith(compareBy<Message>{m->m.time}.thenBy{m->m.seq}).toList()
+         }
+         val drafts = account.node("drafts").let { saved ->
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+index b369122..817817b 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+@@ -110,6 +110,8 @@ class MainRelayClient internal constructor(
+                 lock.withLock {
+                     if (snapshot != null && networkType !is TdApi.NetworkTypeNone) {
+                         synced = syncStep {
++                            relay.deliverQueued()?.let { publish(it) }
++                            if (relay.hasQueuedMessages()) syncWake.trySend(Unit)
+                             val (view, more) = relay.pollMessages()
+                             if (view != null) publish(view)
+                             catchUp = more
+@@ -517,7 +519,18 @@ class MainRelayClient internal constructor(
+             // CreatePrivateChat can expose a composer before the peer appears in AccountView.chats.
+             // The repository consumes this event, not the SendMessage response.
+             if (old != null) {
++                val pendingById = prior.values.filter { it.mine && it.pending }.associateBy { it.id }
++                val replaced = mutableSetOf<Long>()
+                 for ((seq, message) in after) {
++                    val pending = if (message.mine && !message.pending) pendingById[message.id] else null
++                    if (pending != null) {
++                        val sent = view.messageFor(id, message, media)
++                        replaced += pending.seq
++                        if (message.rejected == 0) events.emit(TdApi.UpdateMessageSendSucceeded(sent, pending.seq))
++                        else events.emit(TdApi.UpdateMessageSendFailed(sent, pending.seq,
++                            TdApi.Error(message.rejected, "Сообщение отклонено")))
++                        continue
++                    }
+                     val previous = prior[seq]
+                     if (previous == null) {
+                         events.emit(TdApi.UpdateNewMessage(view.messageFor(id, message, media)))
+@@ -536,7 +549,7 @@ class MainRelayClient internal constructor(
+                         }
+                     }
+                 }
+-                val deleted = (prior.keys - after.keys).toLongArray()
++                val deleted = (prior.keys - after.keys - replaced).toLongArray()
+                 if (deleted.isNotEmpty()) events.emit(TdApi.UpdateDeleteMessages(id, deleted, true, false))
+             }
+         }
+@@ -1156,6 +1169,9 @@ class MainRelayClient internal constructor(
+             is TdApi.GetMessageProperties -> {
+                 val message = view.findMessage(function.chatId, function.messageId)
+                     ?: return TdApi.Error(404, "Сообщение недоступно")
++                if (message.pending || message.rejected != 0) return TdApi.MessageProperties().apply {
++                    canBeDeletedOnlyForSelf = message.rejected != 0
++                }
+                 TdApi.MessageProperties().apply {
+                     canBeReplied = true
+                     canBeEdited = message.mine && message.forwardedFrom.isBlank()
+@@ -1221,6 +1237,7 @@ class MainRelayClient internal constructor(
+                 val (sent, id) = sendContent(peer, function.inputMessageContent, reply)
+                     ?: return TdApi.Error(415, "Этот тип вложения недоступен")
+                 publish(sent)
++                syncWake.trySend(Unit)
+                 val message = sent.historyFor(function.chatId).firstOrNull { it.mine && it.id == id }
+                     ?: return TdApi.Error(503,"Отправка не подтверждена")
+                 sent.messageFor(function.chatId,message,media)
+@@ -1235,6 +1252,7 @@ class MainRelayClient internal constructor(
+                 val reply = (function.replyTo as? TdApi.InputMessageReplyToMessage)?.messageId ?: 0L
+                 val (album, ids) = relay.sendAlbum(peer, items, reply)
+                 publish(album)
++                syncWake.trySend(Unit)
+                 val byId = album.historyFor(function.chatId).filter { it.mine }.associateBy { it.id }
+                 val sent = ids.mapNotNull(byId::get)
+                 if (sent.size != items.size) return TdApi.Error(503, "Отправка вложений не подтверждена")
+@@ -1264,6 +1282,7 @@ class MainRelayClient internal constructor(
+                         relay.forwardMedia(target, message, if (function.removeCaption) "" else message.text, origin)
+                     }
+                     publish(current)
++                    syncWake.trySend(Unit)
+                     val forwarded = current.historyFor(function.chatId).firstOrNull { it.mine && it.id == id }
+                         ?: return TdApi.Error(503, "Пересылка не подтверждена")
+                     results += current.messageFor(function.chatId, forwarded, media)
+@@ -1357,6 +1376,7 @@ class MainRelayClient internal constructor(
+             is TdApi.DeleteChatHistory -> {
+                 val peer = view.handleFor(function.chatId) ?: return TdApi.Error(404, "Чат недоступен")
+                 if (function.revoke) return unsupported()
++                if (view.history[peer].orEmpty().any { it.pending }) return TdApi.Error(409, "Дождись завершения отправки.")
+                 publish(relay.deleteChat(peer, function.removeFromChatList))
+                 TdApi.Ok()
+             }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
+index e980a4f..c5d991c 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
+@@ -96,6 +96,10 @@ internal fun AccountView.messageFor(peer: Long, source: Message, media: MainRela
+     senderId = TdApi.MessageSenderUser(if (source.mine) me.id.toLong() else peer)
+     date = source.time.toInt()
+     isOutgoing = source.mine
++    if (source.pending) sendingState = TdApi.MessageSendingStatePending(0)
++    if (source.rejected != 0) sendingState = TdApi.MessageSendingStateFailed(
++        TdApi.Error(source.rejected, "Сообщение отклонено"), false, false, false, false, 0, 0.0,
++    )
+     isPinned = chatDetails?.let { it.pin == source.seq && it.peer == handleFor(peer) } == true
+     editDate = if (source.edited) date else 0
+     canBeSaved = true
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatDelivery.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatDelivery.kt
+new file mode 100644
+index 0000000..cbd704b
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatDelivery.kt
+@@ -0,0 +1,15 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++// Temporary ids sort above server sequences in Pingogram's HistoryCache.
++// Never write one into a read cursor, a reply, or the wire payload.
++internal const val LOCAL_MESSAGE_BASE = 1L shl 60
++
++internal fun nextLocalMessageId(previous: Long): Long =
++    maxOf(LOCAL_MESSAGE_BASE, previous) + 1L
++
++internal fun isMatchingReceipt(
++    clientId: String, peer: String, receivedId: String, recipient: String, sequence: Long,
++): Boolean = sequence in 1 until LOCAL_MESSAGE_BASE && clientId == receivedId && peer == recipient
++
++internal fun terminalRejection(status: Int, code: String): Boolean =
++    code.isNotBlank() && status in setOf(400, 403, 404, 409, 413, 422)
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatDeliveryTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatDeliveryTest.kt
+new file mode 100644
+index 0000000..edafeab
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatDeliveryTest.kt
+@@ -0,0 +1,26 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import org.junit.jupiter.api.Assertions.assertFalse
++import org.junit.jupiter.api.Assertions.assertTrue
++import org.junit.jupiter.api.Test
++
++class YeChatDeliveryTest {
++    @Test fun onlyAcceptMatchingPositiveServerReceipts() {
++        val temp = nextLocalMessageId(0)
++        assertTrue(nextLocalMessageId(temp) > temp)
++        assertTrue(isMatchingReceipt("a", "peer", "a", "peer", 7))
++        assertFalse(isMatchingReceipt("a", "peer", "a", "other", 7))
++        assertFalse(isMatchingReceipt("a", "peer", "b", "peer", 7))
++        assertFalse(isMatchingReceipt("a", "peer", "a", "peer", temp))
++        assertFalse(isMatchingReceipt("a", "peer", "a", "peer", 0))
++    }
++
++    @Test fun transientFailureKeepsTheOriginalEnvelope() {
++        for (status in listOf(401, 408, 429, 500, 502, 503, 504)) {
++            assertFalse(terminalRejection(status, "temporary"))
++        }
++        assertFalse(terminalRejection(404, ""))
++        assertTrue(terminalRejection(409, "peer_key_changed"))
++        assertTrue(terminalRejection(403, "new_chat_privacy"))
++    }
++}
