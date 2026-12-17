@@ -1,0 +1,222 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+index a2a5488..4ddcb25 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+@@ -275,12 +275,12 @@ private fun ProfileCardScreen(
+         repeat(3) { attempt ->
+             try {
+                 val current = relay.readUsernameAppearanceState(person.publicUsername)
+-                val state = if (current.eligibility == UsernameAppearanceEligibility.Ineligible &&
++                val state = if ((current.eligibility != UsernameAppearanceEligibility.Eligible || !current.options.isEligible) &&
+                     person.appearanceSources != null) {
+                     var matched = current
+                     for (source in person.publicUsernames.filter { it != person.publicUsername }) {
+                         val candidate = relay.readUsernameAppearanceState(person.publicUsername, source)
+-                        if (candidate.eligibility == UsernameAppearanceEligibility.Eligible) {
++                        if (candidate.eligibility == UsernameAppearanceEligibility.Eligible && candidate.options.isEligible) {
+                             matched = candidate
+                             break
+                         }
+@@ -288,9 +288,10 @@ private fun ProfileCardScreen(
+                     }
+                     matched
+                 } else current
+-                checkedOptions = state.options.takeIf { state.eligibility == UsernameAppearanceEligibility.Eligible }
++                checkedOptions = state.options.takeIf { it.isEligible && state.eligibility == UsernameAppearanceEligibility.Eligible }
+                 checkedSource = state.source
+-                checkedEligibility = state.eligibility
++                checkedEligibility = if (state.eligibility == UsernameAppearanceEligibility.Eligible && checkedOptions == null)
++                    UsernameAppearanceEligibility.Unknown else state.eligibility
+                 if (checkedEligibility != UsernameAppearanceEligibility.Unknown) return@LaunchedEffect
+             } catch (cancelled: CancellationException) {
+                 throw cancelled
+@@ -539,7 +540,7 @@ private fun ProfileCardScreen(
+             if (showAppearance) {
+                 ProfileButton("Оформление юзернейма", !busy, primary = true) { appearanceOpen = true }
+             } else if (allowedAppearanceTarget && appearanceCheckFailed) {
+-                ProfileButton("Повторить проверку юзернейма", !busy) {
++                ProfileButton("Загрузить оформление ещё раз", !busy) {
+                     appearanceCheckFailed = false
+                     appearanceRetry++
+                 }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/UsernameAppearance.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/UsernameAppearance.kt
+index 3617dd5..e061c45 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/UsernameAppearance.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/UsernameAppearance.kt
+@@ -176,7 +176,9 @@ internal fun UsernameAppearanceScreen(
+ 
+     fun loadSelectedSource() = action {
+         val requested = selectedSource?.takeIf { hasSources }
+-        options = relay.readUsernameAppearanceState(person.publicUsername, requested).options
++        val state = relay.readUsernameAppearanceState(person.publicUsername, requested)
++        check(state.eligibility != UsernameAppearanceEligibility.Unknown)
++        options = state.options.takeIf { state.eligibility == UsernameAppearanceEligibility.Eligible && it.isEligible }
+     }
+ 
+     fun selectSource(username: String) {
+@@ -251,7 +253,7 @@ internal fun UsernameAppearanceScreen(
+                             Modifier.padding(horizontal = space.large, vertical = space.medium),
+                             style = MaterialTheme.typography.bodyMedium,
+                         )
+-                    } else if (choices?.custom != true) {
++                    } else if (choices?.custom != true && !error) {
+                         Text(
+                             if (busy) "Загружаю палитры…" else "Нет доступных палитр",
+                             Modifier.padding(space.large), style = MaterialTheme.typography.bodyMedium,
+@@ -291,17 +293,18 @@ internal fun UsernameAppearanceScreen(
+             choices.portraitDetails?.let { PortraitDetailsButton(it) }
+         }
+         if (error) {
+-            Text("Не удалось загрузить или сохранить оформление.", color = MaterialTheme.colorScheme.error)
++            Text(if (options == null) "Не удалось загрузить палитры." else "Оформление не сохранено. Повтори попытку.",
++                color = MaterialTheme.colorScheme.error)
+             if (options == null) FilledTonalButton(::loadSelectedSource,
+                 modifier = Modifier.fillMaxWidth(), shapes = ButtonDefaults.shapes(), enabled = !busy) { Text("Повторить") }
+         }
+         AuthPrimaryButton(
+-            text = "Сохранить", onClick = { action {
++            text = if (error && options != null) "Повторить сохранение" else "Сохранить", onClick = { action {
+                 onSaved(relay.setUsernameAppearance(
+                     person.username, preview, portrait, contrast.ordinal, selectedSource?.takeIf { hasSources },
+                 ))
+             } },
+-            modifier = Modifier.fillMaxWidth(), enabled = !busy && canSave, inProgress = busy, hero = true,
++            modifier = Modifier.fillMaxWidth(), enabled = !busy && canSave, inProgress = busy && choices != null, hero = true,
+         )
+         if (person.usernameColors.isNotEmpty() || person.styledPortrait) {
+             FilledTonalButton(
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatUsernameManager.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatUsernameManager.kt
+index 5672495..37e8d52 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatUsernameManager.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatUsernameManager.kt
+@@ -360,9 +360,9 @@ private fun EditYeChatAlias(
+     val normalized = normalizedYeChatUsername(value)
+     val valid = publicUsernamePattern.matches(normalized)
+     val unused = normalized !in used
+-    var available by remember(normalized) { mutableStateOf<Boolean?>(null) }
+-    var networkError by remember(normalized) { mutableStateOf(false) }
+-    LaunchedEffect(normalized, used) {
++    var available by remember(normalized, used, previouslyOwned) { mutableStateOf<Boolean?>(null) }
++    var networkError by remember(normalized, used, previouslyOwned) { mutableStateOf(false) }
++    LaunchedEffect(normalized, used, previouslyOwned) {
+         if (valid && unused) {
+             if (normalized in previouslyOwned) available = true
+             else {
+@@ -382,8 +382,8 @@ private fun EditYeChatAlias(
+         !valid -> FieldMessage("От 3 до 32 символов: латиница, цифры и _.", true)
+         !unused -> FieldMessage("Этот юзернейм уже в списке.", true)
+         available == false -> FieldMessage("Юзернейм занят.", true)
+-        available == true -> FieldMessage("Занятость подтвердится при сохранении.", false)
+-        networkError -> FieldMessage("Проверка недоступна. Проверим при сохранении.", false)
++        available == true -> FieldMessage("Можно добавить. Сохрани изменения в списке.", false)
++        networkError -> FieldMessage("Пока нет ответа. Можно добавить в список и попробовать сохранить.", false)
+         else -> FieldMessage("Проверяю…", false)
+     }
+     AlertDialog(
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+index 63d32dd..cdeac2c 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+@@ -626,6 +626,8 @@ class MainRelayClient internal constructor(
+                 }
+             } catch (cancelled: CancellationException) {
+                 throw cancelled
++            } catch (failure: Failure) {
++                TdResult.Failure(TdError(failure.status, failure.message))
+             } catch (_: Exception) {
+                 TdResult.Failure(TdError(503, "Поиск GIF недоступен. Попробуй ещё раз."))
+             }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatGifAvailability.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatGifAvailability.kt
+new file mode 100644
+index 0000000..60a924b
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatGifAvailability.kt
+@@ -0,0 +1,8 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++// Empty catalog is a valid search result. Failure to load any of its files is retryable.
++internal fun requireGifAvailability(catalog: Int?, local: Int, remote: Int) {
++    if (local == 0 && remote == 0 && catalog != 0) {
++        throw Failure(if (catalog == null) 503 else 502, "gif_unavailable", "Не удалось загрузить GIF. Повтори поиск.")
++    }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatGifSearch.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatGifSearch.kt
+index 486e850..e8519ee 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatGifSearch.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatGifSearch.kt
+@@ -68,10 +68,10 @@ internal object YeChatGifSearch {
+         val answer = optional {
+             val one = fetchCatalog(queries.first(), token)
+             if (one.isEmpty() && queries.size > 1) fetchCatalog(queries[1], token) else one
+-        }.orEmpty()
++        }
+         val remote = ArrayList<Ready>()
+         var total = 0
+-        for (batch in answer.take(6).chunked(3)) {
++        for (batch in answer.orEmpty().take(6).chunked(3)) {
+             val network = batch.map { id -> async { optional { remote(id, token) } } }
+             for (result in network) {
+                 val gif = result.await() ?: continue
+@@ -82,12 +82,13 @@ internal object YeChatGifSearch {
+                 }
+             }
+         }
++        requireGifAvailability(answer?.size, local.size, remote.size)
+         (if (remote.isEmpty()) local else remote + local.take(2)).distinctBy(Ready::key).take(8)
+     }
+ 
+     private fun fetchCatalog(query: String, token: String): List<String> {
+         val rows = callWire("POST", "/v1/gifs/search", token, JSONObject().put("query", query))
+-            .optJSONArray("results") ?: return emptyList()
++            .getJSONArray("results")
+         return (0 until rows.length().coerceAtMost(10))
+             .mapNotNull { rows.optJSONObject(it)?.optString("id")?.takeIf(safeId::matches) }.distinct()
+     }
+@@ -120,6 +121,7 @@ internal object YeChatGifSearch {
+             val animation = TdApi.Animation(0, row.width, row.height, "GIF.gif", "image/gif", false, null, thumb, file)
+             TdApi.InlineQueryResultAnimation(file.id.toString(), animation, "GIF")
+         }.toTypedArray()
++        requireGifAvailability(results.size, 0, animations.size)
+         return TdApi.InlineQueryResults(0L, null, animations, "")
+     }
+ 
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatMediaPolicyTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatMediaPolicyTest.kt
+new file mode 100644
+index 0000000..4a2ecc2
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatMediaPolicyTest.kt
+@@ -0,0 +1,34 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import org.junit.jupiter.api.Assertions.*
++import org.junit.jupiter.api.Test
++
++class YeChatMediaPolicyTest {
++    @Test fun noResultsAreDifferentFromOutageOrBadDownloads() {
++        requireGifAvailability(0, 0, 0)
++        requireGifAvailability(null, 1, 0)
++        requireGifAvailability(2, 0, 1)
++        assertEquals(503, assertThrows(Failure::class.java) { requireGifAvailability(null, 0, 0) }.status)
++        assertEquals(502, assertThrows(Failure::class.java) { requireGifAvailability(2, 0, 0) }.status)
++    }
++
++    @Test fun onlyFreshRenderedSoundEndsReconnect() {
++        val c = YeChatCallReconnect()
++        c.disrupted(500)
++        c.disrupted(600)
++        assertFalse(c.rendered(499))
++        assertTrue(c.expired(500 + mediaRetryBudgetMs))
++        assertTrue(c.rendered(800))
++        assertFalse(c.reconnecting)
++        assertEquals(0L, c.nextDelay(0))
++    }
++
++    @Test fun audioFrameRoundTrip() {
++        val key = ByteArray(32) { it.toByte() }
++        val pcm = ByteArray(pcmFrameBytes) { (it % 29).toByte() }
++        val frame = YeChatAudioFrames(key, "unit").seal(pcm)
++        val receiver = YeChatAudioFrames(key, "unit")
++        assertArrayEquals(pcm, receiver.open(frame))
++        assertNull(receiver.open(frame))
++    }
++}
