@@ -1,0 +1,28 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/YeStudio.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/YeStudio.kt
+index a885946..bdfe2cf 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/YeStudio.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/YeStudio.kt
+@@ -182,7 +182,10 @@ private fun Studio(start: StudioStart, relay: MainRelayClient, create: () -> Uni
+                                     Image(poster.asImageBitmap(),"Начало фрагмента",frame)
+                                     Text(String.format(Locale.getDefault(),"%.1f – %.1f с · до 8 с",
+                                         selection.start / 1000, selection.endInclusive / 1000))
+-                                    RangeSlider(value = selection, onValueChange = { value ->
++                                    val trim = remember(clip) {
++                                        RangeSliderState(selection.start,selection.endInclusive,trackRange = 0f..clip.duration.toFloat())
++                                    }
++                                    RangeSlider(state = trim, onValueChange = { value ->
+                                         val limit = clip.duration.toFloat()
+                                         selection = if (value.start != selection.start) {
+                                             val a = value.start.coerceAtMost(limit-200)
+@@ -191,7 +194,10 @@ private fun Studio(start: StudioStart, relay: MainRelayClient, create: () -> Uni
+                                             val b = value.endInclusive.coerceAtLeast(200f)
+                                             value.start.coerceIn(maxOf(0f,b-8000),b-200)..b
+                                         }
+-                                    },valueRange = 0f..clip.duration.toFloat())
++                                        trim.endValue = selection.endInclusive
++                                        trim.startValue = selection.start
++                                        trim.endValue = selection.endInclusive
++                                    })
+                                 }
+                                 draft.photos.isNotEmpty() -> {
+                                     Text("Порядок кадров")
