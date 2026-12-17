@@ -1,0 +1,1266 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/YeStudio.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/YeStudio.kt
+new file mode 100644
+index 0000000..2c3f803
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/YeStudio.kt
+@@ -0,0 +1,317 @@
++@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
++package dev.kyralabs.pingogram
++
++import android.net.Uri
++import android.widget.Toast
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts.OpenMultipleDocuments
++import androidx.compose.foundation.Image
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.lazy.LazyRow
++import androidx.compose.foundation.lazy.itemsIndexed
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.foundation.text.KeyboardOptions
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.asImageBitmap
++import androidx.compose.ui.layout.ContentScale
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.text.input.KeyboardType
++import androidx.compose.ui.text.input.PasswordVisualTransformation
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.window.SecureFlagPolicy
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import coil3.compose.AsyncImage
++import dev.kyralabs.pingogram.core.tdlib.AuthState
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
++import dev.kyralabs.pingogram.core.tdlib.main.YeTelegramPacks
++import dev.kyralabs.pingogram.core.ui.component.PingogramBottomSheet
++import dev.kyralabs.pingogram.core.ui.component.StudioPage
++import dev.kyralabs.pingogram.core.ui.component.StudioStart
++import dev.kyralabs.pingogram.navigation.activeMainRelay
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.Job
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import java.util.Locale
++
++@Composable
++internal fun rememberYeStudio(create: () -> Unit): (StudioStart) -> Unit {
++    var request by remember { mutableStateOf<StudioStart?>(null) }
++    request?.let { start ->
++        val relay = activeMainRelay()
++        if (relay != null) {
++            val state by relay.authState.collectAsStateWithLifecycle()
++            if (state == AuthState.Ready) key(relay,start) {
++                Studio(start, relay, create) { request = null }
++            } else LaunchedEffect(state) { request = null }
++        }
++    }
++    return remember { { start -> request = start } }
++}
++
++@Composable
++private fun Studio(start: StudioStart, relay: MainRelayClient, create: () -> Unit, close: () -> Unit) {
++    val context = LocalContext.current
++    val scope = rememberCoroutineScope()
++    var page by remember { mutableStateOf(start.page) }
++    var draft by remember { mutableStateOf(YeDraft()) }
++    var link by remember { mutableStateOf(start.link) }
++    var token by remember { mutableStateOf("") }
++    var title by remember { mutableStateOf("") }
++    var progress by remember { mutableStateOf("") }
++    var error by remember { mutableStateOf("") }
++    var job by remember { mutableStateOf<Job?>(null) }
++    var owner by remember { mutableLongStateOf(0L) }
++    var speed by remember { mutableFloatStateOf(1f) }
++    var selection by remember { mutableStateOf(0f..1f) }
++    var saving by remember { mutableStateOf(false) }
++    val busy = job != null
++    val gif = page == StudioPage.Gif
++    val canEncode = draft.clip != null || draft.photos.isNotEmpty()
++    val hasPack = draft.stickers.isNotEmpty()
++    val ready = draft.gif != null || hasPack
++    val scroll = rememberScrollState()
++    LaunchedEffect(relay) { owner = relay.studioOwner() }
++    fun reset(next: StudioPage) {
++        draft = YeDraft()
++        page = next
++        title = ""
++        error = ""
++        token = ""
++        speed = 1f
++        scope.launch { scroll.scrollTo(0) }
++    }
++    fun task(label: String, work: suspend () -> Unit) {
++        if (job != null) return
++        error = ""
++        progress = label
++        job = scope.launch(start = kotlinx.coroutines.CoroutineStart.LAZY) {
++            try {
++                work()
++                scroll.scrollTo(0)
++            } catch (cancelled: CancellationException) {
++                throw cancelled
++            } catch (e: Exception) {
++                error = e.message?.takeIf { it.isNotBlank() && it.first() in 'А'..'Я' && it.length <= 160 &&
++                    !it.contains("://") && (token.isEmpty() || !it.contains(token)) }
++                    ?: "Не удалось открыть или сохранить файл. Проверь формат и повтори."
++                scroll.scrollTo(0)
++            } finally {
++                saving = false
++                job = null
++            }
++        }
++        job?.start()
++    }
++    fun load(files: List<String>, asGif: Boolean) {
++        if (files.isEmpty()) return
++        task("Подготовка") {
++            val result = withContext(Dispatchers.IO) { context.readStudio(files,asGif) { progress = it } }
++            reset(if (asGif) StudioPage.Gif else StudioPage.Stickers)
++            draft = result
++            result.clip?.let { selection = 0f..minOf(8000,it.duration).toFloat() }
++        }
++    }
++    val picker = rememberLauncherForActivityResult(OpenMultipleDocuments()) { files ->
++        load(files.map { it.toString() },gif)
++    }
++    val state = rememberBottomSheetState(SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden,SheetValue.Expanded))
++    PingogramBottomSheet(
++        onDismissRequest = { if (!saving) { job?.cancel(); close() } },
++        sheetState = state,
++        properties = ModalBottomSheetProperties(securePolicy = if (page == StudioPage.Telegram)
++            SecureFlagPolicy.SecureOn else SecureFlagPolicy.Inherit),
++    ) {
++        Column(Modifier.fillMaxWidth().imePadding().padding(horizontal = 20.dp).padding(bottom = 14.dp),
++            verticalArrangement = Arrangement.spacedBy(12.dp)) {
++            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
++                Text(when(page) {
++                    StudioPage.Gif -> "Новая GIF"
++                    StudioPage.Telegram -> "Из Telegram"
++                    StudioPage.Shared -> "Что создать?"
++                    StudioPage.Stickers -> "Стикеры"
++                },Modifier.weight(1f),style = MaterialTheme.typography.headlineSmall)
++                TextButton(enabled = !saving,onClick = {
++                    if (busy) job?.cancel()
++                    else if (ready || canEncode) reset(page)
++                    else if (page == StudioPage.Telegram && start.page != page) reset(StudioPage.Stickers)
++                    else close()
++                }) { Text(if (busy) "Отмена" else if (ready || canEncode || page != start.page) "Назад" else "Закрыть") }
++            }
++            if (error.isNotBlank()) Text(error,color = MaterialTheme.colorScheme.error,style = MaterialTheme.typography.bodyMedium)
++            if (busy) {
++                LinearProgressIndicator(Modifier.fillMaxWidth())
++                Text(progress,style = MaterialTheme.typography.bodyLarge)
++            } else {
++                Column(Modifier.weight(1f,fill = false).fillMaxWidth().verticalScroll(scroll),
++                    verticalArrangement = Arrangement.spacedBy(12.dp)) {
++                    when {
++                        gif -> {
++                            val preview = draft.gif
++                            val clip = draft.clip
++                            val frame = Modifier.fillMaxWidth().height(204.dp).clip(MaterialTheme.shapes.extraLarge)
++                            when {
++                                preview != null -> {
++                                    AsyncImage(preview,"Предпросмотр GIF",frame,contentScale = ContentScale.Fit)
++                                    Text(String.format(Locale.getDefault(),"%.1f МБ · без звука",preview.size/1048576f))
++                                }
++                                clip != null -> {
++                                    Image(clip.poster.asImageBitmap(),"Кадр из видео",frame)
++                                    Text(String.format(Locale.getDefault(),"%.1f – %.1f с · до 8 с",
++                                        selection.start / 1000, selection.endInclusive / 1000))
++                                    RangeSlider(value = selection, onValueChange = { value ->
++                                        val limit = clip.duration.toFloat()
++                                        selection = if (value.start != selection.start) {
++                                            val a = value.start.coerceAtMost(limit-200)
++                                            a..value.endInclusive.coerceIn(a+200,minOf(limit,a+8000))
++                                        } else {
++                                            val b = value.endInclusive.coerceAtLeast(200f)
++                                            value.start.coerceIn(maxOf(0f,b-8000),b-200)..b
++                                        }
++                                    },valueRange = 0f..clip.duration.toFloat())
++                                }
++                                draft.photos.isNotEmpty() -> {
++                                    Text("Порядок кадров")
++                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
++                                        itemsIndexed(draft.photos) { i, uri ->
++                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
++                                                AsyncImage(uri,"Кадр ${i+1}",Modifier.size(88.dp).clip(MaterialTheme.shapes.medium),
++                                                    contentScale = ContentScale.Crop)
++                                                TextButton(enabled = i>0,onClick = {
++                                                    val items = draft.photos.toMutableList()
++                                                    items.add(i-1,items.removeAt(i))
++                                                    draft = draft.copy(photos = items)
++                                                }) { Text(if (i==0) "Первый" else "Левее") }
++                                            }
++                                        }
++                                    }
++                                }
++                                else -> {
++                                    StudioOption("Выбрать видео или GIF","Видео из Telegram или галереи, готовый GIF") {
++                                        picker.launch(arrayOf("video/*","image/gif"))
++                                    }
++                                    StudioOption("Собрать из фотографий","От 2 до 30 кадров в выбранном порядке") {
++                                        picker.launch(arrayOf("image/*"))
++                                    }
++                                    Text("Из Telegram можно отправить файл через «Поделиться» → yeчат.",
++                                        style = MaterialTheme.typography.bodyMedium)
++                                }
++                            }
++                            if (canEncode && preview == null) {
++                                Text("Скорость",style = MaterialTheme.typography.titleMedium)
++                                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                                    items(4) { i ->
++                                        val rate = listOf(0.5f,1f,1.5f,2f)[i]
++                                        FilterChip(selected = speed == rate,onClick = { speed = rate },
++                                            label = { Text(listOf("0,5×","1×","1,5×","2×")[i]) })
++                                    }
++                                }
++                            }
++                        }
++                        hasPack -> {
++                            Text("Стикеров · ${draft.stickers.size}",style = MaterialTheme.typography.titleMedium)
++                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                                itemsIndexed(draft.stickers) { i, item ->
++                                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
++                                        Surface(shape = MaterialTheme.shapes.large,color = MaterialTheme.colorScheme.surfaceContainerHigh) {
++                                            val kind = item.first.firstOrNull()?.toInt()
++                                            if (kind == 31 || kind == 26) {
++                                                Box(Modifier.size(96.dp),contentAlignment = Alignment.Center) {
++                                                    Text(item.second + if (kind == 31) " TGS" else " WebM")
++                                                }
++                                            } else AsyncImage(item.first,"Стикер ${i+1}",Modifier.size(96.dp).padding(6.dp))
++                                        }
++                                        if (draft.stickers.size>1) TextButton(onClick = {
++                                            draft = draft.copy(stickers = draft.stickers.filterIndexed { k,_ -> k != i })
++                                        }) { Text("Убрать") }
++                                    }
++                                }
++                            }
++                            OutlinedTextField(title,{ title = it.take(64) },Modifier.fillMaxWidth(),
++                                label = { Text("Название набора") },singleLine = true)
++                        }
++                        page == StudioPage.Telegram -> {
++                            OutlinedTextField(link,{ link = it.take(180) },Modifier.fillMaxWidth(),singleLine = true,
++                                label = { Text("Ссылка на набор") },placeholder = { Text("https://t.me/addstickers/…") })
++                            if (link.isEmpty()) TextButton(onClick = { link = "https://t.me/addstickers/Animals" }) { Text("Пример · Just zoo it!") }
++                            OutlinedTextField(token,{ token = it.trim().take(100) },Modifier.fillMaxWidth(),singleLine = true,
++                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
++                                visualTransformation = PasswordVisualTransformation(), label = { Text("Токен отдельного бота") })
++                            Text("Создай отдельного бота через @BotFather → /newbot. Токен нужен только для загрузки из Telegram и не сохраняется.",
++                                style = MaterialTheme.typography.bodyMedium)
++                            TextButton(onClick = {
++                                runCatching { context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,Uri.parse("https://t.me/BotFather"))) }
++                                    .onFailure { error = "Открой @BotFather в Telegram." }
++                            }) { Text("Открыть BotFather") }
++                            TextButton(onClick = { reset(StudioPage.Stickers) }) { Text("Без токена · импорт файлов") }
++                        }
++                        page == StudioPage.Shared -> {
++                            StudioOption("В коллекцию GIF","Видео, GIF или серия фото") { load(start.files,true) }
++                            StudioOption("В набор стикеров","Изображения, TGS, WebM или ZIP") { load(start.files,false) }
++                        }
++                        else -> {
++                            StudioOption("Создать стикер","Открыть редактор рисунков и фотографий") { close(); create() }
++                            StudioOption("Из файлов или ZIP","Собрать набор из WebP, TGS, WebM, PNG или JPEG") {
++                                picker.launch(arrayOf("*/*"))
++                            }
++                            StudioOption("Из Telegram","Загрузить набор по ссылке через своего бота") { reset(StudioPage.Telegram) }
++                            StudioOption("Создать GIF","Видео, GIF или серия фото") { reset(StudioPage.Gif) }
++                        }
++                    }
++                }
++                when {
++                    ready -> {
++                        if (canEncode) TextButton(onClick = { draft = draft.copy(gif = null) }) { Text("Изменить параметры") }
++                        Button(
++                            enabled = owner > 0 && (gif || title.isNotBlank()), modifier = Modifier.fillMaxWidth(),
++                            onClick = {
++                                saving = true
++                                task("Сохранение") {
++                                    if (gif) relay.saveStudioGif(owner,requireNotNull(draft.gif))
++                                    else relay.saveStudioPack(owner,title,draft.stickers)
++                                    Toast.makeText(context,if (gif) "Сохранено в GIF" else "Набор добавлен в стикеры",Toast.LENGTH_SHORT).show()
++                                    close()
++                                }
++                            },
++                        ) { Text(if (gif) "Сохранить в GIF" else "Добавить набор") }
++                    }
++                    canEncode -> Button(modifier = Modifier.fillMaxWidth(),onClick = {
++                        task("Создание GIF") {
++                            val bytes = withContext(Dispatchers.Default) {
++                                context.encodeStudio(draft,selection.start.toInt(),selection.endInclusive.toInt(),speed) { progress = it }
++                            }
++                            draft = draft.copy(gif = bytes)
++                        }
++                    }) { Text("Предпросмотр GIF") }
++                    page == StudioPage.Telegram -> Button(modifier = Modifier.fillMaxWidth(),enabled = token.isNotBlank() && link.isNotBlank(),onClick = {
++                        task("Загрузка набора") {
++                            val result = withContext(Dispatchers.IO) {
++                                YeTelegramPacks.download(link,token) { done,total -> progress = "Стикер $done из $total" }
++                            }
++                            token = ""
++                            title = result.first
++                            draft = YeDraft(stickers = result.second)
++                        }
++                    }) { Text("Загрузить набор") }
++                }
++            }
++        }
++    }
++}
++
++@Composable
++private fun StudioOption(title: String, description: String, onClick: () -> Unit) {
++    Surface(onClick = onClick, modifier = Modifier.fillMaxWidth(), shape = MaterialTheme.shapes.large,
++        color = MaterialTheme.colorScheme.surfaceContainerHigh) {
++        Column(Modifier.padding(16.dp),verticalArrangement = Arrangement.spacedBy(3.dp)) {
++            Text(title,style = MaterialTheme.typography.titleMedium)
++            Text(description,style = MaterialTheme.typography.bodyMedium,color = MaterialTheme.colorScheme.onSurfaceVariant)
++        }
++    }
++}
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/YeStudioTools.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/YeStudioTools.kt
+new file mode 100644
+index 0000000..7e8984d
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/YeStudioTools.kt
+@@ -0,0 +1,180 @@
++@file:Suppress("DEPRECATION")
++package dev.kyralabs.pingogram
++
++import android.content.Context
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.graphics.Canvas
++import android.graphics.Color
++import android.graphics.Paint
++import android.graphics.RectF
++import android.media.MediaMetadataRetriever
++import android.net.Uri
++import android.os.Build
++import dev.kyralabs.pingogram.core.tdlib.main.YeGifEncoder
++import dev.kyralabs.pingogram.core.tdlib.main.studioBytes
++import java.io.ByteArrayOutputStream
++import java.io.InputStream
++import java.util.zip.ZipInputStream
++import kotlin.math.roundToInt
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.ensureActive
++
++internal data class YeClip(val uri: Uri,val duration: Int,val poster: Bitmap)
++internal data class YeDraft(
++    val stickers: List<Pair<ByteArray,String>> = emptyList(),
++    val gif: ByteArray? = null,
++    val clip: YeClip? = null,
++    val photos: List<Uri> = emptyList(),
++    val title: String = "",
++)
++
++private fun Context.stream(uri: Uri): InputStream {
++    require(uri.scheme == "content")
++    return requireNotNull(contentResolver.openInputStream(uri)) { "Файл недоступен. Выбери его заново." }
++}
++
++private fun bitmap(bytes: ByteArray): Bitmap {
++    val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
++    BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)
++    require(opts.outWidth in 1..16000 && opts.outHeight in 1..16000) { "Не удалось открыть изображение." }
++    opts.inJustDecodeBounds = false
++    while (maxOf(opts.outWidth, opts.outHeight) / opts.inSampleSize.coerceAtLeast(1) > 1024) {
++        opts.inSampleSize = opts.inSampleSize.coerceAtLeast(1) * 2
++    }
++    return requireNotNull(BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)) { "Повреждённое изображение." }
++}
++
++private fun stickerBytes(bytes: ByteArray): ByteArray {
++    if (bytes.size in 20..524288 && (bytes[0].toInt() in listOf(26,31) ||
++            bytes.copyOfRange(8,12).decodeToString() == "WEBP")) {
++        if (bytes[0].toInt() in listOf(26,31)) return bytes
++        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
++        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
++        if (bounds.outWidth in 1..512 && bounds.outHeight in 1..512) return bytes
++    }
++    val raw = bitmap(bytes)
++    val ratio = minOf(1f, 512f / maxOf(raw.width,raw.height))
++    val scaled = Bitmap.createScaledBitmap(raw,(raw.width*ratio).roundToInt().coerceAtLeast(1),
++        (raw.height*ratio).roundToInt().coerceAtLeast(1), true)
++    try {
++        val out = ByteArrayOutputStream()
++        check(scaled.compress(Bitmap.CompressFormat.WEBP,92,out))
++        return out.toByteArray()
++    } finally {
++        if (scaled !== raw) scaled.recycle()
++        raw.recycle()
++    }
++}
++
++private fun MediaMetadataRetriever.frame(at: Long): Bitmap {
++    val mode = MediaMetadataRetriever.OPTION_CLOSEST
++    return requireNotNull(if (Build.VERSION.SDK_INT >= 27) getScaledFrameAtTime(at,mode,512,512)
++        else getFrameAtTime(at,mode)) { "Не удалось прочитать кадр видео." }
++}
++
++internal suspend fun Context.readStudio(files: List<String>, asGif: Boolean, progress: (String) -> Unit): YeDraft {
++    val uris = files.distinct().map { Uri.parse(it).also { uri -> require(uri.scheme == "content") } }
++    require(uris.size in 1..120) { "Выбери от 1 до 120 файлов." }
++    val first = uris.first()
++    if (asGif) {
++        if (uris.size > 1) {
++            require(uris.size <= 30) { "Выбери не больше 30 фото." }
++            return YeDraft(photos = uris)
++        }
++        val header = stream(first).use { it.read() }
++        if (header == 71) {
++            val bytes = stream(first).use { it.studioBytes(12 shl 20) }
++            require(bytes.size >= 16 && bytes.copyOfRange(0,3).decodeToString() == "GIF")
++            return YeDraft(gif = bytes)
++        }
++        val reader = MediaMetadataRetriever()
++        try {
++            reader.setDataSource(this,first)
++            val ms = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toIntOrNull() ?: 0
++            require(ms >= 200 && reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_HAS_VIDEO) == "yes") {
++                "Выбери видео, готовый GIF или несколько фотографий."
++            }
++            return YeDraft(clip = YeClip(first,ms,reader.frame(0)))
++        } finally { reader.release() }
++    }
++    val result = mutableListOf<Pair<ByteArray,String>>()
++    var total = 0
++    var inflated = 0L
++    fun append(bytes: ByteArray) {
++        require(result.size < 120) { "В наборе может быть до 120 стикеров." }
++        val data = stickerBytes(bytes)
++        total += data.size
++        require(total <= 32 shl 20) { "Набор больше 32 МБ." }
++        result += data to "✨"
++    }
++    for (uri in uris) {
++        currentCoroutineContext().ensureActive()
++        val zip = stream(uri).use { it.read() == 80 && it.read() == 75 }
++        if (!zip) {
++            progress("Подготовка · ${result.size+1} из ${uris.size}")
++            append(stream(uri).use { it.studioBytes(16 shl 20) })
++        } else {
++            // Read only. No path from the archive is ever used to create a file.
++            ZipInputStream(stream(uri).buffered()).use { input ->
++                var entries = 0
++                while (true) {
++                    currentCoroutineContext().ensureActive()
++                    val entry = input.nextEntry ?: break
++                    require(++entries <= 300)
++                    val data = input.studioBytes(8 shl 20)
++                    inflated += data.size
++                    require(inflated <= 64L * 1024 * 1024) { "Слишком большой архив." }
++                    if (entry.isDirectory || entry.name.startsWith("__MACOSX/")) continue
++                    if (entry.name.substringAfterLast('.').lowercase() in listOf("tgs","webp","webm","png","jpg","jpeg")) {
++                        progress("Распаковка · ${result.size+1}")
++                        append(data)
++                    }
++                }
++            }
++        }
++    }
++    require(result.isNotEmpty()) { "В архиве нет стикеров." }
++    return YeDraft(stickers = result)
++}
++
++internal suspend fun Context.encodeStudio(draft: YeDraft, start: Int, end: Int, speed: Float, progress: (String) -> Unit): ByteArray {
++    val clip = draft.clip
++    val frames = if (clip == null) draft.photos.size else ((end-start)/100).coerceIn(2,80)
++    require(frames in 2..80)
++    val delay = ((if (clip == null) 50f else 10f) / speed).roundToInt()
++    val reader = if (clip == null) null else MediaMetadataRetriever()
++    try {
++        if (clip != null) reader?.setDataSource(this,clip.uri)
++        var encoder: YeGifEncoder? = null
++        var target: Bitmap? = null
++        val paint = Paint(Paint.FILTER_BITMAP_FLAG)
++        repeat(frames) { i ->
++            currentCoroutineContext().ensureActive()
++            progress("Создание GIF · ${i+1} из $frames")
++            val source = if (reader != null) reader.frame(1000L*start + i*1000L*(end-start)/frames)
++                else bitmap(stream(draft.photos[i]).use { it.studioBytes(16 shl 20) })
++            if (target == null) {
++                val scale = minOf(1f,384f/maxOf(source.width, source.height))
++                val w = (source.width*scale).roundToInt().coerceAtLeast(1)
++                val h = (source.height*scale).roundToInt().coerceAtLeast(1)
++                target = Bitmap.createBitmap(w,h,Bitmap.Config.ARGB_8888)
++                encoder = YeGifEncoder(w,h,delay)
++            }
++            val canvas = checkNotNull(target)
++            val w = canvas.width
++            val h = canvas.height
++            val ratio = minOf(w.toFloat()/source.width,h.toFloat()/source.height)
++            val x = (w-ratio*source.width)/2
++            val y = (h-ratio*source.height)/2
++            canvas.eraseColor(Color.BLACK)
++            Canvas(canvas).drawBitmap(source,null,RectF(x,y,w-x,h-y),paint)
++            source.recycle()
++            val pixels = IntArray(w*h)
++            canvas.getPixels(pixels,0,w,0,0,w,h)
++            checkNotNull(encoder).frame(pixels)
++        }
++        target?.recycle()
++        return checkNotNull(encoder).finish()
++    } finally { reader?.release() }
++}
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
+index b927c00..852e94a 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
+@@ -59,6 +59,7 @@ import dev.kyralabs.pingogram.core.ui.component.LocalNavigationBarInsets
+ import dev.kyralabs.pingogram.core.ui.component.LocalNavigationBarVisibility
+ import dev.kyralabs.pingogram.core.ui.component.LocalPollStatisticsLauncher
+ import dev.kyralabs.pingogram.core.navigation.MakeStickerRoute
++import dev.kyralabs.pingogram.core.ui.component.LocalYeStudio
+ import dev.kyralabs.pingogram.core.ui.component.LocalStickerPackCreator
+ import dev.kyralabs.pingogram.core.ui.component.LocalPrivateChatBackend
+ import dev.kyralabs.pingogram.core.ui.component.LocalRecentCallsLauncher
+@@ -222,6 +223,7 @@ fun PingogramApp(
+     val createSticker = rememberStickerArtworkLauncher { source ->
+         navController.navigate(MakeStickerRoute(importedArtwork = source)) { launchSingleTop = true }
+     }
++    val studio = dev.kyralabs.pingogram.rememberYeStudio(createSticker)
+     SharedTransitionLayout(modifier) {
+         ProvideSharedTransitionScope(this) {
+             OverlayHost(overlays) {
+@@ -249,6 +251,7 @@ fun PingogramApp(
+                             LocalFeedbackLauncher provides openFeedback,
+                             LocalPrivateChatBackend provides true,
+                             LocalStickerPackCreator provides createSticker,
++                            LocalYeStudio provides studio,
+                             LocalRecentCallsLauncher provides { navController.navigateToRecentCalls() },
+                             LocalBookmarksLauncher provides openBookmarks,
+                             LocalDownloadsLauncher provides openDownloads,
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+index cdeac2c..a92f82d 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+@@ -62,6 +62,7 @@ class MainRelayClient internal constructor(
+     private val storyFeed = MainStoryFeed(relay, media, ::announceStoryAuthor) { events.emit(it) }
+     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+     private val lock = Mutex()
++    private val studio = YeStudioLibrary(context.applicationContext, slot, media)
+     private val stickerPack = YeChatStickerPack(context.applicationContext, slot, media)
+     private val downloads = MainRelayDownloads(context.applicationContext, slot, media) { events.emit(it) }
+     private val started = AtomicBoolean()
+@@ -678,6 +679,24 @@ class MainRelayClient internal constructor(
+         }
+     }
+ 
++    suspend fun studioOwner(): Long = onRelay { checkNotNull(snapshot) { "Сначала войди в аккаунт." }.me.id.toLong() }
++
++    suspend fun saveStudioGif(owner: Long, bytes: ByteArray) = onRelay {
++        check(snapshot?.me?.id?.toLong() == owner) { "Аккаунт изменился." }
++        studio.save(owner, bytes)
++        publishStudioGifs(owner)
++    }
++
++    private suspend fun publishStudioGifs(owner: Long) {
++        events.emit(TdApi.UpdateSavedAnimations(studio.animations(owner).map { it.animation.id }.toIntArray()))
++    }
++
++    suspend fun saveStudioPack(owner: Long, title: String, images: List<Pair<ByteArray,String>>) = onRelay {
++        check(snapshot?.me?.id?.toLong() == owner) { "Аккаунт изменился." }
++        stickerPack.install(owner, title, images)
++        publishStickerPacks(owner)
++    }
++
+     suspend fun importStickerPack(uri: String): Long = onRelay {
+         val owner = checkNotNull(snapshot).me.id.toLong()
+         stickerPack.importBundle(owner, android.net.Uri.parse(uri)).also { publishStickerPacks(owner) }
+@@ -1087,7 +1106,14 @@ class MainRelayClient internal constructor(
+             is TdApi.SearchStickers -> stickerPack.find(view.me.id.toLong(), function.stickerType, function.emojis, function.limit)
+             is TdApi.GetRecentStickers, is TdApi.GetFavoriteStickers, is TdApi.GetGreetingStickers,
+             is TdApi.GetCustomEmojiStickers -> TdApi.Stickers(emptyArray())
+-            is TdApi.GetSavedAnimations -> TdApi.Animations(emptyArray())
++            is TdApi.GetSavedAnimations -> TdApi.Animations(studio.animations(view.me.id.toLong()))
++            is TdApi.RemoveSavedAnimation -> {
++                val id = (function.animation as? TdApi.InputFileId)?.id ?: return TdApi.Error(400, "Выбери GIF")
++                val owner = view.me.id.toLong()
++                if (!studio.remove(owner, id)) return TdApi.Error(404, "GIF не найден")
++                publishStudioGifs(owner)
++                TdApi.Ok()
++            }
+             is TdApi.SearchEmojis -> searchEmojiKeywords(function.text)
+             is TdApi.SearchMessages -> {
+                 val found = if (function.chatTypeFilter == null || function.chatTypeFilter is TdApi.SearchMessagesChatTypeFilterPrivate) {
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt
+index 0483356..3b5b570 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt
+@@ -42,6 +42,12 @@ internal class MainRelayMedia(context: Context, slot: Int, private val relay: Ma
+         }
+     }
+ 
++    fun releaseStudio(prefix: String) {
++        picker.entries.removeAll { (_, item) ->
++            item.key.startsWith(prefix).also { matches -> if (matches) File(cache, item.key).delete() }
++        }
++    }
++
+     fun pickerTransfer(id: Int): Transfer? = picker[id]?.let {
+         val destination = File(cache, it.key)
+         if (destination.isFile) return null
+@@ -101,7 +107,7 @@ internal class MainRelayMedia(context: Context, slot: Int, private val relay: Ma
+             }
+             "sticker" -> TdApi.MessageSticker(
+                 TdApi.Sticker(
+-                    id.toLong(), 0, width, height, "", TdApi.StickerFormatWebp(),
++                    id.toLong(), 0, width, height, "", studioStickerFormat(name),
+                     TdApi.StickerFullTypeRegular(null), null, file,
+                 ), false,
+             )
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatStickerPack.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatStickerPack.kt
+index 8310568..73f6d4e 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatStickerPack.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatStickerPack.kt
+@@ -49,10 +49,10 @@ internal class YeChatStickerPack(
+     )
+     private fun sticker(owner: Long, set: Long, item: YeSticker): TdApi.Sticker {
+         val source = disk.art(owner, item.key)
+-        val file = media.pickerFile("ye-user-sticker-$owner-${item.key}.webp", source.length()) {
++        val file = media.pickerFile("ye-user-sticker-$owner-${item.key}.${source.extension}", source.length()) {
+             source.copyTo(it, overwrite = true)
+         }
+-        return TdApi.Sticker(file.id.toLong(), set, item.width, item.height, item.emoji, TdApi.StickerFormatWebp(),
++        return TdApi.Sticker(file.id.toLong(), set, item.width, item.height, item.emoji, studioStickerFormat(source.name),
+             TdApi.StickerFullTypeRegular(null), null, file)
+     }
+     fun check(owner: Long, name: String): TdApi.CheckStickerSetNameResult = when {
+@@ -107,6 +107,24 @@ internal class YeChatStickerPack(
+         val ordered = ids.distinct().mapNotNull(byId::get)
+         disk.write(owner, ordered + packs.filterNot { it in ordered })
+     }
++    fun install(owner: Long, title: String, rows: List<Pair<ByteArray, String>>) {
++        val packs = disk.read(owner)
++        require(packs.size < MAX_PACKS) { "Уже сохранено 100 наборов." }
++        require(title.trim().length in 1..64 && title.none(Char::isISOControl))
++        require(rows.size in 1..YePackFormat.MAX_STICKERS)
++        val digest = studioHash(rows.joinToString("") { studioHash(it.first) }.toByteArray())
++        val name = "ye_" + digest.take(48)
++        require(packs.none { it.name == name }) { "Такой набор уже есть. Проверь также архив." }
++        val images = mutableListOf<YeSticker>()
++        try {
++            for ((bytes, emoji) in rows) images += disk.copy(owner, bytes, emoji)
++            disk.write(owner, listOf(YePack(nextId(packs), name, title.trim(), 1, images)) + packs)
++        } catch (failure: Exception) {
++            images.forEach { disk.art(owner, it.key).delete() }
++            throw failure
++        }
++    }
++
+     fun importBundle(owner: Long, uri: Uri): Long {
+         require(uri.scheme == "content")
+         val packs = disk.read(owner)
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeGifEncoder.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeGifEncoder.kt
+new file mode 100644
+index 0000000..ad14685
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeGifEncoder.kt
+@@ -0,0 +1,146 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import java.io.ByteArrayOutputStream
++
++/** Streaming GIF89a. One indexed frame in memory, local colour tables, infinite loop. */
++class YeGifEncoder(private val width: Int, private val height: Int, private val delay: Int) {
++    private val out = ByteArrayOutputStream()
++    private var count = 0
++    private fun put(vararg values: Int) = values.forEach { out.write(it) }
++    private fun word(value: Int) = put(value, value ushr 8)
++    init {
++        require(width in 1..512 && height in 1..512 && delay in 2..1000)
++        out.write("GIF89a".toByteArray())
++        word(width)
++        word(height)
++        put(0x70, 0, 0, 0x21, 0xff, 11)
++        out.write("NETSCAPE2.0".toByteArray())
++        put(3, 1, 0, 0, 0)
++    }
++
++    fun frame(pixels: IntArray) {
++        require(pixels.size == width * height && ++count <= 120)
++        put(0x21, 0xf9, 4, 4)
++        word(delay)
++        put(0, 0, 0x2c, 0, 0, 0, 0)
++        word(width)
++        word(height)
++        put(0x87)
++        val histogram = IntArray(32768)
++        val indices = IntArray(pixels.size) { i ->
++            val p = pixels[i]
++            val id = ((p ushr 9) and 31744) or ((p ushr 6) and 992) or ((p ushr 3) and 31)
++            histogram[id]++
++            id
++        }
++        // Split the most variable component of each box at its weighted median.
++        val keys = histogram.indices.filter { histogram[it] > 0 }.toIntArray()
++        val lookup = IntArray(histogram.size)
++        fun table(lo: Int, hi: Int, first: Int, slots: Int) {
++            var weight = 0
++            val sums = LongArray(3)
++            val squares = LongArray(3)
++            for (i in lo until hi) {
++                val k = keys[i]
++                val w = histogram[k]
++                weight += w
++                for (c in 0..2) {
++                    val v = (k shr (5*c)) and 31
++                    sums[c] += v.toLong() * w
++                    squares[c] += v.toLong() * v * w
++                }
++            }
++            if (slots == 1 || hi - lo <= 1) {
++                for (i in lo until hi) lookup[keys[i]] = first
++                repeat(slots) {
++                    for (c in 2 downTo 0) out.write((sums[c] * 255 / (31L * weight)).toInt())
++                }
++                return
++            }
++            val shift = 5 * (0..2).maxBy { squares[it] * weight - sums[it] * sums[it] }
++            val bins = IntArray(32)
++            for (i in lo until hi) bins[(keys[i] shr shift) and 31] += histogram[keys[i]]
++            val last = bins.indexOfLast { it > 0 }
++            var sum = 0
++            var split = 0
++            while (split < last - 1 && sum + bins[split] < (weight + 1) / 2) sum += bins[split++]
++            var mid = lo
++            for (i in lo until hi) if (((keys[i] shr shift) and 31) <= split) {
++                val v = keys[mid]
++                keys[mid++] = keys[i]
++                keys[i] = v
++            }
++            val left = slots / 2
++            val a = when {
++                mid - lo < left -> mid - lo
++                hi - mid < slots - left -> slots - (hi - mid)
++                else -> left
++            }
++            table(lo, mid, first, a)
++            table(mid, hi, first + a, slots - a)
++        }
++        table(0, keys.size, 0, 256)
++        out.write(8)
++        val block = ByteArray(255)
++        var length = 0
++        var buffer = 0
++        var bits = 0
++        var size = 9
++        fun flush() {
++            if (length > 0) {
++                out.write(length)
++                out.write(block, 0, length)
++                length = 0
++            }
++        }
++        fun code(value: Int) {
++            buffer = buffer or (value shl bits)
++            bits += size
++            while (bits >= 8) {
++                block[length++] = buffer.toByte()
++                if (length == 255) flush()
++                buffer = buffer ushr 8
++                bits -= 8
++            }
++        }
++        val dictionary = IntArray(8192) { -1 }
++        var next = 258
++        code(256)
++        var prefix = lookup[indices[0]]
++        for (i in 1 until indices.size) {
++            val suffix = lookup[indices[i]]
++            val key = (prefix shl 8) or suffix
++            var slot = ((key * -1640531527) ushr 19)
++            while (dictionary[slot] != -1 && dictionary[slot] ushr 12 != key) slot = (slot+1) and 8191
++            if (dictionary[slot] != -1) {
++                prefix = dictionary[slot] and 4095
++            } else {
++                code(prefix)
++                if (next == 4096) {
++                    code(256)
++                    dictionary.fill(-1)
++                    next = 258
++                    size = 9
++                } else {
++                    if (next == 1 shl size) size++
++                    dictionary[slot] = (key shl 12) or next++
++                }
++                prefix = suffix
++            }
++        }
++        code(prefix)
++        if (next == 1 shl size && size < 12) size++
++        code(257)
++        if (bits > 0) block[length++] = buffer.toByte()
++        flush()
++        out.write(0)
++        require(out.size() <= 12 * 1024 * 1024) { "GIF больше 12 МБ. Укороти фрагмент." }
++    }
++
++    fun finish(): ByteArray {
++        require(count >= 2)
++        out.write(0x3b)
++        count = -1
++        return out.toByteArray()
++    }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YePackDisk.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YePackDisk.kt
+index f114e0b..e920485 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YePackDisk.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YePackDisk.kt
+@@ -26,7 +26,7 @@ internal data class YePack(
+ internal class YePackDisk(private val context: Context, private val slot: Int) {
+     private fun root(owner: Long) = File(context.filesDir, "ye-stickers-v1/$slot-$owner")
+     private fun index(owner: Long) = AtomicFile(File(root(owner), "index.json"))
+-    fun art(owner: Long, key: String) = File(root(owner), "$key.webp")
++    fun art(owner: Long, key: String) = File(root(owner), "$key.${studioExtension(key)}")
+     fun read(owner: Long): List<YePack> {
+         val index = index(owner)
+         if (!index.baseFile.exists() && !File(index.baseFile.path + ".bak").exists()) return emptyList()
+@@ -63,6 +63,20 @@ internal class YePackDisk(private val context: Context, private val slot: Int) {
+     }
+     fun copy(owner: Long, bytes: ByteArray, emoji: String): YeSticker {
+         require(bytes.size in 20..YePackFormat.MAX_IMAGE)
++        if (bytes[0] == 31.toByte() || bytes[0] == 26.toByte()) {
++            val ext = if (bytes[0] == 31.toByte()) "tgs" else "webm"
++            val key = java.util.UUID.randomUUID().toString().replace("-", "") + "-" + ext
++            val file = art(owner, key)
++            check(file.parentFile?.let { it.isDirectory || it.mkdirs() } == true)
++            try {
++                file.writeBytes(bytes)
++                val (w, h) = animatedDimensions(file)
++                return YeSticker(key, emoji.take(32), w, h)
++            } catch (failure: Exception) {
++                file.delete()
++                throw failure
++            }
++        }
+         require(bytes.copyOfRange(0, 4).decodeToString() == "RIFF" && bytes.copyOfRange(8, 12).decodeToString() == "WEBP")
+         val header = bytes.copyOfRange(12, 16).decodeToString()
+         require(header in setOf("VP8 ", "VP8L", "VP8X"))
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeStudioImport.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeStudioImport.kt
+new file mode 100644
+index 0000000..18b2255
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeStudioImport.kt
+@@ -0,0 +1,127 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import android.media.MediaMetadataRetriever
++import java.io.ByteArrayOutputStream
++import java.io.File
++import java.io.InputStream
++import java.net.URL
++import java.util.zip.GZIPInputStream
++import javax.net.ssl.HttpsURLConnection
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.ensureActive
++import org.drinkless.tdlib.TdApi
++import org.json.JSONObject
++
++fun InputStream.studioBytes(max: Int): ByteArray {
++    val result = ByteArrayOutputStream()
++    val buffer = ByteArray(16384)
++    while (true) {
++        val n = read(buffer)
++        if (n < 0) return result.toByteArray()
++        require(n > 0 && result.size() + n <= max) { "Файл слишком большой." }
++        result.write(buffer,0,n)
++    }
++}
++
++internal fun studioExtension(key: String) = when {
++    key.endsWith("-tgs") -> "tgs"
++    key.endsWith("-webm") -> "webm"
++    else -> "webp"
++}
++
++internal fun studioStickerFormat(name: String): TdApi.StickerFormat = when (name.substringAfterLast('.')) {
++    "tgs" -> TdApi.StickerFormatTgs()
++    "webm" -> TdApi.StickerFormatWebm()
++    else -> TdApi.StickerFormatWebp()
++}
++
++internal fun animatedDimensions(file: File): Pair<Int, Int> {
++    if (file.extension == "tgs") {
++        require(file.length() <= 65536)
++        val data = GZIPInputStream(file.inputStream().buffered()).use { it.studioBytes(2 shl 20) }
++        val animation = JSONObject(data.decodeToString())
++        val rate = animation.getDouble("fr")
++        val length = animation.getDouble("op") - animation.getDouble("ip")
++        require(rate in 1.0..60.0 && length >= 1 && length <= rate * 3.1)
++        require(animation.getInt("w") == 512 && animation.getInt("h") == 512)
++        require(animation.getJSONArray("layers").length() in 1..512)
++        return 512 to 512
++    }
++    val media = MediaMetadataRetriever()
++    try {
++        media.setDataSource(file.absolutePath)
++        fun number(key: Int) = media.extractMetadata(key)?.toIntOrNull() ?: 0
++        val w = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
++        val h = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
++        require(w in 1..512 && h in 1..512 && number(MediaMetadataRetriever.METADATA_KEY_DURATION) in 1..3200)
++        require(media.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE) in setOf("video/webm","video/x-matroska"))
++        return w to h
++    } finally { media.release() }
++}
++
++/** Personal bot import. The credential never enters the yeчат API, saved state or diagnostics. */
++object YeTelegramPacks {
++    private val urlPattern = Regex("""(?:https://)?(?:www\.)?(?:t\.me|telegram\.me)/addstickers/([a-z0-9_]{1,64})/?""", RegexOption.IGNORE_CASE)
++    private val scheme = Regex("""tg://addstickers\?set=([a-z0-9_]{1,64})""", RegexOption.IGNORE_CASE)
++    private val tokenPattern = Regex("[0-9]{5,16}:[a-zA-Z0-9_-]{30,64}")
++    fun name(link: String): String? {
++        val input = link.trim()
++        return (urlPattern.matchEntire(input) ?: scheme.matchEntire(input))?.groupValues?.get(1)
++    }
++    private fun get(path: String, limit: Int): ByteArray {
++        val connection = URL("https://api.telegram.org/" + path).openConnection() as HttpsURLConnection
++        try {
++            connection.instanceFollowRedirects = false
++            connection.useCaches = false
++            connection.connectTimeout = 8000
++            connection.readTimeout = 15000
++            when (connection.responseCode) {
++                200 -> return connection.inputStream.use { it.studioBytes(limit) }
++                401,404 -> throw IllegalArgumentException("Проверь токен отдельного бота.")
++                429 -> throw IllegalArgumentException("Telegram ограничил запросы. Попробуй позже.")
++                400 -> throw IllegalArgumentException("Telegram не нашёл набор или файл.")
++                else -> throw IllegalArgumentException("Telegram временно недоступен.")
++            }
++        } catch (_: java.io.IOException) {
++            throw IllegalArgumentException("Нет связи с Telegram. Проверь подключение.")
++        } finally { connection.disconnect() }
++    }
++    internal suspend fun collect(
++        set: String, token: String, progress: (Int,Int) -> Unit, fetch: (String, Int) -> ByteArray,
++    ): Pair<String, List<Pair<ByteArray,String>>> {
++        require(tokenPattern.matches(token)) { "Введи токен отдельного бота из BotFather." }
++        val short = requireNotNull(name(set)) { "Вставь ссылку t.me/addstickers/…" }
++        fun api(call: String) = JSONObject(fetch("bot$token/$call", 1024*1024).decodeToString()).getJSONObject("result")
++        val result = api("getStickerSet?name=$short")
++        val stickers = result.getJSONArray("stickers")
++        require(stickers.length() in 1..120) { "В наборе должно быть от 1 до 120 стикеров." }
++        val files = mutableListOf<Pair<ByteArray,String>>()
++        var total = 0
++        for (i in 0 until stickers.length()) {
++            currentCoroutineContext().ensureActive()
++            progress(i+1,stickers.length())
++            val item = stickers.getJSONObject(i)
++            val id = item.getString("file_id")
++            require(id.matches(Regex("[a-zA-Z0-9_-]{1,512}")))
++            val path = api("getFile?file_id=$id").getString("file_path")
++            require(path.matches(Regex("""(?:[a-zA-Z0-9_-]+/)+[a-zA-Z0-9_-]+\.(?:webp|tgs|webm)"""))) {
++                "Формат файла Telegram пока не поддерживается."
++            }
++            currentCoroutineContext().ensureActive()
++            val bytes = fetch("file/bot$token/$path", 512*1024)
++            total += bytes.size
++            require(total <= 32*1024*1024) { "Набор больше 32 МБ." }
++            files += bytes to item.optString("emoji").ifBlank { "✨" }.take(32)
++        }
++        return result.getString("title").take(64) to files
++    }
++    suspend fun download(set: String, token: String, progress: (Int,Int) -> Unit) =
++        try { collect(set,token.trim(),progress,::get) }
++        catch (e: CancellationException) { throw e }
++        catch (e: IllegalArgumentException) {
++            throw IllegalArgumentException(e.message?.takeIf { it.isNotEmpty() && it.first() in 'А'..'Я' && !it.contains(token) }
++                ?: "Не удалось получить набор. Проверь ссылку и токен.")
++        }
++        catch (_: Exception) { throw IllegalArgumentException("Не удалось прочитать ответ Telegram.") }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeStudioLibrary.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeStudioLibrary.kt
+new file mode 100644
+index 0000000..c1d9b4f
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeStudioLibrary.kt
+@@ -0,0 +1,70 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import android.content.Context
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import java.io.File
++import java.security.MessageDigest
++import org.drinkless.tdlib.TdApi
++
++internal fun studioHash(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
++
++internal class YeStudioLibrary(private val context: Context, private val slot: Int, private val media: MainRelayMedia) {
++    private fun root(owner: Long) = File(context.filesDir, "ye-animations/$slot-$owner")
++    private val byId = mutableMapOf<Int, File>()
++    private fun files(owner: Long) = root(owner).listFiles().orEmpty().filter {
++        it.isDirectory && it.name.matches(Regex("[a-f0-9]{64}")) && File(it,"clip.gif").isFile && File(it,"poster.png").isFile
++    }.sortedByDescending { it.lastModified() }
++
++    fun save(owner: Long, bytes: ByteArray) {
++        require(bytes.size <= 12 * 1024 * 1024 && YeChatGifSearch.validGif(bytes)) {
++            "Нужен анимированный GIF до 12 МБ, 1280 пикселей и 160 кадров."
++        }
++        val dir = root(owner)
++        check(dir.isDirectory || dir.mkdirs())
++        val dest = File(dir, studioHash(bytes))
++        if (dest.isDirectory) {
++            dest.setLastModified(System.currentTimeMillis())
++            return
++        }
++        val existing = files(owner)
++        check(existing.size < 100 && existing.sumOf { File(it, "clip.gif").length() } + bytes.size <= 256L * 1024 * 1024) {
++            "Коллекция заполнена. Удали ненужный GIF долгим нажатием."
++        }
++        val temp = File(dir, ".new")
++        temp.deleteRecursively()
++        check(temp.mkdir())
++        try {
++            val bitmap = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size)) { "Не удалось открыть GIF." }
++            try {
++                File(temp, "poster.png").outputStream().use { check(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)) }
++                File(temp, "clip.gif").writeBytes(bytes)
++                File(temp, "size").writeText("${bitmap.width} ${bitmap.height}")
++                check(temp.renameTo(dest))
++            } finally { bitmap.recycle() }
++        } finally { temp.deleteRecursively() }
++    }
++
++    fun animations(owner: Long): Array<TdApi.Animation> {
++        byId.clear()
++        return files(owner).mapNotNull { dir ->
++            val size = runCatching { File(dir,"size").readText().split(" ").map { it.toInt() } }.getOrNull()
++                ?.takeIf { it.size == 2 && it.all { edge -> edge in 1..1280 } } ?: return@mapNotNull null
++            fun item(name: String): TdApi.File {
++                val source = File(dir, name)
++                return media.pickerFile("ye-saved-$owner-${dir.name}-$name", source.length()) { source.copyTo(it, overwrite = true) }
++            }
++            val file = item("clip.gif")
++            byId[file.id] = dir
++            val thumb = TdApi.Thumbnail(TdApi.ThumbnailFormatPng(),size[0],size[1],item("poster.png"))
++            TdApi.Animation(0,size[0],size[1],"GIF.gif","image/gif",false,null,thumb,file)
++        }.toTypedArray()
++    }
++
++    fun remove(owner: Long, id: Int): Boolean {
++        val dir = byId[id]?.takeIf { it.parentFile == root(owner) } ?: return false
++        if (!dir.deleteRecursively()) return false
++        media.releaseStudio("ye-saved-$owner-${dir.name}-")
++        return true
++    }
++}
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatStudioTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatStudioTest.kt
+new file mode 100644
+index 0000000..4850168
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatStudioTest.kt
+@@ -0,0 +1,41 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import org.junit.jupiter.api.Assertions.*
++import org.junit.jupiter.api.Test
++import javax.imageio.ImageIO
++
++class YeChatStudioTest {
++    @Test fun telegramLinksAreParsedLocally() {
++        assertEquals("Animals", YeTelegramPacks.name("https://t.me/addstickers/Animals"))
++        assertEquals("Animals", YeTelegramPacks.name("tg://addstickers?set=Animals"))
++        assertNull(YeTelegramPacks.name("https://t.me.example.com/addstickers/Animals"))
++        assertNull(YeTelegramPacks.name("https://t.me/addstickers/one?other=two"))
++        assertNull(YeTelegramPacks.name("https://t.me/addstickers/../file"))
++    }
++
++    @Test fun encoderRoundTripsFirstAndLastFrames() {
++        val encoder = YeGifEncoder(128,96,10)
++        encoder.frame(IntArray(128*96){0xff0000})
++        val random = java.util.Random(99)
++        encoder.frame(IntArray(128*96){random.nextInt()})
++        encoder.frame(IntArray(128*96){0x00ff00})
++        val bytes = encoder.finish()
++        assertTrue(YeChatGifSearch.validGif(bytes))
++        ImageIO.createImageInputStream(bytes.inputStream()).use { stream ->
++            val reader = ImageIO.getImageReadersByFormatName("gif").next()
++            try {
++                reader.input = stream
++                assertEquals(3,reader.getNumImages(true))
++                assertEquals(0xff0000,reader.read(0).getRGB(10,10) and 0xffffff)
++                assertEquals(128,reader.read(1).width)
++                assertEquals(0x00ff00,reader.read(2).getRGB(10,10) and 0xffffff)
++            } finally { reader.dispose() }
++        }
++    }
++
++    @Test fun truncatedOrOversizedImportsDoNotSucceed() {
++        assertThrows(IllegalArgumentException::class.java) { ByteArray(9).inputStream().studioBytes(8) }
++        assertThrows(IllegalArgumentException::class.java) { YeGifEncoder(100,100,10).finish() }
++        assertThrows(IllegalArgumentException::class.java) { YeGifEncoder(100,100,10).frame(IntArray(2)) }
++    }
++}
+diff --git a/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/LocalYeStudio.kt b/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/LocalYeStudio.kt
+new file mode 100644
+index 0000000..cbf0886
+--- /dev/null
++++ b/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/LocalYeStudio.kt
+@@ -0,0 +1,9 @@
++package dev.kyralabs.pingogram.core.ui.component
++
++import androidx.compose.runtime.staticCompositionLocalOf
++
++enum class StudioPage { Gif, Stickers, Telegram, Shared }
++data class StudioStart(val page: StudioPage, val files: List<String> = emptyList(), val link: String = "") {
++    override fun toString() = "StudioStart($page, ${files.size} files)"
++}
++val LocalYeStudio = staticCompositionLocalOf<((StudioStart) -> Unit)?> { null }
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/GifTabContent.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/GifTabContent.kt
+index ebfcbc9..493ac9a 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/GifTabContent.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/GifTabContent.kt
+@@ -1,5 +1,8 @@
+ package dev.kyralabs.pingogram.feature.chat.ui.panel
+ 
++import dev.kyralabs.pingogram.core.ui.component.LocalYeStudio
++import dev.kyralabs.pingogram.core.ui.component.StudioPage
++import dev.kyralabs.pingogram.core.ui.component.StudioStart
+ import androidx.compose.foundation.ExperimentalFoundationApi
+ import androidx.compose.foundation.combinedClickable
+ import androidx.compose.foundation.layout.Arrangement
+@@ -116,6 +119,11 @@ internal fun GifTabContent(
+ 
+         is GifTab.Content -> {
+             Column(Modifier.fillMaxSize()) {
++                LocalYeStudio.current?.let { studio ->
++                    TextButton(onClick = { studio(StudioStart(StudioPage.Gif)) }, modifier = Modifier.fillMaxWidth()) {
++                        Text("Создать или добавить GIF")
++                    }
++                }
+                 if (tab.canSearch) {
+                     GifSearchField(tab.search?.query.orEmpty(), onSearchFocus) {
+                         onEvent(EmojiPanelEvent.GifQueryChanged(it))
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/StickerTabContent.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/StickerTabContent.kt
+index ddcd952..2e37fc0 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/StickerTabContent.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/StickerTabContent.kt
+@@ -1,5 +1,8 @@
+ package dev.kyralabs.pingogram.feature.chat.ui.panel
+ 
++import dev.kyralabs.pingogram.core.ui.component.LocalYeStudio
++import dev.kyralabs.pingogram.core.ui.component.StudioPage
++import dev.kyralabs.pingogram.core.ui.component.StudioStart
+ import androidx.annotation.DrawableRes
+ import androidx.compose.foundation.clickable
+ import androidx.compose.foundation.layout.Arrangement
+@@ -96,7 +99,17 @@ internal fun StickerTabContent(
+         StickerTabBody(tab, onSticker, onEvent)
+     } else {
+         Column(Modifier.fillMaxSize()) {
+-            CreateStickerPackButton(onCreatePack)
++            androidx.compose.foundation.layout.Row(
++                Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
++                horizontalArrangement = Arrangement.SpaceEvenly,
++            ) {
++                CreateStickerPackButton(onCreatePack)
++                LocalYeStudio.current?.let { studio ->
++                    androidx.compose.material3.TextButton(onClick = { studio(StudioStart(StudioPage.Stickers)) }) {
++                        Text("Импорт")
++                    }
++                }
++            }
+             Box(Modifier.weight(1f).fillMaxWidth()) {
+                 StickerTabBody(tab, onSticker, onEvent)
+             }
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/share/ShareBottomSheet.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/share/ShareBottomSheet.kt
+index b834fb9..08ea450 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/share/ShareBottomSheet.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/share/ShareBottomSheet.kt
+@@ -1,5 +1,8 @@
+ package dev.kyralabs.pingogram.feature.chat.ui.share
+ 
++import dev.kyralabs.pingogram.core.ui.component.LocalYeStudio
++import dev.kyralabs.pingogram.core.ui.component.StudioPage
++import dev.kyralabs.pingogram.core.ui.component.StudioStart
+ import androidx.compose.animation.AnimatedContent
+ import androidx.compose.animation.AnimatedVisibility
+ import androidx.compose.animation.SizeTransform
+@@ -83,6 +86,7 @@ internal fun ShareBottomSheet(
+     sheet: ShareSheet,
+     comment: ComposerText,
+     onEvent: (ShareEvent) -> Unit,
++    studioFiles: List<String> = emptyList(),
+ ) {
+     val sheetState =
+         rememberBottomSheetState(SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded))
+@@ -106,6 +110,19 @@ internal fun ShareBottomSheet(
+     }
+     var linking by remember { mutableStateOf<TextRange?>(null) }
+     PingogramBottomSheet(onDismissRequest = { currentOnEvent(ShareEvent.Dismiss) }, sheetState = sheetState) {
++        val telegram = sheet.text.contains("t.me/addstickers/", ignoreCase = true) ||
++            sheet.text.startsWith("tg://addstickers?", ignoreCase = true)
++        if (!sheet.isStory && sheet.selectedIds.isEmpty() && (studioFiles.isNotEmpty() || telegram)) {
++            LocalYeStudio.current?.let { studio ->
++                androidx.compose.material3.TextButton(onClick = {
++                    currentOnEvent(ShareEvent.Dismiss)
++                    studio(if (telegram) StudioStart(StudioPage.Telegram, link = sheet.text)
++                        else StudioStart(StudioPage.Shared, files = studioFiles))
++                }, modifier = Modifier.fillMaxWidth()) {
++                    Text(if (telegram) "Импортировать стикеры" else "Создать GIF или стикеры")
++                }
++            }
++        }
+         ShareContent(
+             sheet = sheet,
+             query = query,
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/share/ShareSheetRoute.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/share/ShareSheetRoute.kt
+index 71434c1..3388e28 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/share/ShareSheetRoute.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/share/ShareSheetRoute.kt
+@@ -33,7 +33,7 @@ internal fun ShareSheetRoute(
+ ) {
+     val sheet by viewModel.sheet.collectAsStateWithLifecycle()
+     val closed by viewModel.closed.collectAsStateWithLifecycle()
+-    sheet?.takeIf { closed == null }?.let { ShareBottomSheet(it, viewModel.comment, viewModel::onEvent) }
++    sheet?.takeIf { closed == null }?.let { ShareBottomSheet(it, viewModel.comment, viewModel::onEvent, viewModel.content?.files.orEmpty()) }
+     val currentOnClose by rememberUpdatedState(onClose)
+     val currentOnOpenChat by rememberUpdatedState(onOpenChat)
+     LaunchedEffect(closed) {
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/share/ShareViewModel.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/share/ShareViewModel.kt
+index 191b96c..69265ca 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/share/ShareViewModel.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/share/ShareViewModel.kt
+@@ -106,7 +106,7 @@ class ShareViewModel internal constructor(
+     )
+ 
+     /** What is shared; null when the share was gone. */
+-    private val content: SharedContent? = inbox.take(route.shareId)?.takeUnless { it.isEmpty }
++    internal val content: SharedContent? = inbox.take(route.shareId)?.takeUnless { it.isEmpty }
+ 
+     private val closedState = MutableStateFlow<ShareClose?>(if (content == null) ShareClose.Done else null)
+ 
+diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/stickers/StickersScreen.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/stickers/StickersScreen.kt
+index 5a3c915..6a4c50a 100644
+--- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/stickers/StickersScreen.kt
++++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/stickers/StickersScreen.kt
+@@ -1,5 +1,8 @@
+ package dev.kyralabs.pingogram.feature.settings.ui.stickers
+ 
++import dev.kyralabs.pingogram.core.ui.component.LocalYeStudio
++import dev.kyralabs.pingogram.core.ui.component.StudioPage
++import dev.kyralabs.pingogram.core.ui.component.StudioStart
+ import androidx.activity.compose.rememberLauncherForActivityResult
+ import androidx.activity.result.contract.ActivityResultContracts.OpenDocument
+ import androidx.compose.foundation.layout.Column
+@@ -188,7 +191,12 @@ internal fun StickersScreen(
+                         StickersList(state, onEvent, pages, actions, listState, contentPadding, query)
+                     } else {
+                         Column(modifier = Modifier.padding(top = contentPadding.calculateTopPadding())) {
+-                            TextButton(onClick = onImport) { Text(stringResource(R.string.ye_sticker_import_pack)) }
++                            androidx.compose.foundation.layout.Row {
++                                TextButton(onClick = onImport) { Text(stringResource(R.string.ye_sticker_import_pack)) }
++                                LocalYeStudio.current?.let { studio ->
++                                    TextButton(onClick = { studio(StudioStart(StudioPage.Stickers)) }) { Text("Telegram и ZIP") }
++                                }
++                            }
+                             StickersList(state, onEvent, pages, actions, listState,
+                                 androidx.compose.foundation.layout.PaddingValues(bottom = contentPadding.calculateBottomPadding()), query)
+                         }
