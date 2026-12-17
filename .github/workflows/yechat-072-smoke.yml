@@ -19,15 +19,17 @@ jobs:
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           sdkmanager 'platform-tools' 'emulator' 'system-images;android-37.0;default;x86_64'
-          echo no | avdmanager create avd --force -n ye17 -k 'system-images;android-37.0;default;x86_64'
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --force -n ye17 -p "$ANDROID_AVD_HOME/ye17.avd" -k 'system-images;android-37.0;default;x86_64'
           sudo apt-get -qq update
           sudo apt-get -qq install --no-install-recommends -y libpulse0 libgl1 libx11-6 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libnss3 libxcomposite1
           emulator -version | head
           emulator -accel-check
-          sed -i '/^disk.dataPartition.size/d; /^hw.ramSize/d; /^hw.lcd./d' "$HOME/.android/avd/ye17.avd/config.ini"
-          printf '%s\n' hw.lcd.width=1080 hw.lcd.height=2340 hw.lcd.density=420 >> "$HOME/.android/avd/ye17.avd/config.ini"
-          echo 'disk.dataPartition.size=3G' >> "$HOME/.android/avd/ye17.avd/config.ini"
-          echo 'hw.ramSize=3072' >> "$HOME/.android/avd/ye17.avd/config.ini"
+          sed -i '/^disk.dataPartition.size/d; /^hw.ramSize/d; /^hw.lcd./d' "$ANDROID_AVD_HOME/ye17.avd/config.ini"
+          printf '%s\n' hw.lcd.width=1080 hw.lcd.height=2340 hw.lcd.density=420 >> "$ANDROID_AVD_HOME/ye17.avd/config.ini"
+          echo 'disk.dataPartition.size=3G' >> "$ANDROID_AVD_HOME/ye17.avd/config.ini"
+          echo 'hw.ramSize=3072' >> "$ANDROID_AVD_HOME/ye17.avd/config.ini"
           emulator -avd ye17 -verbose -camera-back none -camera-front none -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -accel on -no-metrics > /tmp/emu.log 2>&1 &
           pid=$!
           adb start-server
