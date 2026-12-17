@@ -1,9 +1,9 @@
-name: yeчат 0.7.1 APK
+name: yeчат 0.7.2 APK
 
 on:
   push:
     branches: [main-fork-build]
-    paths: ['fork/ru-yechat-070.patch.gz.b64', 'fork/yechat-071/**', '.github/workflows/main-fork.yml']
+    paths: ['fork/ru-yechat-070.patch.gz.b64', 'fork/yechat-071/**', 'fork/yechat-072/**', '.github/workflows/main-fork.yml']
 
 permissions:
   contents: read
@@ -79,9 +79,10 @@ jobs:
           base64 -d ../overlay/*/fork/ru-yechat-068.patch.gz.b64 | gzip -d | git apply
           base64 -d ../overlay/*/fork/ru-yechat-070.patch.gz.b64 | gzip -d | git apply
           python3 ../overlay/*/fork/yechat-071/apply.py
+          for patch in ../overlay/*/fork/yechat-072/*.patch; do git apply "$patch"; done
           python3 ../overlay/*/fork/yechat-071/apply.py --verify
           printf 'TELEGRAM_API_ID=0\nTELEGRAM_API_HASH=00000000000000000000000000000000\n' > secrets.properties
-      - name: Confirm the 0.7.1 palette sources
+      - name: Confirm the 0.7.2 palette sources
         run: |
           test -f upstream/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
           test -f upstream/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatGifSearch.kt
@@ -90,16 +91,16 @@ jobs:
           grep -Fq 'publishedHistoryDelta' upstream/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
       - name: Verify client and server route contract
         working-directory: upstream
-        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :core:tdlib:testDebugUnitTest --tests dev.kyralabs.pingogram.core.tdlib.main.YeChatRouteContractTest -Pversion=0.7.1 --stacktrace --no-daemon
+        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :core:tdlib:testDebugUnitTest --tests 'dev.kyralabs.pingogram.core.tdlib.main.YeChat*Test' -Pversion=0.7.2 --stacktrace --no-daemon
       - name: Verify actual message and call notification icons
         working-directory: upstream
-        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :core:notifications:testDebugUnitTest --tests '*NotificationRendererTest' --tests '*CallNotificationFocusTest' -Pversion=0.7.1 --stacktrace --no-daemon
+        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :core:notifications:testDebugUnitTest --tests '*NotificationRendererTest' --tests '*CallNotificationFocusTest' -Pversion=0.7.2 --stacktrace --no-daemon
       - name: Verify username palettes
         working-directory: upstream
-        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:testFossDebugUnitTest --tests dev.kyralabs.pingogram.navigation.UsernameAppearanceTest --tests dev.kyralabs.pingogram.navigation.UsernameColorWheelTest --tests dev.kyralabs.pingogram.navigation.UsernameWheelThirdRingTest -Pversion=0.7.1 --stacktrace --no-daemon
+        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:testFossDebugUnitTest --tests dev.kyralabs.pingogram.navigation.UsernameAppearanceTest --tests dev.kyralabs.pingogram.navigation.UsernameColorWheelTest --tests dev.kyralabs.pingogram.navigation.UsernameWheelThirdRingTest -Pversion=0.7.2 --stacktrace --no-daemon
       - name: Assemble APK
         working-directory: upstream
-        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug -Pversion=0.7.1 --stacktrace --no-daemon
+        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug -Pversion=0.7.2 --stacktrace --no-daemon
       - name: Verify packaged Android brand resources
         run: |
           set -euo pipefail
@@ -107,6 +108,8 @@ jobs:
           shopt -s nullglob
           apks=(upstream/app/build/outputs/apk/foss/debug/*arm64-v8a*.apk)
           test "${#apks[@]}" -eq 1
+          signer="$(dirname "$aapt2")/apksigner"
+          "$signer" verify --print-certs "${apks[0]}" | grep -F "certificate SHA-256 digest: 0a706aa51b7335b8847de1dc9eebe86c10bd38ee5a2a6941c817cb294d814011"
           "$aapt2" dump resources "${apks[0]}" > packaged-resources.txt
           for name in 'mipmap/ic_launcher' 'mipmap/ic_launcher_round' 'drawable/ic_launcher_foreground' 'drawable/ic_launcher_monochrome' 'drawable/ic_yechat_mark' 'drawable/ic_yechat_notification' 'drawable/yechat_brand_mark'; do
             grep -E "[[:space:]]${name}([[:space:]]|$)" packaged-resources.txt
@@ -118,19 +121,19 @@ jobs:
         run: |
           tar --exclude-vcs --exclude=build --exclude=.gradle --exclude=.kotlin \
             --exclude=secrets.properties --exclude=local.properties --exclude=snapshots \
-            -czf yechat-0.7.1-android-source.tar.gz -C upstream .
+            -czf yechat-0.7.2-android-source.tar.gz -C upstream .
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-0.7.1-android-source
-          path: yechat-0.7.1-android-source.tar.gz
+          name: yechat-0.7.2-android-source
+          path: yechat-0.7.2-android-source.tar.gz
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-0.7.1-arm64
+          name: yechat-0.7.2-arm64
           path: upstream/app/build/outputs/apk/foss/debug/*arm64-v8a*.apk
           if-no-files-found: error
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-0.7.1-x86_64-test
+          name: yechat-0.7.2-x86_64-test
           path: upstream/app/build/outputs/apk/foss/debug/*x86_64*.apk
           if-no-files-found: warn
