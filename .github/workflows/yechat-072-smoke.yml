@@ -117,6 +117,48 @@ jobs:
           adb shell pidof "$pkg"
           mkdir -p screens
           adb exec-out screencap -p > screens/clean.png
+      - name: Check IME, long username, offline error and retry on the clean install
+        run: |
+          set -eu
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          sleep 4
+          adb shell settings get global airplane_mode_on | grep 1
+          adb shell ip route show table all | grep -q '^default via' && exit 1
+          python3 - <<'PY'
+          import subprocess as sp,xml.etree.ElementTree as ET,re,time,secrets
+          def shell(*args): sp.check_call(['adb','shell',*args])
+          def tree():
+              time.sleep(2)
+              shell('uiautomator','dump','/sdcard/ye.xml')
+              return list(ET.fromstring(sp.check_output(['adb','exec-out','cat','/sdcard/ye.xml'])).iter('node'))
+          def tap(n):
+              l,t,r,b=map(int,re.findall('[0-9]+',n.get('bounds')))
+              shell('input','tap',str((l+r)//2),str((t+b)//2))
+              time.sleep(1)
+          def submit(nodes, label):
+              tap(next(n for n in nodes if n.get('text')==label))
+          def enter(nodes, value):
+              tap(next(n for n in nodes if n.get('class')=='android.widget.EditText'))
+              shell('input','text',value)
+              time.sleep(1)
+          def snap(name):
+              with open('screens/'+name+'.png','wb') as f: sp.check_call(['adb','exec-out','screencap','-p'],stdout=f)
+          enter(tree(),'qacheck'+secrets.token_hex(12))
+          snap('keyboard')
+          submit(tree(),'Далее')
+          enter(tree(),'000000')
+          snap('code-filled')
+          submit(tree(),'Подтвердить код')
+          for i in range(2):
+              nodes=tree()
+              snap('offline-'+str(i))
+              assert any('Нет связи с сервером' in n.get('text','') for n in nodes)
+              if i==0: submit(nodes,'Подтвердить код')
+          print('Offline failure and retry passed')
+          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:
