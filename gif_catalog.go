@@ -121,9 +121,16 @@ func (c *gifCatalog) search(w http.ResponseWriter, r *http.Request) {
 			case c.searches <- struct{}{}:
 				selected, reached := c.discover(r.Context(), query)
 				<-c.searches
+				if !reached && len(selected) == 0 {
+					w.Header().Set("Retry-After", "3")
+					reject(w, http.StatusServiceUnavailable, "gif_provider_unavailable")
+					return
+				}
 				results = c.remember(query, selected, reached, time.Now())
 			default:
-				results = nil
+				w.Header().Set("Retry-After", "1")
+				reject(w, http.StatusServiceUnavailable, "gif_search_busy")
+				return
 			}
 		}
 	}
