@@ -47,7 +47,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for i in $(seq 1 50); do
-            result=$(gh run view 50177532052 --repo "$GITHUB_REPOSITORY" --json conclusion -q '.conclusion // ""')
+            result=$(gh run view 50178133233 --repo "$GITHUB_REPOSITORY" --json conclusion -q '.conclusion // ""')
             if [ "$result" = "success" ]; then exit 0; fi
             if [ -n "$result" ]; then exit 1; fi
             sleep 15
@@ -62,13 +62,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 50177532052
+          run-id: 50178133233
           name: yechat-0.7.3-x86_64-test
           path: new
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 50177532052
+          run-id: 50178133233
           name: yechat-0.7.3-android-source
           path: source
       - name: Upgrade and run test-only instrumentation with generated media
@@ -116,7 +116,8 @@ jobs:
               private Object call(Object receiver,String method,Object... args) throws Exception {
                   Class<?> t = receiver instanceof Class ? (Class<?>)receiver : receiver.getClass();
                   for(Method m:t.getMethods()) if(m.getName().equals(method) && m.getParameterCount()==args.length)
-                      return m.invoke(receiver instanceof Class ? null : receiver,args);
+                      { m.setAccessible(true);
+                      return m.invoke(receiver instanceof Class ? null : receiver,args); }
                   throw new AssertionError(method);
               }
               private void check(boolean value) {
@@ -184,6 +185,23 @@ jobs:
                   call(packs,"install",91L,"Animated",animated);
                   check(((long[])call(packs,"installed",91L)).length==2);
                   android.util.Log.i("StudioProbe","PASS WebM and TGS storage");
+                  asset("pack.yestickers");
+                  asset("hello.tgs");
+                  long ferris=(long)call(packs,"importBundle",91L,android.net.Uri.parse(uri("pack.yestickers")));
+                  Object pack=type(LIB+"YeChatStickerPack").getMethod("lookup",long.class,long.class).invoke(packs,91L,ferris);
+                  check(((List<?>)call(pack,"getStickers")).size()==23);
+                  check("Animated Ferris 🦀".equals(call(pack,"getTitle")));
+                  Object decoder=type(BASE+"core.ui.sticker.LottieStickerDecoder").getConstructor().newInstance();
+                  Object anim=call(decoder,"decode",new File(dir,"hello.tgs"));
+                  check(anim!=null);
+                  Object render=call(anim,"newRenderer");
+                  android.graphics.Bitmap first=android.graphics.Bitmap.createBitmap(256,256,android.graphics.Bitmap.Config.ARGB_8888);
+                  android.graphics.Bitmap second=android.graphics.Bitmap.createBitmap(256,256,android.graphics.Bitmap.Config.ARGB_8888);
+                  check((boolean)call(render,"render",0,first));
+                  check((boolean)call(render,"render",40,second));
+                  check(!first.sameAs(second));
+                  call(render,"release");
+                  android.util.Log.i("StudioProbe","PASS Animated Ferris, 23 stickers in a bundle, two distinct rendered frames");
               }
           }
           JAVA
@@ -202,6 +220,26 @@ jobs:
           BT=$(dirname "$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -1)")
           TARGET=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
           mkdir -p assets tests
+          # Public-domain Animated Ferris assets. Rebuild the fixture with no third-party code.
+          curl --fail --retry 3 -sSL https://codeload.github.com/Turbo87/animated-ferris/zip/8ab2523c20d70d44ca780efb66ec8c41e9b28c29 -o ferris.zip
+          python3 - <<'PY'
+          import gzip, json, zipfile, re, struct, pathlib
+          def utf(s):
+              data = s.encode('utf-16-be')
+              raw = b''.join(chr(x).encode('utf-8','surrogatepass') for x, in struct.iter_unpack('>H',data))
+              return struct.pack('>H',len(raw))+raw
+          z = zipfile.ZipFile('ferris.zip')
+          emojis = re.findall(r'^\| \d\d \| [^|]+ \| (.+?) \|$',z.read(next(k for k in z.namelist() if k.endswith('/README.md'))).decode(),re.M)
+          files=sorted(k for k in z.namelist() if '/animations/' in k and k.endswith('.json'))
+          assert len(files)==len(emojis)==23
+          with open('assets/pack.yestickers','wb') as target:
+              target.write(b'YES1'+utf('Animated Ferris 🦀')+struct.pack('>I',len(files)))
+              for i,(path,emoji) in enumerate(zip(files,emojis)):
+                  content=json.dumps(json.loads(z.read(path)),ensure_ascii=False,separators=(',',':')).encode()
+                  raw=gzip.compress(content,compresslevel=9,mtime=0)
+                  if i==0: pathlib.Path('assets/hello.tgs').write_bytes(raw)
+                  target.write(utf(emoji)+struct.pack('>I',len(raw))+raw)
+          PY
           ffmpeg -v error -f lavfi -i testsrc2=size=240x180:rate=20 -t 2 -c:v libx264 -pix_fmt yuv420p assets/clip.mp4
           ffmpeg -v error -i assets/clip.mp4 -t 1 -c:v libvpx-vp9 -b:v 100k -an assets/loop.webm
           ffmpeg -v error -i assets/clip.mp4 -frames:v 1 -threads 1 assets/a.png
