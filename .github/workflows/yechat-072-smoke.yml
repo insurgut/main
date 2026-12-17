@@ -159,6 +159,68 @@ jobs:
               if i==0: submit(nodes,'Подтвердить код')
           print('Offline failure and retry passed')
           PY
+      - uses: actions/download-artifact@v4
+        if: always() && hashFiles('new/*.apk') != ''
+        with:
+          github-token: ${{ github.token }}
+          run-id: 49937096473
+          name: yechat-0.7.2-android-source
+          path: source
+      - name: Exercise sticker storage against Android framework and APK classes
+        if: always() && hashFiles('new/*.apk') != ''
+        run: |
+          set -eu
+          target=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
+          d8=$(find "$ANDROID_HOME/build-tools" -name d8 -type f | sort -V | tail -1)
+          tar xOzf source/*.tar.gz ./core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YePackDisk.kt > YePackDisk.kt
+          cat > StickerCheck.kt <<'KT'
+          package dev.kyralabs.pingogram.core.tdlib.main
+          import android.content.ContextWrapper
+          import android.graphics.Bitmap
+          import java.io.*
+          fun main() {
+              val top = File("/data/local/tmp/test-" + System.currentTimeMillis())
+              val context = object : ContextWrapper(null) { override fun getFilesDir() = top }
+              try {
+                  val disk = YePackDisk(context, 0)
+                  val out = ByteArrayOutputStream()
+                  val b = Bitmap.createBitmap(64, 56, Bitmap.Config.ARGB_8888)
+                  b.eraseColor(0xffcc3355.toInt())
+                  check(b.compress(Bitmap.CompressFormat.WEBP, 96, out))
+                  val saved = disk.copy(101, out.toByteArray(), "🦊")
+                  check(saved.width == 64 && saved.height == 56)
+                  val pack = YePack(33L, "ye_fox", "Лиса", 1, listOf(saved))
+                  disk.write(101, listOf(pack))
+                  check(YePackDisk(context, 0).read(101).single() == pack)
+                  check(disk.read(102).isEmpty() && YePackDisk(context, 1).read(101).isEmpty())
+                  val export = ByteArrayOutputStream()
+                  YePackFormat.write(export, pack.title, pack.stickers) { disk.art(101,it.key).readBytes() }
+                  var count = 0
+                  val title = YePackFormat.read(export.toByteArray().inputStream()) { data, emoji ->
+                      check(data.contentEquals(out.toByteArray()) && emoji == saved.emoji)
+                      count++
+                  }
+                  check(title == pack.title && count == 1)
+                  check(runCatching { YePackFormat.read(export.toByteArray().dropLast(1).toByteArray().inputStream()) { _, _ -> } }.isFailure)
+                  check(runCatching { disk.copy(101, ByteArray(128), "") }.isFailure)
+                  println("PASS WebP decode, save, reopen, slot/owner isolation, export, reimport, truncation and invalid input")
+              } finally { top.deleteRecursively() }
+          }
+          KT
+          if ! command -v kotlinc; then
+            compiler=$(find /usr/share /opt -name 'kotlin-compiler-embeddable-*.jar' -type f | sort -V | tail -1)
+            test -n "$compiler"
+            lib=$(dirname "$compiler")
+            java -cp "$lib/*" org.jetbrains.kotlin.cli.jvm.K2JVMCompiler -no-reflect -no-stdlib -cp "$target:$(find "$lib" -name 'kotlin-stdlib-[0-9]*.jar' | head -1)" -d classes StickerCheck.kt YePackDisk.kt
+          else
+            kotlinc StickerCheck.kt YePackDisk.kt -cp "$target" -d classes
+          fi
+          "$d8" --lib "$target" --min-api 26 --output checkst.jar $(find classes -name 'StickerCheck*.class')
+          adb push checkst.jar /data/local/tmp/checkst.jar
+          adb push new/*.apk /data/local/tmp/verify.apk
+          adb shell chmod 444 /data/local/tmp/checkst.jar /data/local/tmp/verify.apk
+          adb shell 'CLASSPATH=/data/local/tmp/checkst.jar:/data/local/tmp/verify.apk app_process /system/bin dev.kyralabs.pingogram.core.tdlib.main.StickerCheckKt' | tee result.txt
+          grep -q '^PASS WebP' result.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
