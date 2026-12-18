@@ -1,0 +1,36 @@
+--- a/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelViewModelTest.kt
++++ b/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelViewModelTest.kt
+@@ -392,6 +392,27 @@
+         }
+ 
+     @Test
++    fun `GIF search ignores duplicate changes and retries the selected catalog`() =
++        runTest {
++            inlineBots.bots["gif"] = InlineBot(GIF_BOT, GIF_BOT, "gif", "", needsLocation = false)
++            inlineBots.onResults = { Outcome.Failure(DomainError.Network) }
++            val viewModel = viewModel()
++            opened(viewModel)
++            viewModel.onEvent(EmojiPanelEvent.GifQueryChanged("кот"))
++            advanceTimeBy(500)
++            viewModel.onEvent(EmojiPanelEvent.GifQueryChanged("кот "))
++            assertTrue(inlineBots.queries.isEmpty())
++            advanceTimeBy(201)
++            runCurrent()
++            assertEquals(listOf("кот"), inlineBots.queries.map { it.query })
++            viewModel.onEvent(EmojiPanelEvent.GifQueryChanged("кот", commons = true))
++            runCurrent()
++            viewModel.onEvent(EmojiPanelEvent.RetryGifs)
++            runCurrent()
++            assertEquals(listOf("", "ye_commons", "ye_commons"), inlineBots.queries.map { it.offset })
++        }
++
++    @Test
+     fun `a failed search shows its error, and try again asks again`() =
+         runTest {
+             inlineBots.bots["gif"] = InlineBot(GIF_BOT, GIF_BOT, "gif", "", needsLocation = false)
+@@ -607,4 +628,4 @@
+ private const val GIF_BOT = 140L
+ 
+ /** The pause after the last change of the query before it is searched, and a little more. */
+-private const val SEARCH_PAUSE = 401L
++private const val SEARCH_PAUSE = 701L
