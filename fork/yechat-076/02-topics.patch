@@ -1,0 +1,517 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
+index c688e76..fbee266 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
+@@ -41,6 +41,9 @@ import dev.kyralabs.pingogram.feature.chat.ui.ChatItem
+ import dev.kyralabs.pingogram.feature.chat.ui.ChatSubtitle
+ import dev.kyralabs.pingogram.feature.chat.ui.ChatUiState
+ import dev.kyralabs.pingogram.feature.chat.ui.DiscussionConversationSurface
++import dev.kyralabs.pingogram.feature.chat.ui.DiscussionChannel
++import dev.kyralabs.pingogram.feature.chat.ui.DiscussionChannels
++import dev.kyralabs.pingogram.feature.chat.ui.DiscussionShortcuts
+ import dev.kyralabs.pingogram.feature.chat.ui.DiscussionTopicsSurface
+ import dev.kyralabs.pingogram.feature.chat.ui.GroupPosition
+ import dev.kyralabs.pingogram.feature.chat.ui.SenderAvatar
+@@ -104,13 +107,17 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+         var detail by remember(nav) { mutableStateOf<JSONObject?>(null) }
+         var failed by remember(nav) { mutableStateOf(false) }
+         var refresh by remember { mutableIntStateOf(0) }
+-        var editor by remember(nav) { mutableStateOf<TopicEditorUiState?>(null) }
++        var editor by remember(nav.id) { mutableStateOf<TopicEditorUiState?>(null) }
+         var older by remember(nav) { mutableStateOf(emptyList<JSONObject>()) }
+         var cursor by remember(nav) { mutableStateOf<Long?>(null) }
+         var pageFailed by remember(nav) { mutableStateOf(false) }
+         var paging by remember(nav) { mutableStateOf(false) }
+         var nearOldest by remember(nav) { mutableStateOf(false) }
+-        val composer = remember(nav) { ComposerText() }
++        // Retain ordinary drafts across channels of this server only. Never retain a private notice.
++        val drafts = remember(nav.id) { mutableMapOf<Long, ComposerText>() }
++        val composer = remember(nav) { drafts.getOrPut(nav.topic ?: -1L) { ComposerText() } }
++        var channelIndex by remember(nav.id) { mutableStateOf(emptyList<SpaceTopic>()) }
++        var serverTitle by remember(nav.id) { mutableStateOf("") }
+         val noticeComposer = remember(nav) { ComposerText() }
+         var noticeTarget by remember(nav) { mutableStateOf<NoticeTarget?>(null) }
+         var noticePerson by remember(nav) { mutableStateOf<DiscussionPerson?>(null) }
+@@ -118,7 +125,7 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+         var confirmation by remember(nav) { mutableStateOf<PendingNotice?>(null) }
+         var notices by remember(nav) { mutableStateOf(emptyList<ReceivedNotice>()) }
+         var clock by remember(nav) { androidx.compose.runtime.mutableLongStateOf(SystemClock.elapsedRealtime()) }
+-        var draft by remember { mutableStateOf<SpaceDraft?>(null) }
++        val attempts = remember(nav.id) { mutableMapOf<Long, SpaceDraft>() }
+         val selected = nav
+         val id = selected.id
+         val topic = selected.topic
+@@ -157,8 +164,9 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+             when {
+                 form != null -> form = null
+                 openInfo -> openInfo = false
++                editor != null -> editor = null
+                 noticeTarget != null -> clearNoticeDraft()
+-                selected.topic != null -> nav = SpaceNav(id, title = info?.optString("title") ?: "Сервер")
++                selected.topic != null -> nav = SpaceNav(id, title = serverTitle.ifBlank { "Сервер" })
+                 id != null -> nav = SpaceNav()
+                 else -> onClose()
+             }
+@@ -192,6 +200,10 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                         }
+                         // Clear plaintext notice data from the independently retained message page.
+                         fresh.remove("notices")
++                        channelIndex = listOf(SpaceTopic(0L, "Объявления", true)) + fresh.rows("topics").map {
++                            SpaceTopic(it.getLong("id"), it.getString("title"), tag = it.optString("tag"))
++                        }
++                        serverTitle = fresh.getJSONObject("space").getString("title")
+                         detail = fresh
+                     }
+                     failed = false
+@@ -200,7 +212,7 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                 } catch (_: Exception) {
+                     failed = true
+                     // Membership might have been revoked. Do not show previously loaded data after a failed check.
+-                    if (id == null) list = null else { detail = null; older = emptyList(); cursor = null; notices = emptyList() }
++                    if (id == null) list = null else { detail = null; older = emptyList(); cursor = null; notices = emptyList(); channelIndex = emptyList() }
+                 }
+                 delay(if (id == null) 12000L else 4000L)
+             }
+@@ -333,11 +345,7 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+             val rows = remember(payload, id) {
+                 if (id == null) payload?.rows("spaces").orEmpty().map {
+                     SpaceTopic(it.getLong("id"), it.getString("title"), tag = it.optString("tag"))
+-                } else if (payload == null) emptyList() else {
+-                    listOf(SpaceTopic(0L, "Объявления", true)) + payload.rows("topics").map {
+-                        SpaceTopic(it.getLong("id"), it.getString("title"), tag = it.optString("tag"))
+-                    }
+-                }
++                } else channelIndex
+             }
+             // Stable keys keep the original forum list's item animations and click targets correct after polling.
+             val ids = remember(id) { mutableMapOf<Long, Int>() }
+@@ -346,6 +354,7 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+             }
+             val header = discussionHeader(id, info?.optString("title") ?: selected.title,
+                 if (id == null) null else "Обсуждения")
++            val rights = payload?.optJSONObject("permissions").discussionFlags()
+             DiscussionTopicsSurface(
+                 state = ForumTopicsUiState(
+                     header = header,
+@@ -360,6 +369,15 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                     management = TopicManagementUiState(editor = editor),
+                 ),
+                 snackbar = snackbar,
++                shortcuts = {
++                    DiscussionShortcuts(
++                        invite = if (id == null && relay != null) ({ input = ""; form = SpaceForm.Join }) else null,
++                        manage = if (id != null && rights.any { it in setOf("edit_topics","manage_settings","list_members") })
++                            ({ form = SpaceForm.Admin }) else null,
++                        info = if (id != null) ({ openInfo = true }) else null,
++                        enabled = !busy,
++                    )
++                },
+                 onEvent = { if (it == ForumTopicsEvent.Retry) refresh++ },
+                 onTopicEvent = { event ->
+                     if (id != null && !busy) when (event) {
+@@ -425,69 +443,91 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+             // A private draft has its own buffer and will never use the ordinary send path.
+             val target = noticeTarget
+             val activeComposer = if (target != null) noticeComposer else composer
+-            DiscussionConversationSurface(
+-                state = ChatUiState(
+-                    header = discussionHeader(id, selected.title, info?.optString("title")),
+-                    content = when {
+-                        failed -> ChatContent.Error(DomainError.Network)
+-                        detail == null -> ChatContent.Loading
+-                        items.isEmpty() -> ChatContent.Empty
+-                        else -> ChatContent.Content(items, reachedStart = next <= 0L, isLoadingOlder = paging,
+-                            olderError = DomainError.Network.takeIf { pageFailed })
+-                    },
+-                    composer = if ((target != null && canNotice) || (target == null && canWrite)) {
+-                        ComposerUiState.Available(canSchedule = false, textOnly = true, bar = target?.let {
+-                            ComposerBar.Reply(messageId = Long.MIN_VALUE,
+-                                sender = UiText.Plain("Только @" + it.person.name),
+-                                preview = UiText.Plain("Исчезнет через " + noticeTtlLabel(it.seconds)))
+-                        })
+-                    } else ComposerUiState.Hidden,
+-                ),
+-                composer = activeComposer,
+-                snackbar = snackbar,
+-                onEvent = { event ->
+-                    when (event) {
+-                        is ChatEvent.NearOldestChanged -> nearOldest = event.isNearOldest
+-                        ChatEvent.Retry -> if (pageFailed) pageFailed = false else refresh++
+-                        ChatEvent.CancelReply -> if (!busy && target != null) clearNoticeDraft()
+-                        is ChatEvent.Send -> if (target != null && canNotice && !busy) {
+-                            val body = noticeComposer.content.text.trim()
+-                            if (body.codePointCount(0, body.length) > 4096 || body.toByteArray().size > 8192) {
+-                                notify("Сообщение слишком длинное.")
+-                            } else if (body.isNotEmpty()) {
+-                                val item = pendingNotice?.takeIf { it.target == target && it.body == body }
+-                                    ?: PendingNotice(target, body, UUID.randomUUID().toString())
+-                                pendingNotice = item
+-                                confirmation = item
+-                            }
+-                        } else if (target == null && canWrite && !busy) {
+-                            val body = composer.content.text.trim()
+-                            if (body.isNotEmpty()) {
+-                                if (body.codePointCount(0, body.length) > 4096 || body.toByteArray().size > 8192) {
+-                                    notify("Сообщение слишком длинное.")
+-                                } else {
+-                                    val pending = draft?.takeIf { it.id == id && it.topic == topic && it.body == body }
+-                                        ?: SpaceDraft(id, topic, body, UUID.randomUUID().toString())
+-                                    draft = pending
+-                                    run {
+-                                        val payload = JSONObject().put("action", "post").put("topic", topic)
+-                                            .put("body", body).put("nonce", pending.nonce)
+-                                        checkNotNull(relay).discussionRequest("POST", id, body = payload)
+-                                        draft = null
+-                                        if (composer.content.text.trim() == body) composer.setContent(FormattedText.Empty)
++            val channels = remember(channelIndex) { channelIndex.map {
++                DiscussionChannel(it.id, it.title, it.tag, it.badge())
++            } }
++            val changeAllowed = !busy && target == null && detail != null
++            DiscussionChannels(
++                server = serverTitle.ifBlank { "Сервер" }, channels = channels, current = topic,
++                enabled = changeAllowed, readOnly = detail != null && !canWrite && target == null,
++                onSelect = { key -> channelIndex.firstOrNull { it.id == key }?.let {
++                    nav = SpaceNav(id, key, it.title)
++                } },
++                onInfo = { openInfo = true },
++                onManage = if (permissions.any { it in setOf("edit_topics","manage_settings","list_members") })
++                    ({ form = SpaceForm.Admin }) else null,
++                onCreate = if ("create_topics" in permissions) ({
++                    nav = SpaceNav(id, title = serverTitle)
++                    editor = TopicEditorUiState(null, "", TopicColor.Blue, supportsColor = false)
++                }) else null,
++            ) {
++                key(id, topic) {
++                    DiscussionConversationSurface(
++                        state = ChatUiState(
++                            header = discussionHeader(id, channelIndex.firstOrNull { it.id == topic }?.title ?: selected.title,
++                                serverTitle.ifBlank { "Сервер" }),
++                            content = when {
++                                failed -> ChatContent.Error(DomainError.Network)
++                                detail == null -> ChatContent.Loading
++                                items.isEmpty() -> ChatContent.Empty
++                                else -> ChatContent.Content(items, reachedStart = next <= 0L, isLoadingOlder = paging,
++                                    olderError = DomainError.Network.takeIf { pageFailed })
++                            },
++                            composer = if ((target != null && canNotice) || (target == null && canWrite)) {
++                                ComposerUiState.Available(canSchedule = false, textOnly = true, bar = target?.let {
++                                    ComposerBar.Reply(messageId = Long.MIN_VALUE,
++                                        sender = UiText.Plain("Только @" + it.person.name),
++                                        preview = UiText.Plain("Исчезнет через " + noticeTtlLabel(it.seconds)))
++                                })
++                            } else ComposerUiState.Hidden,
++                        ),
++                        composer = activeComposer,
++                        snackbar = snackbar,
++                        onEvent = { event ->
++                            when (event) {
++                                is ChatEvent.NearOldestChanged -> nearOldest = event.isNearOldest
++                                ChatEvent.Retry -> if (pageFailed) pageFailed = false else refresh++
++                                ChatEvent.CancelReply -> if (!busy && target != null) clearNoticeDraft()
++                                is ChatEvent.Send -> if (target != null && canNotice && !busy) {
++                                    val body = noticeComposer.content.text.trim()
++                                    if (body.codePointCount(0, body.length) > 4096 || body.toByteArray().size > 8192) {
++                                        notify("Сообщение слишком длинное.")
++                                    } else if (body.isNotEmpty()) {
++                                        val item = pendingNotice?.takeIf { it.target == target && it.body == body }
++                                            ?: PendingNotice(target, body, UUID.randomUUID().toString())
++                                        pendingNotice = item
++                                        confirmation = item
++                                    }
++                                } else if (target == null && canWrite && !busy) {
++                                    val body = composer.content.text.trim()
++                                    if (body.isNotEmpty()) {
++                                        if (body.codePointCount(0, body.length) > 4096 || body.toByteArray().size > 8192) {
++                                            notify("Сообщение слишком длинное.")
++                                        } else {
++                                            val pending = attempts[topic]?.takeIf { it.id == id && it.topic == topic && it.body == body }
++                                                ?: SpaceDraft(id, topic, body, UUID.randomUUID().toString())
++                                            attempts[topic] = pending
++                                            run {
++                                                val payload = JSONObject().put("action", "post").put("topic", topic)
++                                                    .put("body", body).put("nonce", pending.nonce)
++                                                checkNotNull(relay).discussionRequest("POST", id, body = payload)
++                                                attempts.remove(topic)
++                                                if (composer.content.text.trim() == body) composer.setContent(FormattedText.Empty)
++                                            }
++                                        }
+                                     }
+                                 }
++                                else -> Unit
+                             }
+-                        }
+-                        else -> Unit
+-                    }
+-                },
+-                onBack = ::back,
+-                onOpenInfo = { if (!busy) openInfo = true },
+-                onWriteNotice = if (canNotice && !busy && target == null) {
+-                    { form = SpaceForm.NoticeRecipient }
+-                } else null,
+-            )
++                        },
++                        onBack = ::back,
++                        onOpenInfo = { if (!busy) openInfo = true },
++                        onWriteNotice = if (canNotice && !busy && target == null) {
++                            { form = SpaceForm.NoticeRecipient }
++                        } else null,
++                    )
++                }
++            }
+             noticePerson?.let { person ->
+                 NoticeDurationDialog(person, onClose = { noticePerson = null }, onChoose = { choice ->
+                     noticePerson = null
+@@ -546,12 +586,17 @@ private fun discussionHeader(id: Long?, title: String, status: String?) = ChatHe
+     opensChatInfo = true,
+ )
+ 
++private fun SpaceTopic.badge() = TopicIcon(
++    color = TopicColor.entries[Math.floorMod(if (tag.isBlank()) id.hashCode() else tag.hashCode(), TopicColor.entries.size)],
++    isGeneral = announcement,
++)
++
+ private fun mapDiscussionTopic(index: Int, topic: SpaceTopic) = TopicRow(
+     id = index,
+     name = topic.title,
+-    icon = TopicIcon(TopicColor.Blue, isGeneral = topic.announcement),
++    icon = topic.badge(),
+     sender = null,
+-    preview = if (topic.announcement) UiText.Plain("Публикации владельца") else topic.tag.takeIf(String::isNotBlank)?.let { UiText.Plain(it) },
++    preview = if (topic.announcement) UiText.Plain("Новости сервера") else topic.tag.takeIf(String::isNotBlank)?.let { UiText.Plain(it) },
+     time = null,
+     unreadCount = 0,
+     unreadMentionCount = 0,
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannels.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannels.kt
+new file mode 100644
+index 0000000..ea1613e
+--- /dev/null
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannels.kt
+@@ -0,0 +1,166 @@
++package dev.kyralabs.pingogram.feature.chat.ui
++
++import androidx.activity.compose.BackHandler
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.lazy.LazyColumn
++import androidx.compose.foundation.lazy.items
++import androidx.compose.foundation.lazy.rememberLazyListState
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.horizontalScroll
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalDensity
++import androidx.compose.ui.platform.testTag
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++import dev.kyralabs.pingogram.core.ui.R as UiR
++import dev.kyralabs.pingogram.feature.chat.ui.saved.LocalConversationTabs
++import dev.kyralabs.pingogram.feature.chat.ui.topics.TopicIcon
++import dev.kyralabs.pingogram.feature.chat.ui.topics.TopicIconBadge
++import kotlinx.coroutines.launch
++
++data class DiscussionChannel(val id: Long, val name: String, val tag: String, val icon: TopicIcon)
++
++@Composable
++private fun ChannelAction(label: String, icon: Int, onClick: () -> Unit) {
++    TextButton(onClick = onClick, shapes = ButtonDefaults.shapes()) {
++        Icon(painterResource(icon), null, Modifier.size(18.dp))
++        Spacer(Modifier.width(6.dp))
++        Text(label, maxLines = 1)
++    }
++}
++
++@Composable
++private fun ChannelDirectory(
++    server: String, channels: List<DiscussionChannel>, current: Long,
++    select: (Long) -> Unit, info: () -> Unit, manage: (() -> Unit)?, create: (() -> Unit)?,
++) {
++    var filter by remember { mutableStateOf("") }
++    val sections = remember(channels, filter) {
++        val key = filter.trim().removePrefix("#")
++        channels.filter { it.name.contains(key,true) || it.tag.contains(key,true) }
++            .groupBy { it.tag.trim() }
++    }
++    Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 12.dp)) {
++        ListItem(onClick = info, content = { Text(server, style = MaterialTheme.typography.titleLarge,
++            maxLines = 2, overflow = TextOverflow.Ellipsis) },
++            trailingContent = { Icon(painterResource(UiR.drawable.ic_chevron_right), null) })
++        OutlinedTextField(value = filter, onValueChange = { filter = it.take(80) },
++            modifier = Modifier.fillMaxWidth().testTag("server-filter"),
++            placeholder = { Text("Тема или метка") }, singleLine = true,
++            leadingIcon = { Icon(painterResource(UiR.drawable.ic_search), null) },
++            trailingIcon = if (filter.isEmpty()) null else ({
++                IconButton(onClick = { filter = "" }) { Icon(painterResource(UiR.drawable.ic_close), "Очистить") }
++            }), shape = MaterialTheme.shapes.extraLarge)
++        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp),
++            verticalArrangement = Arrangement.spacedBy(3.dp)) {
++            if (sections.isEmpty()) item { Text("Темы не найдены", Modifier.padding(16.dp)) }
++            sections.forEach { (tag, rows) ->
++                item(key = "tag:$tag") {
++                    Text(tag.ifEmpty { "Темы" }, Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp),
++                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
++                }
++                items(rows, key = { it.id }) { row ->
++                    NavigationDrawerItem(
++                        selected = row.id == current,
++                        onClick = { select(row.id) },
++                        icon = { TopicIconBadge(row.icon, size = 34.dp, onSelection = row.id == current) },
++                        label = { Text(row.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
++                        modifier = Modifier.testTag("server-topic-${row.id}"),
++                    )
++                }
++            }
++        }
++        if (create != null || manage != null) {
++            HorizontalDivider()
++            Row(Modifier.horizontalScroll(rememberScrollState())) {
++                if (create != null) ChannelAction("Новая тема", UiR.drawable.ic_add, create)
++                if (manage != null) ChannelAction("Управление", UiR.drawable.ic_settings, manage)
++            }
++        }
++    }
++}
++
++/** A persistent list on expanded displays and a searchable left drawer on phones. */
++@Composable
++fun DiscussionChannels(
++    server: String, channels: List<DiscussionChannel>, current: Long, readOnly: Boolean,
++    enabled: Boolean, onSelect: (Long) -> Unit, onInfo: () -> Unit, onManage: (() -> Unit)?,
++    onCreate: (() -> Unit)?, content: @Composable () -> Unit,
++) {
++    val drawer = rememberDrawerState(DrawerValue.Closed)
++    val scope = rememberCoroutineScope()
++    val open = { scope.launch { drawer.open() }; Unit }
++    val close = { scope.launch { drawer.close() }; Unit }
++    BoxWithConstraints(Modifier.fillMaxSize()) {
++        val wide = maxWidth >= 820.dp
++        val rail = !wide && maxWidth >= 390.dp && LocalDensity.current.fontScale <= 1.2f
++        val panel: @Composable () -> Unit = {
++            ChannelDirectory(server, channels, current,
++                select = { if (!wide) close(); if (enabled && it != current) onSelect(it) },
++                info = { if (!wide) close(); if (enabled) onInfo() },
++                manage = onManage?.let { action -> { if (!wide) close(); if (enabled) action() } },
++                create = onCreate?.let { action -> { if (!wide) close(); if (enabled) action() } })
++        }
++        val body: @Composable () -> Unit = {
++            Row(Modifier.fillMaxSize()) {
++                if (wide) {
++                    Surface(Modifier.width(306.dp).fillMaxHeight().safeDrawingPadding()) { panel() }
++                    VerticalDivider()
++                } else if (rail) {
++                    val list = rememberLazyListState()
++                    LaunchedEffect(current, channels.size) {
++                        val index = channels.indexOfFirst { it.id == current }
++                        if (index >= 0 && list.layoutInfo.visibleItemsInfo.none { it.index == index }) list.scrollToItem(index)
++                    }
++                    Surface(modifier = Modifier.width(72.dp).fillMaxHeight(),
++                        color = MaterialTheme.colorScheme.surfaceContainerLow) {
++                        Column(Modifier.systemBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
++                            IconButton(onClick = open, enabled = enabled, modifier = Modifier.testTag("all-topics")) {
++                                Icon(painterResource(UiR.drawable.ic_search), "Все темы")
++                            }
++                            LazyColumn(state = list, modifier = Modifier.weight(1f)) {
++                                items(channels, key = { it.id }) { channel ->
++                                    val selected = current == channel.id
++                                    NavigationRailItem(selected = selected, enabled = enabled,
++                                        onClick = { if (selected) open() else onSelect(channel.id) },
++                                        icon = { TopicIconBadge(channel.icon, size = 28.dp, onSelection = selected) },
++                                        label = { Text(channel.name, maxLines = 1, overflow = TextOverflow.Ellipsis) })
++                                }
++                            }
++                        }
++                    }
++                }
++                val tabs: (@Composable () -> Unit)? = if ((!wide && !rail) || readOnly) ({
++                    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
++                        verticalAlignment = Alignment.CenterVertically) {
++                        if (!wide && !rail) ChannelAction("Темы", UiR.drawable.ic_tag, open)
++                        if (readOnly) Text("Только чтение", Modifier.padding(10.dp), style = MaterialTheme.typography.labelLarge,
++                            color = MaterialTheme.colorScheme.onSurfaceVariant)
++                    }
++                }) else null
++                Box(Modifier.weight(1f).fillMaxHeight()) {
++                    CompositionLocalProvider(LocalConversationTabs provides tabs) { content() }
++                }
++            }
++        }
++        if (wide) body() else {
++            ModalNavigationDrawer(drawerState = drawer, gesturesEnabled = enabled || drawer.isOpen,
++                drawerContent = { ModalDrawerSheet { panel() } }, content = body)
++            BackHandler(enabled = drawer.isOpen, onBack = close)
++        }
++    }
++}
++
++@Composable
++fun DiscussionShortcuts(invite: (() -> Unit)?, manage: (() -> Unit)?, info: (() -> Unit)?, enabled: Boolean) {
++    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
++        horizontalArrangement = Arrangement.spacedBy(4.dp)) {
++        if (invite != null) ChannelAction("По приглашению", UiR.drawable.ic_link) { if (enabled) invite() }
++        if (info != null) ChannelAction("О сервере", UiR.drawable.ic_group) { if (enabled) info() }
++        if (manage != null) ChannelAction("Управление", UiR.drawable.ic_settings) { if (enabled) manage() }
++    }
++}
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChatSurface.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChatSurface.kt
+index 9740a42..11ffd98 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChatSurface.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChatSurface.kt
+@@ -45,6 +45,7 @@ fun DiscussionTopicsSurface(
+     onOpenInfo: () -> Unit,
+     onCreateSpace: (() -> Unit)? = null,
+     onFindSpace: (() -> Unit)? = null,
++    shortcuts: (@Composable () -> Unit)? = null,
+ ) = ForumTopicsScreen(
+     state = state,
+     onEvent = onEvent,
+@@ -54,5 +55,6 @@ fun DiscussionTopicsSurface(
+     onOpenInfo = onOpenInfo,
+     onCreateSpace = onCreateSpace,
+     onFindSpace = onFindSpace,
++    shortcuts = shortcuts,
+     snackbarHostState = snackbar,
+ )
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/topics/ForumTopicsScreen.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/topics/ForumTopicsScreen.kt
+index 4d9ac40..bc1d0bb 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/topics/ForumTopicsScreen.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/topics/ForumTopicsScreen.kt
+@@ -38,6 +38,7 @@ import androidx.compose.runtime.rememberUpdatedState
+ import androidx.compose.runtime.snapshotFlow
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.unit.dp
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.graphics.graphicsLayer
+ import androidx.compose.ui.platform.LocalResources
+@@ -106,6 +107,7 @@ internal fun ForumTopicsScreen(
+     onOpenInfo: (() -> Unit)? = null,
+     onCreateSpace: (() -> Unit)? = null,
+     onFindSpace: (() -> Unit)? = null,
++    shortcuts: (@Composable () -> Unit)? = null,
+     listState: LazyListState = rememberLazyListState(),
+     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() },
+ ) {
+@@ -138,7 +140,21 @@ internal fun ForumTopicsScreen(
+         contentColor = MaterialTheme.colorScheme.onSurface,
+     ) { innerPadding ->
+         ContentSheet(innerPadding, Modifier.consumeWindowInsets(innerPadding)) { contentPadding ->
+-            TopicsBody(state.content, onEvent, onTopicEvent, onOpenTopic, listState, contentPadding)
++            if (shortcuts == null) {
++                TopicsBody(state.content, onEvent, onTopicEvent, onOpenTopic, listState, contentPadding)
++            } else {
++                androidx.compose.foundation.layout.Column(Modifier.fillMaxSize().padding(contentPadding)) {
++                    shortcuts()
++                    if (state.content == TopicsContent.Empty) {
++                        EmptyState(scene = Illustrations.s20, title = "Здесь будут серверы",
++                            body = "Найди открытый сервер, введи приглашение или создай свой.",
++                            modifier = Modifier.fillMaxSize())
++                    } else {
++                        TopicsBody(state.content, onEvent, onTopicEvent, onOpenTopic, listState,
++                            androidx.compose.foundation.layout.PaddingValues(0.dp))
++                    }
++                }
++            }
+         }
+     }
+     TopicManagementDialogs(state.management, onTopicEvent)
