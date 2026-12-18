@@ -1,0 +1,257 @@
+name: yeчат 0.7.5 Android 17 media probe
+on:
+  push:
+    branches: [main-fork-build]
+    paths: ['.github/workflows/yechat-075-studio.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Set up Android 17 x86_64
+        run: |
+          set -eu
+          test -c /dev/kvm
+          sudo chown "$(id -un)" /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          sdkmanager 'platform-tools' 'emulator' 'system-images;android-37.0;default;x86_64'
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --force -n ye17 -p "$ANDROID_AVD_HOME/ye17.avd" -k 'system-images;android-37.0;default;x86_64'
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends -y ffmpeg libpulse0 libgl1 libx11-6 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libnss3 libxcomposite1
+          emulator -version | head
+          emulator -accel-check
+          sed -i '/^disk.dataPartition.size/d; /^hw.ramSize/d; /^hw.lcd./d' "$ANDROID_AVD_HOME/ye17.avd/config.ini"
+          printf '%s\n' hw.lcd.width=1080 hw.lcd.height=2340 hw.lcd.density=420 >> "$ANDROID_AVD_HOME/ye17.avd/config.ini"
+          echo 'disk.dataPartition.size=3G' >> "$ANDROID_AVD_HOME/ye17.avd/config.ini"
+          echo 'hw.ramSize=3072' >> "$ANDROID_AVD_HOME/ye17.avd/config.ini"
+          emulator -avd ye17 -verbose -camera-back none -camera-front none -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -accel on -no-metrics > /tmp/emu.log 2>&1 &
+          pid=$!
+          adb start-server
+          for i in $(seq 1 100); do
+            if ! kill -0 "$pid"; then tail -100 /tmp/emu.log; exit 1; fi
+            if adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then break; fi
+            sleep 3
+          done
+          adb shell getprop sys.boot_completed | grep -q 1 || { tail -100 /tmp/emu.log; exit 1; }
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell input keyevent 82
+          adb shell getprop ro.build.version.sdk | grep 37
+      - name: Require completed Android build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 50); do
+            result=$(gh run view 50298698655 --repo "$GITHUB_REPOSITORY" --json conclusion -q '.conclusion // ""')
+            if [ "$result" = "success" ]; then exit 0; fi
+            if [ -n "$result" ]; then exit 1; fi
+            sleep 15
+          done
+          exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50182583841
+          name: yechat-0.7.4-x86_64-test
+          path: old
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50298698655
+          name: yechat-0.7.5-x86_64-test
+          path: new
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50298698655
+          name: yechat-0.7.5-android-source
+          path: source
+      - name: Upgrade and run test-only instrumentation with generated media
+        run: |
+          cat >StudioProbe.java <<'JAVA'
+          package ye.qa;
+          
+          import android.app.Instrumentation;
+          import android.content.Context;
+          import android.os.Bundle;
+          import java.io.*;
+          import java.util.*;
+          
+          import java.lang.reflect.*;
+          
+          public final class StudioProbe extends Instrumentation {
+              private static final String BASE = "dev.kyralabs.pingogram.";
+              private static final String LIB = BASE+"core.tdlib.main.";
+              private Context app;
+              private File dir;
+          
+              @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
+              @Override public void onStart() {
+                  Bundle result = new Bundle();
+                  try {
+                      app = getTargetContext();
+                      dir = new File(app.getCacheDir(), "ye-sticker-share");
+                      dir.mkdirs();
+                      verify();
+                      result.putString("result", "PASS_STUDIO_075");
+                      finish(-1, result);
+                  } catch(Throwable t) {
+                      result.putString("result","FAIL_STUDIO_075");
+                      android.util.Log.e("StudioProbe","Disposable media test failed",t);
+                      finish(0, result);
+                  }
+              }
+          
+              private Class<?> type(String name) throws Exception { return app.getClassLoader().loadClass(name); }
+              private Object singleton(String name) throws Exception { return type(name).getField("INSTANCE").get(null); }
+              private Object newLib(String name,Object... args) throws Exception {
+                  for(Constructor<?> c:type(LIB+name).getConstructors()) if(c.getParameterCount()==args.length) return c.newInstance(args);
+                  throw new AssertionError(name);
+              }
+              private Object call(Object receiver,String method,Object... args) throws Exception {
+                  Class<?> t = receiver instanceof Class ? (Class<?>)receiver : receiver.getClass();
+                  for(Method m:t.getMethods()) if(m.getName().equals(method) && m.getParameterCount()==args.length)
+                      { m.setAccessible(true);
+                      return m.invoke(receiver instanceof Class ? null : receiver,args); }
+                  throw new AssertionError(method);
+              }
+              private void check(boolean value) {
+                  if(!value) throw new AssertionError();
+              }
+              private Object await(String name,Object receiver,Object... args)throws Exception{
+                  java.util.concurrent.CountDownLatch latch=new java.util.concurrent.CountDownLatch(1);
+                  Object[] result=new Object[1];
+                  Object cont=java.lang.reflect.Proxy.newProxyInstance(app.getClassLoader(),new Class[]{type("kotlin.coroutines.Continuation")},
+                    (p,m,a)-> {
+                      if(m.getName().equals("getContext"))return singleton("kotlin.coroutines.EmptyCoroutineContext");
+                      if(m.getName().equals("resumeWith")){result[0]=a[0];latch.countDown();return singleton("kotlin.Unit");}
+                      if(m.getName().equals("hashCode"))return System.identityHashCode(p);
+                      if(m.getName().equals("equals"))return p==a[0];
+                      return "QA";
+                    });
+                  Object[] all=Arrays.copyOf(args,args.length+1);
+                  all[args.length]=cont;
+                  Object value=call(receiver,name,all);
+                  if(!(value instanceof List)){
+                      if(!latch.await(48,java.util.concurrent.TimeUnit.SECONDS))throw new IOException();
+                      value=result[0];
+                      call(type("kotlin.ResultKt"),"throwOnFailure",value);
+                  }
+                  return value;
+              }
+              private int search(Object provider,Object media,String query,boolean direct)throws Exception{
+                  Object value=await("search",provider,query,"",direct);
+                  Object rows=call(provider,"rows",value,media);
+                  Object[] files=(Object[])rows.getClass().getField("results").get(rows);
+                  for(Object row:files){
+                      Object animation=row.getClass().getField("animation").get(row);
+                      Object clip=animation.getClass().getField("animation").get(animation);
+                      int id=clip.getClass().getField("id").getInt(clip);
+                      check(call(media,"fetch",id)!=null);
+                      Object thumbnail=animation.getClass().getField("thumbnail").get(animation);
+                      Object pic=thumbnail.getClass().getField("file").get(thumbnail);
+                      check(call(media,"fetch",pic.getClass().getField("id").getInt(pic))!=null);
+                  }
+                  return files.length;
+              }
+              private String cause(Throwable problem)throws Exception{
+                  Throwable c=problem;
+                  while(c instanceof InvocationTargetException)c=c.getCause();
+                  if(c==null)return "none";
+                  if(c.getClass().getName().equals(LIB+"Failure"))return "code="+call(c,"getStatus");
+                  return c.getClass().getSimpleName();
+              }
+              private void verify()throws Exception{
+                  String ver=app.getPackageManager().getPackageInfo(app.getPackageName(),0).versionName;
+                  boolean old=ver.equals("0.7.4");
+                  Object core=newLib("MainClient",app,23);
+                  Object media=newLib("MainRelayMedia",app,23,core);
+                  Object provider=singleton(LIB+"YeChatGifSearch");
+                  try{
+                      if(old)await("search",provider,"кот","");
+                      else await("search",provider,"кот","",false);
+                      throw new AssertionError("unauthenticated");
+                  }catch(Exception e){
+                      String status=cause(e);
+                      android.util.Log.i("StudioProbe","Test "+ver+" POST /v1/3be1 no session "+status);
+                      if(old)check(status.equals("code=503"));
+                      else check(!status.equals("code=503"));
+                  }
+                  if(old)return;
+                  for(String word:new String[]{"Смех","кот","Земля"}){
+                      try{
+                          int n=search(provider,media,word,!word.equals("Смех"));
+                          android.util.Log.i("StudioProbe","Live picker "+word+" GIF+poster pairs="+n);
+                      }catch(Exception e){android.util.Log.i("StudioProbe","Live picker "+word+" "+cause(e));}
+                  }
+                  Object commons=singleton(LIB+"YeCommonsGifs");
+                  String payload;
+                  try(InputStream s=getContext().getAssets().open("response.json")){
+                      payload=new String(readAll(s),"UTF-8");
+                  }
+                  List<?> urls=(List<?>)call(commons,"links",new org.json.JSONObject(payload));
+                  check(urls.size()==1);
+                  Object item;
+                  try(InputStream s=getContext().getAssets().open("real.gif")){
+                      item=call(singleton(LIB+"YeReactionGifs"),"decode",readAll(s));
+                  }
+                  check(item!=null);
+                  Object results=call(provider,"rows",Collections.singletonList(item),media);
+                  check(((Object[])results.getClass().getField("results").get(results)).length==1);
+                  android.util.Log.i("StudioProbe","PASS Commons URL normalization, valid GIF and poster in picker");
+              }
+              private byte[] readAll(InputStream s)throws Exception{
+                  ByteArrayOutputStream out=new ByteArrayOutputStream();
+                  byte[] buf=new byte[16384];
+                  for(int n;(n=s.read(buf))>0;)out.write(buf,0,n);
+                  return out.toByteArray();
+              }
+          }
+          JAVA
+          set -eu
+          pkg=dev.lisurgut.yechat.debug
+          tar xOzf source/*.tar.gz ./app/debug.keystore > qa.jks
+          BT=$(dirname "$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -1)")
+          TARGET=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
+          mkdir -p assets tests
+          ffmpeg -loglevel error -f lavfi -i testsrc2=size=128x100:rate=5 -t 1 -threads 1 assets/real.gif
+          cat >assets/response.json <<'DATA'
+          {"query":{"pages":[{"index":1,"imageinfo":[{"mime":"image/gif","size":10000,"width":200,"height":120,"duration":2,"extmetadata":{"License":{"value":"pd"}},"url":"https://upload.wikimedia.org/wikipedia/commons/4/45/Mr._Fresh_punches_camera.gif?utm_source=commons.wikimedia.org"}]},{"index":2,"imageinfo":[{"mime":"image/gif","size":10000,"width":200,"height":120,"extmetadata":{"License":{"value":"pd"}},"url":"https://upload.wikimedia.org.example.net/wikipedia/commons/a/a9/test.gif"}]}]}}
+          DATA
+          cat >AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ye.qa">
+            <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/>
+            <application android:hasCode="true" android:testOnly="true"/>
+            <instrumentation android:name="ye.qa.StudioProbe" android:targetPackage="dev.lisurgut.yechat.debug"/>
+          </manifest>
+          XML
+          javac -source 8 -target 8 -cp "$TARGET" -d tests StudioProbe.java
+          "$BT/d8" --min-api 26 --lib "$TARGET" tests/ye/qa/*.class
+          "$BT/aapt2" link -I "$TARGET" --manifest AndroidManifest.xml -A assets -o probe-raw.apk
+          zip -q probe-raw.apk classes.dex
+          "$BT/zipalign" -f 4 probe-raw.apk probe.apk
+          "$BT/apksigner" sign --ks qa.jks --ks-pass pass:android --key-pass pass:android probe.apk
+          rm -f qa.jks
+          adb install old/*.apk
+          adb shell run-as "$pkg" touch marker
+          adb install -t probe.apk
+          adb shell am instrument -w ye.qa/ye.qa.StudioProbe | tee old.log
+          adb logcat -d -s StudioProbe |tail -10
+          grep -q PASS_STUDIO_075 old.log
+          adb install -r new/*.apk
+          adb shell run-as "$pkg" ls marker
+          adb shell dumpsys package "$pkg" | grep 'versionName=0.7.5'
+          adb shell am start -W -n "$pkg/dev.kyralabs.pingogram.MainActivity"
+          sleep 5
+          adb shell pidof "$pkg"
+          adb shell am force-stop "$pkg"
+          
+          adb logcat -c
+          timeout 200 adb shell am instrument -w ye.qa/ye.qa.StudioProbe | tee qa.log
+          adb logcat -d -s StudioProbe AndroidRuntime | tail -65
+          grep -q PASS_STUDIO_075 qa.log
