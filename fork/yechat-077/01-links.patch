@@ -1,0 +1,287 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 784c424..2c9a62a 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -192,6 +192,14 @@
+                 <data android:scheme="yechat" android:host="server" android:pathPrefix="/" />
+                 <data android:scheme="yechat" android:host="invite" android:pathPrefix="/" />
+             </intent-filter>
++            <intent-filter android:autoVerify="true">
++                <action android:name="android.intent.action.VIEW" />
++                <category android:name="android.intent.category.DEFAULT" />
++                <category android:name="android.intent.category.BROWSABLE" />
++                <data android:scheme="https" android:host="ye-chat.ru" android:pathPrefix="/invite/" />
++                <data android:scheme="https" android:host="ye-chat.ru" android:pathPrefix="/server/" />
++                <data android:scheme="https" android:host="ye-chat.ru" android:pathPrefix="/profile/" />
++            </intent-filter>
+             <!-- Direct share (REQUIREMENTS.md FR-N2): text, links, photos, videos and any files other apps share,
+                  one or several. No permission: shared content:// URIs are read with the grant they come with, once the
+                  user picked a chat, and copied into the upload cache like attachments; nothing is sent before the user
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/NewChatNavigation.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/NewChatNavigation.kt
+index 1a6f438..e670b16 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/NewChatNavigation.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/NewChatNavigation.kt
+@@ -29,7 +29,7 @@ internal fun NavGraphBuilder.newChatScreens(navController: NavHostController) {
+         onBack = { navController.popBackStack() },
+         onOpenChat = openChatInPlaceOfNewChat,
+         onNewGroup = { navController.navigate(NewGroupRoute) { launchSingleTop = true } },
+-        onNewChannel = { navController.navigate(YechatServersRoute()) { launchSingleTop = true } },
++        onNewChannel = { navController.navigate(YechatServersRoute(create = true)) { launchSingleTop = true } },
+         onAddContact = { navController.navigate(SearchRoute) { launchSingleTop = true } },
+     )
+     composable<YechatServersRoute> { entry ->
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
+index fbee266..a09ab2d 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
+@@ -93,6 +93,7 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+         var nav by remember(route) { mutableStateOf(SpaceNav(route.space)) }
+         var form by remember(route) {
+             mutableStateOf(when {
++                route.create -> SpaceForm.Create
+                 route.slug != null -> SpaceForm.Search
+                 route.invite != null -> SpaceForm.Join
+                 else -> null
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/CreateActions.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/CreateActions.kt
+new file mode 100644
+index 0000000..4a04d36
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/CreateActions.kt
+@@ -0,0 +1,20 @@
++package dev.kyralabs.pingogram.ui
++
++import androidx.compose.foundation.layout.*
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.unit.dp
++import dev.kyralabs.pingogram.core.ui.theme.sizes
++
++internal val LocalCreateBar = compositionLocalOf<((Boolean) -> Unit)?> { null }
++
++@Composable
++internal fun CreateActions(choose: (Boolean) -> Unit, modifier: Modifier) {
++    Row(modifier.heightIn(min = MaterialTheme.sizes.floatingNavigationBar).padding(horizontal = 4.dp),
++        verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
++        TextButton(onClick = { choose(false) }, modifier = Modifier.weight(1f)) { Text("Чат") }
++        FilledTonalButton(onClick = { choose(true) }, modifier = Modifier.weight(1.35f),
++            contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Сервер") }
++    }
++}
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/NewChatButton.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/NewChatButton.kt
+index 84de246..c4fe15e 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/NewChatButton.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/NewChatButton.kt
+@@ -62,12 +62,12 @@ internal fun BarNewChatButton(
+             modifier = transform.size(size),
+             shape = shape,
+             // The bar's own color (`docs/DESIGN_SYSTEM.md` §6.1).
+-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+-            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
++            containerColor = if (LocalCreateBar.current != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
++            contentColor = if (LocalCreateBar.current != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+         ) {
+             Icon(
+-                painter = painterResource(UiR.drawable.ic_edit),
+-                contentDescription = stringResource(ChatsR.string.new_chat),
++                painter = painterResource(if (LocalCreateBar.current != null) UiR.drawable.ic_close else UiR.drawable.ic_add),
++                contentDescription = if (LocalCreateBar.current != null) "Закрыть" else "Создать",
+             )
+         }
+     }
+@@ -87,7 +87,7 @@ internal fun RailNewChatButton(
+     onClick: () -> Unit,
+ ) {
+     val expanded = navigationSuiteType == NavigationSuiteType.WideNavigationRailExpanded
+-    val icon = painterResource(UiR.drawable.ic_edit)
++    val icon = painterResource(UiR.drawable.ic_add)
+     val label = stringResource(ChatsR.string.new_chat)
+     val shape = CircleShape
+     NewChatButtonSlot(
+@@ -173,8 +173,8 @@ internal fun BarAddContactButton(
+             modifier = Modifier.size(size),
+             shape = shape,
+             // The bar's own color (`docs/DESIGN_SYSTEM.md` §6.1).
+-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+-            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
++            containerColor = if (LocalCreateBar.current != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
++            contentColor = if (LocalCreateBar.current != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+         ) {
+             Icon(
+                 painter = painterResource(UiR.drawable.ic_person_add),
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
+index 7cd7938..5718c09 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
+@@ -21,6 +21,7 @@ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.State
+ import androidx.compose.runtime.derivedStateOf
+ import androidx.compose.runtime.getValue
++import androidx.compose.foundation.clickable
+ import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.runtime.remember
+ import androidx.compose.runtime.rememberUpdatedState
+@@ -279,6 +280,19 @@ fun PingogramApp(
+                         }
+                         // Compact windows only: composed there even while hidden (FloatingNavigationBar).
+                         if (floatingBar) {
++                            val canCreate = showNavigation && currentTab == TopLevelDestination.Chats &&
++                                !navigationBarVisibility.isHidden && !newChatOpen
++                            val menu = remember(canCreate) { mutableStateOf(false) }
++                            val choose: (Boolean) -> Unit = { server ->
++                                menu.value = false
++                                if (server) navController.navigate(dev.kyralabs.pingogram.core.navigation.YechatServersRoute(create = true)) { launchSingleTop = true }
++                                else openNewChat()
++                            }
++                            if (menu.value) {
++                                androidx.activity.compose.BackHandler { menu.value = false }
++                                Box(Modifier.fillMaxSize().clickable(onClickLabel = "Закрыть") { menu.value = false })
++                            }
++                            CompositionLocalProvider(LocalCreateBar provides if (menu.value) choose else null) {
+                             FloatingNavigationBar(
+                                 visible = showNavigation && currentTab != null && !navigationBarVisibility.isHidden,
+                                 selected = barTab,
+@@ -286,7 +300,7 @@ fun PingogramApp(
+                                 onSelect = { navController.selectTab(it, currentTab, tabReselection) },
+                                 accountMenu = accountMenu,
+                                 newChat = {
+-                                    BarPrimaryActions(barTab, newChatOpen, openNewChat, openNewContact)
++                                    BarPrimaryActions(barTab, newChatOpen, { menu.value = !menu.value }, openNewContact)
+                                 },
+                                 modifier =
+                                     Modifier
+@@ -294,6 +308,7 @@ fun PingogramApp(
+                                         .windowInsetsPadding(WindowInsets.navigationBars)
+                                         .padding(bottom = FloatingToolbarDefaults.ScreenOffset),
+                             )
++                            }
+                         }
+                         LinkHandling(
+                             links = links,
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramNavigationBar.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramNavigationBar.kt
+index d661bbb..6d60df6 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramNavigationBar.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramNavigationBar.kt
+@@ -178,7 +178,9 @@ internal fun PingogramNavigationBar(
+                 contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                 shadowElevation = FloatingToolbarDefaults.ContainerExpandedElevationWithFab,
+             ) {
+-                NavigationTabs(selected, onSelect, showLabels, accountMenu)
++                val create = LocalCreateBar.current
++                if (create == null) NavigationTabs(selected, onSelect, showLabels, accountMenu)
++                else CreateActions(create, Modifier.width((maxWidth - buttonWidth - gap).coerceAtMost(290.dp)))
+             }
+             newChat?.invoke()
+         }
+diff --git a/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibLinkRepository.kt b/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibLinkRepository.kt
+index a8c236e..d9c008e 100644
+--- a/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibLinkRepository.kt
++++ b/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibLinkRepository.kt
+@@ -54,7 +54,7 @@ class TdlibLinkRepository
+                 YeChatShortcuts.SEARCH -> return Outcome.Success(LinkTarget.Search)
+                 YeChatShortcuts.SAVED -> return savedMessages()
+             }
+-            if (client is MainRelayClient && link.startsWith("yechat://profile")) {
++            if (client is MainRelayClient && YeChatProfileLinks.parse(link) != null) {
+                 val profile = YeChatProfileLinks.parse(link) ?: return unsupported(link)
+                 return when (val found = client.request(TdApi.SearchPublicChat(profile.username))) {
+                     is Outcome.Failure -> found.orNotFound(LinkSubject.Username)
+diff --git a/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinks.kt b/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinks.kt
+index d12a2f9..3db0947 100644
+--- a/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinks.kt
++++ b/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinks.kt
+@@ -2,17 +2,17 @@ package dev.kyralabs.pingogram.core.domain.model
+ 
+ /** The code contains public identifiers only, never a credential or login token. */
+ object YeChatProfileLinks {
+-    private val canonical = Regex("yechat://profile/([1-9][0-9]{2})/([a-z0-9_]{3,32})")
++    private val canonical = Regex("(?:yechat://|https://ye-chat[.]ru/)profile/([1-9][0-9]{2})/([a-z0-9_]{3,32})")
+     data class Profile(val id: Long, val username: String)
+ 
+     fun parse(link: String): Profile? {
+-        if (link.length !in 24..53) return null
++        if (link.length !in 24..72) return null
+         val match = canonical.matchEntire(link) ?: return null
+         return Profile(match.groupValues[1].toLong(), match.groupValues[2])
+     }
+ 
+     fun create(id: Long, username: String): String? {
+-        val candidate = "yechat://profile/$id/$username"
++        val candidate = "https://ye-chat.ru/profile/$id/$username"
+         return candidate.takeIf { parse(it) != null }
+     }
+ }
+diff --git a/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatServerLinks.kt b/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatServerLinks.kt
+index 054d4c2..8f9a576 100644
+--- a/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatServerLinks.kt
++++ b/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatServerLinks.kt
+@@ -12,6 +12,14 @@ object YeChatServerLinks {
+     fun parse(value: String): Target? {
+         if (value.length > 150) return null
+         val uri = runCatching { URI(value) }.getOrNull() ?: return null
++        if (uri.scheme == "https" && uri.rawAuthority == "ye-chat.ru" && uri.rawQuery == null && uri.rawFragment == null) {
++            val path = uri.rawPath
++            return when {
++                path.startsWith("/server/") -> path.removePrefix("/server/").takeIf(slugPattern::matches)?.let { Target(slug = it) }
++                path.startsWith("/invite/") -> path.removePrefix("/invite/").takeIf(invitePattern::matches)?.let { Target(invite = it) }
++                else -> null
++            }
++        }
+         if (uri.scheme != "yechat" || uri.rawUserInfo != null || uri.port != -1 ||
+             uri.rawQuery != null || uri.rawFragment != null) return null
+         val path = uri.rawPath?.removePrefix("/") ?: return null
+@@ -22,6 +30,6 @@ object YeChatServerLinks {
+         }
+     }
+ 
+-    fun publicUrl(slug: String) = "yechat://server/$slug"
+-    fun privateUrl(invite: String) = "yechat://invite/$invite"
++    fun publicUrl(slug: String) = "https://ye-chat.ru/server/$slug"
++    fun privateUrl(invite: String) = "https://ye-chat.ru/invite/$invite"
+ }
+diff --git a/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinksTest.kt b/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinksTest.kt
+index fab1f09..61ec58b 100644
+--- a/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinksTest.kt
++++ b/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinksTest.kt
+@@ -9,7 +9,7 @@ class YeChatProfileLinksTest {
+     fun `longest valid username is bounded and binds the existing user ID`() {
+         val name = "a_0".repeat(10) + "zz"
+         val link = YeChatProfileLinks.create(345, name)
+-        assertEquals(53, link?.length)
++        assertEquals("https://ye-chat.ru/profile/345/$name", link)
+         assertEquals(YeChatProfileLinks.Profile(345, name), link?.let(YeChatProfileLinks::parse))
+     }
+ 
+diff --git a/core/navigation/src/main/kotlin/dev/kyralabs/pingogram/core/navigation/MainRoutes.kt b/core/navigation/src/main/kotlin/dev/kyralabs/pingogram/core/navigation/MainRoutes.kt
+index 5e1d170..c34f88d 100644
+--- a/core/navigation/src/main/kotlin/dev/kyralabs/pingogram/core/navigation/MainRoutes.kt
++++ b/core/navigation/src/main/kotlin/dev/kyralabs/pingogram/core/navigation/MainRoutes.kt
+@@ -467,7 +467,7 @@ data object CatchUpRoute
+ data object NewChatRoute
+ 
+ @Serializable
+-data class YechatServersRoute(val space: Long? = null, val slug: String? = null, val invite: String? = null) {
++data class YechatServersRoute(val space: Long? = null, val slug: String? = null, val invite: String? = null, val create: Boolean = false) {
+     override fun toString(): String = "YechatServersRoute"
+ }
+ 
+diff --git a/feature/chats/src/main/res/values-ru/yechat_actions.xml b/feature/chats/src/main/res/values-ru/yechat_actions.xml
+index a29e88c..da5ffce 100644
+--- a/feature/chats/src/main/res/values-ru/yechat_actions.xml
++++ b/feature/chats/src/main/res/values-ru/yechat_actions.xml
+@@ -1,4 +1,4 @@
+ <resources>
+     <string name="yechat_find_by_username">Найти по юзернейму</string>
+-    <string name="yechat_servers_title">Серверы</string>
++    <string name="yechat_servers_title">Сервер</string>
+ </resources>
+diff --git a/feature/chats/src/main/res/values/yechat_actions.xml b/feature/chats/src/main/res/values/yechat_actions.xml
+index 337025f..6a8bc8a 100644
+--- a/feature/chats/src/main/res/values/yechat_actions.xml
++++ b/feature/chats/src/main/res/values/yechat_actions.xml
+@@ -1,4 +1,4 @@
+ <resources>
+     <string name="yechat_find_by_username">Find by username</string>
+-    <string name="yechat_servers_title">Servers</string>
++    <string name="yechat_servers_title">Server</string>
+ </resources>
