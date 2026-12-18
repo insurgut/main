@@ -1,0 +1,602 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionDirectory.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionDirectory.kt
+index ea53a24..4bbcb47 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionDirectory.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionDirectory.kt
+@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.imePadding
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.lazy.LazyColumn
+@@ -25,6 +26,15 @@ import androidx.compose.material3.Button
+ import androidx.compose.material3.CircularProgressIndicator
+ import androidx.compose.material3.ExperimentalMaterial3Api
+ import androidx.compose.material3.ListItem
++import androidx.compose.material3.ButtonDefaults
++import androidx.compose.material3.Icon
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.ui.res.painterResource
++import dev.kyralabs.pingogram.feature.settings.ui.SettingsPageScaffold
++import dev.kyralabs.pingogram.feature.settings.ui.SettingsListItem
++import dev.kyralabs.pingogram.feature.settings.ui.SettingsGroup
++import dev.kyralabs.pingogram.feature.settings.ui.SettingsSegment
++import dev.kyralabs.pingogram.core.ui.R as UiR
+ import androidx.compose.material3.Switch
+ import androidx.compose.material3.Text
+ import androidx.compose.material3.TextButton
+@@ -127,8 +137,9 @@ internal fun DiscussionServerDirectory(
+             }
+             items(rows.orEmpty(), key = { it.id }) { row ->
+                 ListItem(
++                    leadingContent = { Icon(painterResource(UiR.drawable.ic_group),null) },
+                     content = { Text(row.title) },
+-                    supportingContent = { Text(row.slug) },
++                    supportingContent = { Text("@" + row.slug) },
+                     trailingContent = { Text(if (row.joined) "Открыть" else "Вступить") },
+                     modifier = Modifier.clickable(enabled = !joining) {
+                         if (row.joined) onOpen(row.id, row.title) else chosen = row
+@@ -175,6 +186,10 @@ internal fun DiscussionServerAdmin(relay: MainRelayClient, id: Long, onBack: ()
+     var owner by remember(id) { mutableStateOf(false) }
+     var permissions by remember(id) { mutableStateOf(emptySet<String>()) }
+     var openMembers by remember(id) { mutableStateOf(false) }
++    var showRoles by remember(id) { mutableStateOf(false) }
++    var shared by remember(id) { mutableStateOf(false) }
++    var roles by remember(id) { mutableStateOf(emptyList<ServerRole>()) }
++    var saved by remember(id) { mutableStateOf(false) }
+     var topics by remember(id) { mutableStateOf(emptyList<ManagedTopic>()) }
+     var topicDraft by remember(id) { mutableStateOf<ManagedTopic?>(null) }
+     var title by remember(id) { mutableStateOf("") }
+@@ -192,6 +207,9 @@ internal fun DiscussionServerAdmin(relay: MainRelayClient, id: Long, onBack: ()
+             val page = relay.discussionAdmin(id)
+             val info = page.getJSONObject("space")
+             owner = info.optBoolean("is_owner")
++            shared = page.has("roles")
++            if (owner) roles = page.optJSONArray("roles").serverRoles() +
++                org.json.JSONArray(relay.localRoleTemplates(id)).serverRoles()
+             permissions = info.optJSONObject("permissions").discussionFlags()
+             check(owner || permissions.any { it == "edit_topics" || it == "manage_settings" || it == "list_members" })
+             topics = page.entries("topics").map {
+@@ -226,71 +244,88 @@ internal fun DiscussionServerAdmin(relay: MainRelayClient, id: Long, onBack: ()
+             }
+         }
+     }
++    if (showRoles && owner) {
++        ServerRolesPage(relay, id, shared, roles,
++            onBack = { showRoles = false; refresh++ },
++            members = { showRoles = false; openMembers = true })
++        return
++    }
+     if (openMembers) {
+         DiscussionParticipants(relay, id, asRecipientPicker = false,
+-            onBack = { openMembers = false }, onChanges = onSaved)
++            onBack = { openMembers = false; refresh++ }, onChanges = onSaved)
+         return
+     }
+-    SettingsPageFrame(title = "Управление сервером", onBack = onBack) { insets ->
+-        LazyColumn(Modifier.fillMaxSize().padding(insets), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+-            error?.let { message ->
+-                item {
+-                    ListItem(content = { Text(message) }, trailingContent = {
+-                        if (!ready) TextButton(onClick = { refresh++ }, enabled = !busy) { Text("Повторить") }
+-                    })
++    androidx.activity.compose.BackHandler(enabled = busy) { }
++    SettingsPageScaffold(title = "Управление сервером", onBack = { if (!busy) onBack() },
++        modifier = Modifier.imePadding()) {
++        error?.let { message ->
++            Text(message, color = MaterialTheme.colorScheme.error)
++            if (!ready) TextButton(onClick = { refresh++ }, enabled = !busy) { Text("Повторить") }
++        }
++        if (!ready && busy) CircularProgressIndicator(Modifier.padding(16.dp))
++        if (ready && (owner || "list_members" in permissions)) {
++            SettingsGroup(title = "Доступ") {
++                item { shapes ->
++                    SettingsListItem(onClick = { openMembers = true }, enabled = !busy, shapes = shapes,
++                        leadingContent = { Icon(painterResource(UiR.drawable.ic_group),null) },
++                        trailingContent = { Icon(painterResource(UiR.drawable.ic_chevron_right),null) }) {
++                        Text("Участники")
++                    }
++                }
++                if (owner) item { shapes ->
++                    SettingsListItem(onClick = { showRoles = true }, enabled = !busy, shapes = shapes,
++                        modifier = Modifier.testTag("server-roles"),
++                        leadingContent = { Icon(painterResource(UiR.drawable.ic_shield_filled),null) },
++                        supportingContent = { Text(if (shared) "Роли и разрешения" else "Шаблоны разрешений") },
++                        trailingContent = { Icon(painterResource(UiR.drawable.ic_chevron_right),null) }) { Text("Роли") }
+                 }
+             }
+-            if (!ready && busy) item { CircularProgressIndicator(Modifier.padding(16.dp)) }
+-            if (ready && (owner || "manage_settings" in permissions)) {
+-                item {
+-                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+-                        ProfileTextField(title, { title = it.take(80) }, label = "Название",
+-                            modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
+-                        if (owner) {
+-                            ProfileTextField(slug, { slug = it.take(48) }, label = "Короткий адрес",
+-                                message = FieldMessage("Строчные латинские буквы, цифры и дефис", false),
++        }
++        if (ready && (owner || "manage_settings" in permissions)) {
++            SettingsGroup(title = "Сервер") {
++                item { shapes ->
++                    SettingsSegment(shapes) {
++                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
++                            ProfileTextField(title, { title = it.take(80); saved = false }, label = "Название",
++                                modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
++                            if (owner) ProfileTextField(slug, { slug = it.take(48); saved = false }, label = "Короткий адрес",
++                                message = FieldMessage("От 3 до 48 знаков · a–z, 0–9 и дефис", false),
+                                 modifier = Modifier.fillMaxWidth(), singleLine = true, enabled = !busy)
+-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+-                                Column(Modifier.weight(1f)) {
+-                                    Text("Открытый сервер")
+-                                    Text("Будет виден в каталоге; любой сможет вступить.")
+-                                }
+-                                Switch(checked = public, onCheckedChange = { public = it }, enabled = !busy)
+-                            }
+                         }
+-                        Button(enabled = !busy && title.isNotBlank() &&
+-                            (!owner || if (public) YeChatServerLinks.slugPattern.matches(slug) else
+-                                slug.isEmpty() || YeChatServerLinks.slugPattern.matches(slug)), onClick = {
+-                            update {
+-                                val update = JSONObject().put("action", "settings").put("title", title.trim())
+-                                if (owner) update.put("slug", slug).put("is_public", public)
+-                                relay.discussionAdmin(id, body = update)
+-                                onSaved()
+-                                refresh++
+-                            }
+-                        }) { Text("Сохранить настройки") }
+                     }
+                 }
+-            }
+-            if (ready && (owner || "list_members" in permissions)) {
+-                item {
+-                    ListItem(onClick = { openMembers = true }, content = { Text("Участники") },
+-                        supportingContent = { Text("Список и индивидуальные разрешения") })
++                if (owner) item { shapes ->
++                    SettingsListItem(onClick = { public = !public; saved = false }, shapes = shapes, enabled = !busy,
++                        supportingContent = { Text(if (public) "Любой может найти и вступить" else "Только по приглашению") },
++                        trailingContent = { Switch(checked = public, onCheckedChange = null, enabled = !busy) }) {
++                        Text("Открытый сервер")
++                    }
+                 }
+             }
+-            if (ready && (owner || "edit_topics" in permissions)) {
+-                item {
+-                    ListItem(content = { Text("Темы и метки") },
+-                        supportingContent = { if (topics.isEmpty()) Text("Сначала создай тему на сервере.") })
++            Button(modifier = Modifier.fillMaxWidth(), shapes = ButtonDefaults.shapes(),
++                enabled = !saved && !busy && title.isNotBlank() &&
++                    (!owner || (!public && slug.isEmpty()) || YeChatServerLinks.slugPattern.matches(slug)), onClick = {
++                update {
++                    val request = JSONObject().put("action", "settings").put("title", title.trim())
++                    if (owner) request.put("slug", slug).put("is_public", public)
++                    relay.discussionAdmin(id, body = request)
++                    saved = true
++                    onSaved()
++                    refresh++
+                 }
+-                items(topics, key = { "topic:${it.id}" }) { topic ->
+-                    ListItem(
+-                        content = { Text(topic.title) },
+-                        supportingContent = { Text(topic.tag.ifBlank { "Без метки" }) },
+-                        trailingContent = { TextButton(enabled = !busy, onClick = { topicDraft = topic }) {
+-                            Text("Изменить")
+-                        } },
+-                    )
++            }) { Text(if (saved) "Сохранено" else "Сохранить") }
++        }
++        if (ready && (owner || "edit_topics" in permissions) && topics.isNotEmpty()) {
++            SettingsGroup(title = "Темы и метки") {
++                topics.forEach { topic ->
++                    item(topic.id) { shapes ->
++                        SettingsListItem(onClick = { topicDraft = topic }, enabled = !busy, shapes = shapes,
++                            leadingContent = { Icon(painterResource(UiR.drawable.ic_tag), null) },
++                            supportingContent = { Text(topic.tag.ifBlank { "Без метки" }) },
++                            trailingContent = { Icon(painterResource(UiR.drawable.ic_edit), "Изменить") }) {
++                            Text(topic.title)
++                        }
++                    }
+                 }
+             }
+         }
+@@ -303,12 +338,12 @@ internal fun DiscussionServerAdmin(relay: MainRelayClient, id: Long, onBack: ()
+             onEvent = { event ->
+                 when (event) {
+                     is TopicEvent.NameChanged -> topicDraft = draft.copy(title = event.name.take(80))
+-                    TopicEvent.DismissEditor -> topicDraft = null
++                    TopicEvent.DismissEditor -> if (!busy) topicDraft = null
+                     TopicEvent.Save -> if (!busy && draft.title.isNotBlank()) {
+-                        topicDraft = null
+                         update {
+                             relay.discussionAdmin(id, body = JSONObject().put("action", "topic")
+                                 .put("topic", draft.id).put("title", draft.title.trim()).put("tag", draft.tag.trim()))
++                            topicDraft = null
+                             onSaved()
+                             topics = topics.map { if (it.id == draft.id) draft.copy(title = draft.title.trim(),
+                                 tag = draft.tag.trim()) else it }
+@@ -318,6 +353,7 @@ internal fun DiscussionServerAdmin(relay: MainRelayClient, id: Long, onBack: ()
+                 }
+             },
+             extraFields = {
++                error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                 ProfileTextField(draft.tag, { topicDraft = draft.copy(tag = it.take(24)) },
+                     label = "Метка", singleLine = true, enabled = !busy)
+             },
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionMembers.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionMembers.kt
+index 5d9d2d1..229516a 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionMembers.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionMembers.kt
+@@ -30,10 +30,10 @@ import dev.kyralabs.pingogram.feature.profile.R as ProfileR
+ internal data class DiscussionPerson(val id: Long, val name: String)
+ private data class MemberPermissions(
+     val person: DiscussionPerson, val owner: Boolean, val banned: Boolean, val editable: Boolean,
+-    val canBan: Boolean, val flags: Set<String>,
++    val canBan: Boolean, val flags: Set<String>, val roleId: Long, val roleName: String,
+ )
+ 
+-private val permissionLabels = linkedMapOf(
++internal val permissionLabels = linkedMapOf(
+     "send_messages" to ProfileR.string.yechat_perm_send,
+     "post_announcements" to ProfileR.string.yechat_perm_announce,
+     "create_topics" to ProfileR.string.yechat_perm_create_topics,
+@@ -55,7 +55,7 @@ private fun JSONObject.membersPage(): List<MemberPermissions> {
+         MemberPermissions(
+             DiscussionPerson(row.getLong("id"), row.getString("username")), role == "owner", role == "banned",
+             row.optBoolean("can_edit_permissions"), row.optBoolean("can_ban"),
+-            row.optJSONObject("permissions").discussionFlags(),
++            row.optJSONObject("permissions").discussionFlags(), row.optLong("role_id"), row.optString("role_name"),
+         )
+     }
+ }
+@@ -78,6 +78,8 @@ internal fun DiscussionParticipants(
+     var busy by remember(space) { mutableStateOf(false) }
+     var chosen by remember(space) { mutableStateOf<MemberPermissions?>(null) }
+     var flags by remember(space) { mutableStateOf(emptySet<String>()) }
++    var roles by remember(space) { mutableStateOf(emptyList<ServerRole>()) }
++    var selectedRole by remember(space) { mutableStateOf<ServerRole?>(null) }
+     var mine by remember(space) { mutableStateOf(emptySet<String>()) }
+     var owner by remember(space) { mutableStateOf(false) }
+     var confirmModeration by remember(space) { mutableStateOf(false) }
+@@ -96,6 +98,8 @@ internal fun DiscussionParticipants(
+                 val metadata = response.optJSONObject("space")
+                 owner = metadata?.optBoolean("is_owner") == true
+                 mine = metadata?.optJSONObject("permissions").discussionFlags()
++                if (owner) roles = response.optJSONArray("roles").serverRoles() +
++                    org.json.JSONArray(relay.localRoleTemplates(space)).serverRoles()
+             }
+             cursor = response.optLong("next")
+             page = response.membersPage()
+@@ -140,7 +144,8 @@ internal fun DiscussionParticipants(
+                         asRecipientPicker -> null
+                         member.owner -> UiText.Plain("Владелец")
+                         member.banned -> UiText.Plain("Заблокирован")
+-                        member.editable -> UiText.Plain("Индивидуальные права")
++                        member.roleName.isNotBlank() -> UiText.Plain(member.roleName)
++                        member.editable -> UiText.Plain("Участник")
+                         else -> null
+                     },
+                 )
+@@ -167,7 +172,14 @@ internal fun DiscussionParticipants(
+                     for (key in permissionLabels.keys) permissions.put(key, key in flags)
+                     payload.put("permissions", permissions)
+                 }
+-                relay.discussionAdmin(space, body = payload)
++                val selection = selectedRole
++                if (action == "permissions" && selection != null && selection.id > 0) {
++                    payload.put("action","role_assign").put("role_id",selection.id).put("revision",selection.revision)
++                }
++                val result = relay.discussionAdmin(space, body = payload)
++                if (action == "permissions") {
++                    check(result.getLong("id") == member.person.id && result.getJSONObject("permissions").discussionFlags() == flags)
++                }
+                 chosen = null
+                 onChanges()
+                 refresh++
+@@ -181,6 +193,7 @@ internal fun DiscussionParticipants(
+         }
+     }
+     if (member == null) {
++        androidx.activity.compose.BackHandler { if (!busy) onBack() }
+         DiscussionMemberSurface(
+             title = if (asRecipientPicker) "Кому отправить" else "Участники сервера",
+             query = query, content = content, onQuery = { query = it.take(80) },
+@@ -189,6 +202,7 @@ internal fun DiscussionParticipants(
+                     if (asRecipientPicker) onPick(it.person)
+                     else if (it.editable || it.canBan || (owner && it.banned)) {
+                         flags = it.flags
++                        selectedRole = roles.firstOrNull { role -> role.id == it.roleId }
+                         chosen = it
+                     }
+                 }
+@@ -206,10 +220,15 @@ internal fun DiscussionParticipants(
+                     canSave && !busy && (owner || (key in mine && key !in ownerOnlyDelegation)))
+             }.toImmutableList() else emptyList<RightSwitch>().toImmutableList(),
+             onToggle = { key, on ->
+-                flags = if (on) flags + key else flags - key
+-                if (on && (key == "manage_members" || key == "ban_members")) flags = flags + "list_members"
+-                if (!on && key == "list_members") flags = flags - "manage_members" - "ban_members"
++                selectedRole = null
++                flags = flags.toggled(key,on)
+             },
++            roleSelector = if (owner && canSave && roles.isNotEmpty()) ({
++                RoleChips(roles, selectedRole?.id ?: 0L, !busy) { role ->
++                    selectedRole = role
++                    flags = role?.flags ?: member.flags
++                }
++            }) else null,
+             onSave = { change("permissions") }, onBack = { if (!busy) chosen = null }, snackbar = snackbar,
+             moderationAction = when {
+                 member.banned && owner -> "Разблокировать"
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatRoles.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatRoles.kt
+new file mode 100644
+index 0000000..924a418
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatRoles.kt
+@@ -0,0 +1,196 @@
++package dev.kyralabs.pingogram.navigation
++
++import androidx.activity.compose.BackHandler
++import androidx.compose.foundation.horizontalScroll
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.testTag
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.unit.dp
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
++import dev.kyralabs.pingogram.core.ui.component.ConfirmationDialog
++import dev.kyralabs.pingogram.feature.profile.chatinfo.RightsGroup
++import dev.kyralabs.pingogram.feature.profile.chatinfo.RightSwitch
++import dev.kyralabs.pingogram.feature.settings.ui.*
++import kotlinx.collections.immutable.toImmutableList
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.launch
++import org.json.JSONArray
++import org.json.JSONObject
++import dev.kyralabs.pingogram.core.ui.R as UiR
++
++internal data class ServerRole(
++    val id: Long = 0, val title: String = "", val flags: Set<String> = setOf("send_messages"),
++    val revision: Long = 0, val assigned: Int = 0,
++) {
++    fun json() = JSONObject().put("id",id).put("title",title.trim())
++        .put("revision",revision).put("permissions",flags.permissionsJson())
++}
++
++internal fun Set<String>.permissionsJson() = JSONObject().also { obj ->
++    for (flag in permissionLabels.keys) obj.put(flag,flag in this)
++}
++
++internal fun Set<String>.toggled(key: String, on: Boolean): Set<String> {
++    val result = if (on) this + key else this - key
++    return when {
++        on && key in setOf("manage_members","ban_members") -> result + "list_members"
++        !on && key == "list_members" -> result - "manage_members" - "ban_members"
++        else -> result
++    }
++}
++
++internal fun JSONArray?.serverRoles(): List<ServerRole> {
++    val rows = this ?: return emptyList()
++    return List(rows.length()) { i ->
++        val role = rows.getJSONObject(i)
++        ServerRole(role.getLong("id"), role.getString("title"), role.getJSONObject("permissions").discussionFlags(),
++            role.getLong("revision"), role.optInt("assigned"))
++    }
++}
++
++private val presets = linkedMapOf(
++    "Читатель" to emptySet<String>(),
++    "Участник" to setOf("send_messages"),
++    "Автор" to setOf("send_messages","create_topics","post_announcements"),
++    "Модератор" to setOf("send_messages","create_topics","edit_topics","list_members","ban_members"),
++)
++
++@Composable
++internal fun RoleChips(roles: List<ServerRole>, selected: Long, enabled: Boolean, pick: (ServerRole?) -> Unit) {
++    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
++        Text("Роль", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
++        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++            FilterChip(selected = selected == 0L, onClick = { pick(null) }, enabled = enabled, label = { Text("Вручную") })
++            for (role in roles) {
++                FilterChip(selected = role.id == selected, onClick = { pick(role) }, enabled = enabled,
++                    label = { Text(role.title) })
++            }
++        }
++        if (selected < 0L) Text("Сохранятся индивидуальные права по этому шаблону.",
++            style = MaterialTheme.typography.bodySmall)
++    }
++}
++
++@OptIn(ExperimentalMaterial3Api::class)
++@Composable
++internal fun ServerRolesPage(
++    relay: MainRelayClient, space: Long, remote: Boolean, initial: List<ServerRole>,
++    onBack: () -> Unit, members: () -> Unit,
++) {
++    var roles by remember(space) { mutableStateOf(initial) }
++    var editing by remember(space) { mutableStateOf<ServerRole?>(null) }
++    var busy by remember { mutableStateOf(false) }
++    var deleting by remember { mutableStateOf(false) }
++    var applying by remember { mutableStateOf(false) }
++    var error by remember { mutableStateOf<String?>(null) }
++    val scope = rememberCoroutineScope()
++    val snackbar = remember { SnackbarHostState() }
++    val draft = editing
++    val isLocal = !remote || (draft != null && draft.id < 0)
++    val duplicate = draft != null && roles.any { it.id != draft.id && it.title.equals(draft.title.trim(),true) }
++    fun back() {
++        if (busy) return
++        if (editing == null) onBack() else { editing = null; error = null }
++    }
++    BackHandler { back() }
++    fun commit(remove: Boolean) {
++        val role = editing ?: return
++        if (busy) return
++        busy = true
++        error = null
++        scope.launch {
++            try {
++                if (isLocal) {
++                    val updated = role.copy(id = if (role.id == 0L) (roles.minOfOrNull { it.id } ?: 0L).coerceAtMost(0L) - 1 else role.id,
++                        title = role.title.trim(), revision = role.revision + 1)
++                    val next = roles.filterNot { it.id == role.id } + if (remove) emptyList() else listOf(updated)
++                    val rows = JSONArray()
++                    next.filter { it.id < 0 }.forEach { rows.put(it.json()) }
++                    relay.localRoleTemplates(space, rows.toString())
++                    roles = next
++                } else {
++                    val body = role.json().removeIdForRequest(role.id)
++                        .put("action", if (remove) "role_delete" else "role_save")
++                    val reply = relay.discussionAdmin(space, body = body)
++                    roles = reply.getJSONArray("roles").serverRoles() + roles.filter { it.id < 0 }
++                }
++                editing = null
++                scope.launch { snackbar.showSnackbar(if (remove) "Удалено" else "Сохранено") }
++            } catch (cancelled: CancellationException) { throw cancelled }
++            catch (_: Exception) { error = "Не удалось сохранить. Проверь соединение и актуальность роли." }
++            finally { busy = false }
++        }
++    }
++    SettingsPageScaffold(title = when {
++        draft == null -> "Роли"
++        draft.id == 0L -> if (isLocal) "Новый шаблон" else "Новая роль"
++        else -> "Изменить роль"
++    }, onBack = ::back, snackbarHostState = snackbar, modifier = Modifier.imePadding()) {
++        if (draft == null) {
++            SettingsGroup(footer = if (remote) "Изменения роли действуют для всех, кому она назначена."
++                else "Шаблоны хранятся на этом устройстве. Сервер сохраняет права каждого участника отдельно.") {
++                item { shapes ->
++                    SettingsListItem(onClick = { editing = ServerRole() }, shapes = shapes,
++                        enabled = roles.size < 32, modifier = Modifier.testTag("new-role"),
++                        leadingContent = { Icon(painterResource(UiR.drawable.ic_add), null) }) {
++                        Text(if (remote) "Создать роль" else "Создать шаблон роли")
++                    }
++                }
++                item { shapes ->
++                    SettingsListItem(onClick = members, shapes = shapes,
++                        leadingContent = { Icon(painterResource(UiR.drawable.ic_group), null) }) { Text("Назначить участнику") }
++                }
++            }
++            if (roles.isNotEmpty()) SettingsGroup(title = if (remote) "Роли сервера" else "Мои шаблоны") {
++                roles.forEach { role ->
++                    item(role.id) { shapes ->
++                        SettingsListItem(onClick = { editing = role }, shapes = shapes,
++                            leadingContent = { Icon(painterResource(UiR.drawable.ic_shield_filled), null) },
++                            supportingContent = {
++                                Text(if (role.id < 0) "Шаблон · прав ${role.flags.size}" else "Участников ${role.assigned} · прав ${role.flags.size}")
++                            }, trailingContent = { Icon(painterResource(UiR.drawable.ic_edit), "Изменить") }) { Text(role.title) }
++                    }
++                }
++            }
++        } else {
++            ProfileTextField(draft.title, { editing = draft.copy(title = it.take(32)) }, "Название",
++                !busy, Modifier.fillMaxWidth().testTag("role-title"),
++                message = if (duplicate) FieldMessage("Название занято",true) else null)
++            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                presets.forEach { (name, flags) ->
++                    FilterChip(selected = draft.flags == flags, enabled = !busy, label = { Text(name) },
++                        onClick = { editing = draft.copy(flags = flags,
++                            title = if (draft.title.isBlank() || draft.title in presets) name else draft.title) })
++                }
++            }
++            RightsGroup("Разрешения",permissionLabels.map { (key,label) ->
++                RightSwitch(key,label,key in draft.flags,!busy)
++            }.toImmutableList(), { key,on -> editing = draft.copy(flags = draft.flags.toggled(key,on)) })
++            error?.let { Text(it,color = MaterialTheme.colorScheme.error) }
++            Button(onClick = { if (draft.assigned > 0) applying = true else commit(false) },
++                enabled = !busy && draft.title.isNotBlank() && !duplicate,
++                modifier = Modifier.fillMaxWidth(), shapes = ButtonDefaults.shapes()) {
++                Text(if (busy) "Сохранение…" else "Сохранить")
++            }
++            if (draft.id != 0L) {
++                if (draft.assigned > 0) Text("Для удаления сначала смени роль у участников.",
++                    style = MaterialTheme.typography.bodySmall)
++                else TextButton(onClick = { deleting = true }, enabled = !busy) {
++                    Text("Удалить",color = MaterialTheme.colorScheme.error)
++                }
++            }
++        }
++    }
++    if (draft != null && (deleting || applying)) ConfirmationDialog(
++        title = if (deleting) "Удалить «${draft.title}»?" else "Изменить роль?",
++        text = if (deleting) "Это действие нельзя отменить." else "Изменения получат все участники с этой ролью. Всего ${draft.assigned}.",
++        confirm = if (deleting) "Удалить" else "Применить",
++        onDismiss = { deleting = false; applying = false },
++        onConfirm = { val remove = deleting; deleting = false; applying = false; commit(remove) })
++}
++
++private fun JSONObject.removeIdForRequest(role: Long): JSONObject = apply { remove("id"); put("role_id",role) }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+index f2d5716..5b6428e 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+@@ -761,6 +761,19 @@ internal class MainClient(private val context: Context, slot: Int) {
+             else -> authorized("GET", "$path?q=${java.net.URLEncoder.encode(query.orEmpty().take(80), "UTF-8")}")
+         }
+     }
++    // Per-account encrypted vault, used only while the host lacks shared role support.
++    @Synchronized fun localRoleTemplates(space: Long, value: String?): String {
++        require(space > 0)
++        val store = account.node("space_role_templates")
++        val key = space.toString()
++        val before = store.optString(key, "[]")
++        if (value == null) return before
++        require(value.length <= 32768 && JSONArray(value).length() <= 32)
++        store.put(key, value)
++        try { save() } catch (failure: Exception) { store.put(key,before); throw failure }
++        return value
++    }
++
+     @Synchronized fun discussionAdmin(space: Long, after: Long?, body: JSONObject?): JSONObject {
+         require(space > 0 && (after == null || after >= 0))
+         val path = "/v1/server-admin/$space"
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+index 30f49ea..273d719 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+@@ -454,6 +454,9 @@ class MainRelayClient internal constructor(
+     suspend fun discussionDirectory(query: String? = null, slug: String? = null, join: Boolean = false) =
+         onRelay { relay.discussionDirectory(query, slug, join) }
+ 
++    suspend fun localRoleTemplates(space: Long, value: String? = null): String =
++        onRelay { checkNotNull(snapshot); relay.localRoleTemplates(space, value) }
++
+     suspend fun discussionAdmin(space: Long, after: Long? = null, body: JSONObject? = null) =
+         onRelay { relay.discussionAdmin(space, after, body) }
+ 
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/DiscussionMemberSurfaces.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/DiscussionMemberSurfaces.kt
+index 0bb3bad..287d274 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/DiscussionMemberSurfaces.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/DiscussionMemberSurfaces.kt
+@@ -64,6 +64,7 @@ fun DiscussionRightsSurface(
+     snackbar: SnackbarHostState = remember { SnackbarHostState() },
+     moderationAction: String? = null,
+     onModerate: () -> Unit = {},
++    roleSelector: (@Composable () -> Unit)? = null,
+ ) {
+     val member = MemberRightsUiState.Content(
+         name = UiText.Plain(name), photo = null, avatarId = memberId, restrict = false,
+@@ -72,6 +73,7 @@ fun DiscussionRightsSurface(
+     InfoPageScaffold(title = "Права участника", onBack = onBack, snackbarHostState = snackbar) { padding ->
+         InfoPageContent(padding) {
+             MemberHeader(member)
++            roleSelector?.invoke()
+             if (switches.isNotEmpty()) {
+                 RightsGroup("Индивидуальные разрешения", switches, onToggle)
+             }
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/Rights.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/Rights.kt
+index 10310b3..f92c091 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/Rights.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/Rights.kt
+@@ -164,7 +164,7 @@ data class RightSwitch(
+ 
+ /** The switches of [items] as one segmented group under [title] ([SwitchRow]); toggling one calls [onToggle]. */
+ @Composable
+-internal fun RightsGroup(
++fun RightsGroup(
+     title: String,
+     items: ImmutableList<RightSwitch>,
+     onToggle: (key: String, on: Boolean) -> Unit,
