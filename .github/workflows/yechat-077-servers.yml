@@ -227,6 +227,7 @@ jobs:
                   Object pick=function(1,(p,m,a)->{choice[0]=Boolean.TRUE.equals(a[0])?1:0;return singleton("kotlin.Unit");});
                   for(int i=0;i<7;i++){
                       int variant=i;
+                      android.util.Log.i("StudioProbe","Test stage "+variant);
                       if(variant==5)call(hub,"setPage",Enum.valueOf((Class)type(BASE+"navigation.HubPage"),"NewChannel"));
                       Object stage=function(2,(p,m,a)->{
                         if(variant==0) call(type(BASE+ui+"DiscussionChannelsKt"),"DiscussionChannels","Уютный сервер",rows,1L,false,true,select,none,none,none,blank,a[0],0);
@@ -259,7 +260,10 @@ jobs:
                           try{
                               android.content.res.Configuration config=new android.content.res.Configuration(activity.getResources().getConfiguration());
                               config.fontScale=wide?1.5f:(variant==1?1.2f:1f);
-                              Context base=activity.createConfigurationContext(config);
+                              Context configured=activity.createConfigurationContext(config);
+                              Context base=new android.content.ContextWrapper(activity) {
+                                  @Override public android.content.res.Resources getResources(){ return configured.getResources(); }
+                              };
                               android.view.View v=(android.view.View)type("androidx.compose.ui.platform.ComposeView").getConstructor(Context.class,android.util.AttributeSet.class,int.class).newInstance(base,null,0);
                               android.widget.FrameLayout layout=new android.widget.FrameLayout(activity);
                               box[0]=layout;
@@ -375,7 +379,7 @@ jobs:
           done
           adb logcat -c
           timeout 200 adb shell am instrument -w ye.qa/ye.qa.StudioProbe | tee qa.log
-          adb logcat -d -s StudioProbe AndroidRuntime | tail -65
+          adb logcat -d -s StudioProbe AndroidRuntime | grep -E 'StudioProbe|FATAL|Caused by:|Exception|Error:|Community|CreateServer|RoomKt|SettingsComponents' | head -55 || true
           mkdir -p screens
           for pic in rail channels roles editor back access create hub forum; do adb exec-out run-as "$pkg" cat cache/preview/$pic.png > screens/$pic.png || true; done
           adb shell am force-stop "$pkg"
@@ -385,7 +389,7 @@ jobs:
           sleep 4
           adb logcat -c
           timeout 200 adb shell am instrument -w ye.qa/ye.qa.StudioProbe | tee large.log
-          adb logcat -d -s StudioProbe AndroidRuntime | tail -45
+          adb logcat -d -s StudioProbe AndroidRuntime | grep -E 'StudioProbe|FATAL|Caused by:|Exception|Error:|Community|CreateServer|RoomKt|SettingsComponents' | head -55 || true
           for pic in wide filtered roles-large editor-large back-large access-large create-large hub-large forum-large; do adb exec-out run-as "$pkg" cat cache/preview/$pic.png > screens/$pic.png || true; done
           grep -q PASS_CHANNELS_077 qa.log
           grep -q PASS_CHANNELS_077 large.log
