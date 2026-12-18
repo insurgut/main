@@ -267,12 +267,12 @@ jobs:
                           boolean preset=press("Автор");
                           shot(wide?"editor-large":"editor");
                           check(editor && preset);
-                          // The preview sits above MainActivity's graph in an extra ComposeView.
-                          // Use its owning activity's Back dispatcher.
-                          runOnMainSync(()->{
-                              try{call(call(activity,"getOnBackPressedDispatcher"),"onBackPressed");}
-                              catch(Exception e){throw new IllegalStateException(e);}
-                          });
+                          // Send a real system Back event from the emulator shell.
+                          try(InputStream result=new android.os.ParcelFileDescriptor.AutoCloseInputStream(
+                                  getUiAutomation().executeShellCommand("input keyevent KEYCODE_BACK"))){
+                              while(result.read()!=-1) {}
+                          }
+                          Thread.sleep(950);
                           waitForIdleSync();
                           shot(wide?"back-large":"back");
                           check(node(getUiAutomation().getRootInActiveWindow(),"Создать роль")!=null);
