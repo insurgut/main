@@ -1,0 +1,464 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
+new file mode 100644
+index 0000000..258d408
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
+@@ -0,0 +1,266 @@
++@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
++package dev.kyralabs.pingogram.navigation
++
++import androidx.activity.compose.BackHandler
++import androidx.compose.foundation.layout.*
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.unit.dp
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
++import dev.kyralabs.pingogram.core.ui.R as UiR
++import dev.kyralabs.pingogram.core.ui.component.ConfirmationDialog
++import dev.kyralabs.pingogram.feature.settings.ui.*
++import dev.kyralabs.pingogram.core.domain.model.YeChatServerLinks
++import kotlinx.coroutines.*
++import org.json.JSONObject
++import org.json.JSONArray
++
++internal fun JSONObject.cards(field:String): List<JSONObject> = optJSONArray(field)?.let { a ->
++    List(a.length()) { a.getJSONObject(it) }
++}.orEmpty()
++internal fun JSONObject.strings(field:String) = optJSONArray(field)?.let { a ->
++    List(a.length()) { a.getString(it) }.toSet()
++}.orEmpty()
++internal fun action(name:String) = JSONObject().put("action",name)
++internal fun stamp(time:Long) = java.text.DateFormat.getDateTimeInstance(3,3).format(java.util.Date(time*1000))
++
++internal enum class HubPage(val label:String, val icon:Int=UiR.drawable.ic_settings) {
++    Home("Настройки сервера"), Overview("Обзор",UiR.drawable.ic_info),
++    Channels("Каналы и категории",UiR.drawable.ic_chat), Members("Участники",UiR.drawable.ic_group),
++    Roles("Роли",UiR.drawable.ic_shield_filled), Invites("Приглашения",UiR.drawable.ic_link),
++    Auto("Автомод",UiR.drawable.ic_shield_filled), Limits("Блокировки и ограничения",UiR.drawable.ic_lock),
++    Audit("Журнал аудита",UiR.drawable.ic_history), NewChannel("Создать канал"), Thread("Новое обсуждение")
++}
++
++internal class Community(val api:MainRelayClient,val id:Long,val scope:CoroutineScope,
++    val changed:()->Unit,val start:HubPage,val exit:()->Unit) {
++    var page by mutableStateOf(start)
++    var data by mutableStateOf(JSONObject())
++    var people by mutableStateOf(emptyList<JSONObject>())
++    var busy by mutableStateOf(false)
++    var error by mutableStateOf<String?>(null)
++    val bar = SnackbarHostState()
++    val info get() = data.optJSONObject("space") ?: JSONObject()
++    val owner get() = info.optBoolean("is_owner")
++    fun can(flag:String) = owner || flag in data.strings("extras") || flag in info.optJSONObject("permissions").discussionFlags()
++    fun back() {
++        if(busy) return
++        error=null
++        when(page) {
++            start -> exit()
++            HubPage.NewChannel -> page=HubPage.Channels
++            else -> page=start
++        }
++    }
++    suspend fun read() {
++        val fresh=api.discussionAdmin(id)
++        data=fresh
++        if(can("list_members")) {
++            val rows=mutableListOf<JSONObject>()
++            var after=0L
++            do {
++                val response=api.discussionAdmin(id,after)
++                rows.addAll(response.cards("members"))
++                val next=response.optLong("next")
++                if(next<=after) break
++                after=next
++            } while(rows.size<100)
++            people=rows
++        } else people=emptyList()
++    }
++    fun fetch() {
++        if(busy)return
++        busy=true
++        error=null
++        scope.launch {
++            try { read() } catch(c:CancellationException){ throw c }
++            catch(_:Exception){error="Не удалось обновить настройки."}
++            finally{busy=false}
++        }
++    }
++    fun note(message:String){scope.launch { bar.showSnackbar(message) }}
++    fun save(body:JSONObject, done:(JSONObject)->Unit={}) {
++        if(busy)return
++        busy=true
++        error=null
++        scope.launch {
++            var sent=false
++            try {
++                val result=api.discussionAdmin(id,body=body)
++                sent=true
++                changed()
++                done(result)
++                read()
++                note("Сохранено")
++            } catch(c:CancellationException){throw c}
++            catch(_:Exception){
++                error=if(sent)"Сохранено. Обнови список." else "Нет подтверждения. Проверь соединение и права."
++            } finally{busy=false}
++        }
++    }
++}
++
++internal fun SettingsGroupScope.entry(label:String, icon:Int, detail:String="",enabled:Boolean=true, click:()->Unit) {
++    item { shapes ->
++        SettingsListItem(onClick=click,shapes=shapes,enabled=enabled,
++            leadingContent={Icon(painterResource(icon),null)},
++            supportingContent=if(detail.isBlank()) null else ({Text(detail)}),
++            trailingContent={Icon(painterResource(UiR.drawable.ic_chevron_right),null)}) {Text(label)}
++    }
++}
++internal fun SettingsGroupScope.toggle(label:String,value:Boolean,enabled:Boolean=true,change:(Boolean)->Unit) {
++    item { shapes ->
++        SettingsListItem(onClick={change(!value)},shapes=shapes,enabled=enabled,
++            trailingContent={Switch(checked=value,onCheckedChange=null,enabled=enabled)}) { Text(label) }
++    }
++}
++@Composable internal fun Primary(label:String, enabled:Boolean, run:()->Unit) {
++    Button(onClick=run,enabled=enabled,modifier=Modifier.fillMaxWidth(),shapes=ButtonDefaults.shapes()) { Text(label) }
++}
++@Composable internal fun Feedback(h:Community) {
++    if(h.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
++    h.error?.let { Text(it,color=MaterialTheme.colorScheme.error)
++        TextButton(onClick=h::fetch){Text("Обновить")} }
++}
++@Composable internal fun CommunityHub(api:MainRelayClient,id:Long,initial:HubPage=HubPage.Home,
++    parent:Long=0,onSaved:()->Unit,onBack:()->Unit,onChannel:(Long,String)->Unit) {
++    val scope=rememberCoroutineScope()
++    val h=remember(id,initial){Community(api,id,scope,onSaved,initial,onBack)}
++    LaunchedEffect(h){h.fetch()}
++    BackHandler { h.back() }
++    if(h.page==HubPage.Members) {
++        DiscussionParticipants(api,id,asRecipientPicker=false,onBack={h.back();h.fetch()},onChanges=onSaved)
++        return
++    }
++    if(h.page==HubPage.Roles){RoleWorkshop(h);return}
++    key(h.page) {
++        SettingsPageScaffold(h.page.label,h::back,Modifier.imePadding(),h.bar){
++            Feedback(h)
++            if(h.data.has("space")) when(h.page){
++                HubPage.Home -> CommunityMenu(h)
++                HubPage.Overview -> Overview(h)
++                HubPage.Channels,HubPage.NewChannel,HubPage.Thread -> Channels(h,parent,onChannel)
++                HubPage.Invites -> Invitations(h)
++                HubPage.Auto -> AutoMod(h)
++                HubPage.Limits -> Limits(h)
++                HubPage.Audit -> Audit(h)
++                else -> Unit
++            }
++        }
++    }
++}
++
++@Composable internal fun CommunityMenu(h:Community) {
++    ServerMark(h.data.optString("icon"),h.info.optString("title"))
++    fun SettingsGroupScope.link(p:HubPage,allowed:Boolean=true){
++        if(allowed) entry(p.label,p.icon,enabled=!h.busy){h.page=p}
++    }
++    SettingsGroup(title="Сервер"){
++        link(HubPage.Overview)
++        link(HubPage.Channels)
++    }
++    val invite=h.can("create_invites")||h.can("list_invites")||h.can("revoke_invites")
++    if(invite||h.can("list_members")) SettingsGroup(title="Доступ"){
++        link(HubPage.Members,h.can("list_members"))
++        link(HubPage.Roles,h.owner)
++        link(HubPage.Invites,invite)
++    }
++    val auto=h.can("manage_automod")||h.can("manage_slowmode")
++    val limits=h.can("list_members") && (h.can("ban_members")||h.can("restrict_members")||h.can("kick_members"))
++    if(auto||limits||h.can("view_audit"))SettingsGroup(title="Модерация"){
++        link(HubPage.Auto,auto)
++        link(HubPage.Limits,limits)
++        link(HubPage.Audit,h.can("view_audit"))
++    }
++}
++@Composable private fun Overview(h:Community){
++    var title by remember(h.data){mutableStateOf(h.info.optString("title"))}
++    var public by remember(h.data){mutableStateOf(h.info.optBoolean("is_public"))}
++    var slug by remember(h.data){mutableStateOf(h.info.optString("slug"))}
++    if(h.can("edit_icon"))ServerPhoto(h.data.optString("icon"),title,!h.busy){h.save(action("icon").put("icon",it))}
++    else ServerMark(h.data.optString("icon"),title)
++    ProfileTextField(title,{title=it.take(64)},"Название сервера",h.can("manage_settings")&&!h.busy)
++    if(h.owner) SettingsGroup { toggle("Публичный сервер",public,!h.busy){public=it} }
++    if(h.owner || public)ProfileTextField(slug,{slug=it.lowercase().take(48)},"Адрес",h.owner&&!h.busy,prefix="ye-chat.ru/server/")
++    if(h.can("manage_settings")) Primary("Сохранить",!h.busy&&title.isNotBlank()&&(!h.owner||
++        (!public&&slug.isEmpty())||YeChatServerLinks.slugPattern.matches(slug))){
++        val body=action("settings").put("title",title.trim())
++        if(h.owner)body.put("slug",slug).put("is_public",public)
++        h.save(body)
++    }
++}
++@Composable private fun AutoMod(h:Community){
++    var paused by remember(h.data){mutableStateOf(h.data.optBoolean("paused"))}
++    var quota by remember(h.data){mutableStateOf(h.data.optInt("burst").toString())}
++    var delay by remember(h.data){mutableStateOf(h.data.optInt("delay").toString())}
++    if(h.can("manage_automod")){
++        SettingsGroup(title="Защита от спама",footer="До 100 сообщений за 10 секунд от участника. 0 отключает лимит."){
++            toggle("Приостановить вступление",paused,!h.busy){paused=it}
++        }
++        ProfileTextField(quota,{quota=it.filter(Char::isDigit).take(3)},"Лимит сообщений",!h.busy)
++        Primary("Сохранить правила",!h.busy&&(quota.toIntOrNull()?:-1) in 0..100){
++            h.save(action("automod").put("enabled",paused).put("quota",quota.toInt()))
++        }
++    }
++    if(h.can("manage_slowmode")){
++        ProfileTextField(delay,{delay=it.filter(Char::isDigit).take(4)},"Пауза в секундах · 0–3600",!h.busy)
++        Primary("Сохранить паузу",!h.busy&&(delay.toIntOrNull()?:-1) in 0..3600){
++            h.save(action("slowmode").put("seconds",delay.toInt()))
++        }
++    }
++}
++@Composable private fun Limits(h:Community) {
++    var selected by remember(h.data){mutableStateOf<JSONObject?>(null)}
++    var confirm by remember { mutableStateOf<JSONObject?>(null) }
++    val limits=h.data.cards("limits").associateBy{it.optLong("member")}
++    if(h.people.none{it.optString("role")!="owner"})Text("Пока нет других участников")
++    SettingsGroup {
++        h.people.filter{it.optString("role")!="owner"}.sortedByDescending{it.optLong("id") in limits || it.optString("role")=="banned"}.forEach { m ->
++            val limit=limits[m.optLong("id")]
++            val status=when {m.optString("role")=="banned" -> "Заблокирован"
++                limit!=null -> "Ограничен до "+stamp(limit.getLong("until"))
++                else -> "" }
++            entry(m.getString("username"),UiR.drawable.ic_group,status,!h.busy){selected=m}
++        }
++    }
++    selected?.let { m ->
++        val id=m.getLong("id")
++        fun change(a:String,seconds:Int=0){confirm=action(a).put("member",id).put("seconds",seconds)}
++        AlertDialog(onDismissRequest={selected=null},title={Text(m.getString("username"))},text={
++            Column {
++                if(m.optString("role")!="banned"){
++                    if(h.can("restrict_members")){
++                        if(id in limits)TextButton(onClick={change("restrict")}){Text("Снять ограничение")}
++                        TextButton(onClick={change("restrict",3600)}){Text("Запретить писать на час")}
++                    }
++                    if(h.can("kick_members"))TextButton(onClick={change("kick")}){Text("Исключить")}
++                    if(m.optBoolean("can_ban"))TextButton(onClick={change("ban")}){Text("Заблокировать")}
++                }else if(m.optBoolean("can_ban"))TextButton(onClick={change("unban")}){Text("Разблокировать")}
++            }
++        },confirmButton={TextButton(onClick={selected=null}){Text("Закрыть")}})
++        confirm?.let { b -> ConfirmationDialog(title="Подтвердить действие?",text=m.getString("username")+" · "+eventName(b.optString("action")),
++            confirm="Применить",onDismiss={confirm=null},onConfirm={h.save(b);confirm=null;selected=null}) }
++    }
++}
++internal fun eventName(a:String)=mapOf("settings" to "Настройки сервера","topic" to "Изменение канала",
++    "role_members" to "Назначение ролей","role_save" to "Сохранение роли","role_delete" to "Удаление роли",
++    "permissions" to "Изменение прав","role_assign" to "Назначение роли","automod" to "Автомод",
++    "invite_create" to "Создание приглашения","invite_reset" to "Смена ссылки","invite_revoke" to "Отзыв ссылки",
++    "restrict" to "Ограничения","ban" to "Блокировка","unban" to "Разблокировка","kick" to "Исключение",
++    "channel" to "Создание канала","category" to "Создание категории","category_remove" to "Удаление категории",
++    "archive" to "Архив каналов","slowmode" to "Медленный режим","icon" to "Значок сервера","remove_post" to "Удаление сообщения")[a]?:a
++@Composable private fun Audit(h:Community){
++    val rows=h.data.cards("audit")
++    if(rows.isEmpty()) Text("Здесь появятся действия администраторов")
++    else SettingsGroup(title="Последние действия"){
++        rows.forEach { row ->
++            val actor=row.optLong("actor")
++            val who=h.people.find{it.optLong("id")==actor}?.optString("username")?:"ID $actor"
++            item { shapes -> SettingsListItem(shapes=shapes,supportingContent={Text(who+" · "+stamp(row.getLong("at")))}) {
++                Text(eventName(row.optString("action"))+row.optLong("target").takeIf{it>0}?.let{" · $it"}.orEmpty())
++            } }
++        }
++    }
++}
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/RoleWorkshop.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/RoleWorkshop.kt
+new file mode 100644
+index 0000000..56514c5
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/RoleWorkshop.kt
+@@ -0,0 +1,186 @@
++@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
++package dev.kyralabs.pingogram.navigation
++
++import androidx.activity.compose.BackHandler
++import androidx.compose.foundation.layout.*
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.unit.dp
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
++import dev.kyralabs.pingogram.core.ui.R as UiR
++import dev.kyralabs.pingogram.core.ui.component.ConfirmationDialog
++import dev.kyralabs.pingogram.feature.settings.ui.*
++import dev.kyralabs.pingogram.core.domain.model.YeChatServerLinks
++import kotlinx.coroutines.*
++import org.json.JSONObject
++import org.json.JSONArray
++
++import androidx.compose.foundation.background
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.Alignment
++import kotlin.math.roundToInt
++
++private val extended=linkedMapOf(
++    "Приглашения" to mapOf("create_invites" to "Создавать ссылки","list_invites" to "Просматривать ссылки","revoke_invites" to "Отзывать ссылки"),
++    "Каналы" to mapOf("manage_categories" to "Управлять категориями","archive_channels" to "Архивировать каналы",
++        "create_private" to "Открывать приватные каналы","create_forums" to "Создавать форумы","create_voice" to "Создавать голосовые каналы"),
++    "Голос" to mapOf("connect_voice" to "Подключаться","speak_voice" to "Говорить"),
++    "Модерация" to mapOf("restrict_members" to "Ограничивать участников","kick_members" to "Исключать участников",
++        "remove_posts" to "Удалять сообщения","manage_automod" to "Настраивать автомод",
++        "manage_slowmode" to "Настраивать медленный режим","bypass_automod" to "Обходить лимиты сообщений"),
++    "Управление" to mapOf("edit_icon" to "Менять значок сервера","view_audit" to "Читать журнал аудита")
++)
++private val member=setOf("send_messages","create_invites","connect_voice","speak_voice")
++private val mod=member+setOf("list_members","edit_topics","ban_members","restrict_members","kick_members","remove_posts","view_audit")
++private val levels=listOf("Оформление" to emptySet(),"Участник" to member,"Модератор" to mod,
++    "Менеджер" to (mod+permissionLabels.keys+extended.values.flatMap{it.keys} - "bypass_automod"))
++private val colors=listOf("#99aab5","#5d79ed","#905ce1","#e34b83","#ea7439","#2bad89")
++private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s)}.getOrDefault(0xff99aab5.toInt()))
++
++@Composable internal fun RoleWorkshop(h:Community){
++    var step by remember{mutableIntStateOf(0)}
++    var role by remember{mutableStateOf(ServerRole())}
++    var hex by remember{mutableStateOf(colors[0])}
++    var flags by remember{mutableStateOf(member)}
++    var level by remember{mutableIntStateOf(1)}
++    var selected by remember{mutableStateOf(setOf<Long>())}
++    var query by remember{mutableStateOf("")}
++    var adding by remember{mutableStateOf(true)}
++    var confirm by remember{mutableStateOf<String?>(null)}
++    val roles=h.data.optJSONArray("roles").serverRoles()
++    val roster=h.data.cards("assignments").filter{it.optLong("role")==role.id}.map{it.getLong("member")}.toSet()
++    fun edit(r:ServerRole){
++        val row=h.data.cards("roles").find{it.optLong("id")==r.id}
++        role=r
++        hex=row?.optString("color")?.takeIf{it.isNotBlank()}?:colors[0]
++        flags=if(r.id==0L)member else r.flags+row?.strings("extras").orEmpty()
++        level=levels.indexOfFirst{it.second==flags}.coerceAtLeast(0)
++        step=1
++        query=""
++        adding=true
++        selected=emptySet()
++    }
++    fun back(){
++        if(h.busy)return
++        h.error=null
++        when(step){0->h.back();3->step=0;else->step--}
++    }
++    BackHandler{back()}
++    fun applyRole(delete:Boolean){
++        val body=action(if(delete)"role_delete" else "role_save").put("role_id",role.id).put("revision",role.revision)
++        if(!delete)body.put("title",role.title.trim()).put("color",hex).put("permissions",flags.permissionsJson())
++            .put("extras",JSONArray(flags-permissionLabels.keys))
++        h.save(body){result->
++            if(delete)step=0 else {
++                role=result.getJSONArray("roles").serverRoles().first{it.title==role.title.trim()}
++                step=3
++            }
++        }
++    }
++    SettingsPageScaffold(when(step){0->"Роли";1->"Шаг 1 из 3";2->"Шаг 2 из 3";else->"Шаг 3 из 3"},::back,Modifier.imePadding(),h.bar){
++        Feedback(h)
++        when(step){
++            0 -> {
++                SettingsGroup {
++                    entry("Создать роль",UiR.drawable.ic_add,enabled=roles.size<32&&!h.busy){edit(ServerRole())}
++                    entry("Участники",UiR.drawable.ic_group,enabled=!h.busy){h.page=HubPage.Members}
++                }
++                if(roles.isNotEmpty())SettingsGroup(title="Роли сервера"){
++                    roles.forEach { r ->
++                        val color=h.data.cards("roles").find{it.optLong("id")==r.id}?.optString("color").orEmpty()
++                        item(r.id){shapes->
++                            SettingsListItem(onClick={edit(r)},shapes=shapes,enabled=!h.busy,
++                                leadingContent={Box(Modifier.size(24.dp).background(tint(color),CircleShape))},
++                                supportingContent={Text("Участников · "+r.assigned)},
++                                trailingContent={Icon(painterResource(UiR.drawable.ic_chevron_right),null)}) {Text(r.title)}
++                        }
++                    }
++                }
++            }
++            1 -> {
++                Text(if(role.id==0L)"Создайте новую роль" else "Изменить роль",style=MaterialTheme.typography.headlineSmall)
++                val duplicate=roles.any{it.id!=role.id && it.title.equals(role.title.trim(),true)}
++                ProfileTextField(role.title,{role=role.copy(title=it.take(32))},"Название роли",!h.busy,
++                    message=if(duplicate)FieldMessage("Название занято",true)else null)
++                val valid=Regex("#[0-9a-fA-F]{6}").matches(hex)
++                SettingsGroup(title="Цвет роли"){
++                    item { shapes -> SettingsListItem(shapes=shapes,
++                        leadingContent={Box(Modifier.size(24.dp).background(tint(hex),CircleShape))},
++                        supportingContent={Text(hex)}){Text(role.title.ifBlank{"Новая роль"})} }
++                }
++                FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
++                    colors.forEach { color ->
++                        IconButton(onClick={hex=color},enabled=!h.busy) {
++                            Box(Modifier.size(if(color==hex)38.dp else 28.dp).background(tint(color),CircleShape),contentAlignment=Alignment.Center){
++                                if(color==hex)Text("✓",color=Color.White)
++                            }
++                        }
++                    }
++                }
++                ProfileTextField(hex.removePrefix("#"),{hex="#"+it.removePrefix("#").take(6)},"Свой цвет",!h.busy,prefix="#")
++                Primary("Далее",!h.busy&&valid&&!duplicate&&role.title.isNotBlank()){step=2}
++                if(role.id!=0L){
++                    TextButton(onClick={step=3},enabled=!h.busy){Text("Участники роли")}
++                    if(role.assigned==0)TextButton(onClick={confirm="delete"},enabled=!h.busy){Text("Удалить роль",color=MaterialTheme.colorScheme.error)}
++                    else Text("Перед удалением сними роль со всех участников.",style=MaterialTheme.typography.bodySmall)
++                }
++            }
++            2 -> {
++                Text("Определите права",style=MaterialTheme.typography.headlineSmall)
++                Text(levels.find{it.second==flags}?.first?:"Свой набор",style=MaterialTheme.typography.titleLarge)
++                Slider(level.toFloat(),{level=it.roundToInt();flags=levels[level].second},steps=2,valueRange=0f..3f,enabled=!h.busy)
++                FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
++                    levels.forEachIndexed { index,pair ->
++                        FilterChip(flags==pair.second,{level=index;flags=pair.second},{Text(pair.first)},enabled=!h.busy)
++                    }
++                }
++                if(flags.isEmpty())Text("Только оформление. Участник без других ролей не сможет писать.")
++                fun toggleRight(k:String,v:Boolean){
++                    flags=flags.toggled(k,v)
++                    if(v&&k in listOf("create_private","create_voice","create_forums"))flags=flags+"create_topics"
++                    if(v&&k in listOf("kick_members","restrict_members"))flags=flags+"list_members"
++                    if(v&&k=="speak_voice")flags=flags+"connect_voice"
++                    if(!v&&k=="connect_voice")flags=flags-"speak_voice"
++                    if(!v&&k=="list_members")flags=flags-setOf("kick_members","restrict_members")
++                    if(!v&&k=="create_topics")flags=flags-setOf("create_private","create_voice","create_forums")
++                }
++                val main=permissionLabels.mapValues{stringResource(it.value)}
++                for((title,options) in mapOf("Основные права" to main)+extended){
++                    SettingsGroup(title=title){options.forEach{(k,v)->toggle(v,k in flags,!h.busy){toggleRight(k,it)}}}
++                }
++                Primary(if(role.id==0L)"Создать роль" else "Сохранить",!h.busy){
++                    if(role.assigned>0)confirm="apply" else applyRole(false)
++                }
++            }
++            3 -> {
++                Text(role.title,style=MaterialTheme.typography.headlineSmall)
++                Text("Участников с ролью · "+roster.size)
++                if(roster.isNotEmpty())SettingsGroup{toggle("Снять роль",!adding,!h.busy){adding=!it;selected=emptySet()}}
++                ProfileTextField(query,{query=it},"Поиск по участникам",!h.busy)
++                val rows=h.people.filter{it.optString("role") !in setOf("owner","banned") &&
++                    (it.optLong("id") in roster)!=adding && it.optString("username").contains(query.trim(),true)}
++                if(rows.isEmpty())Text("Нет подходящих участников")
++                else SettingsGroup(title="Выбрано "+selected.size+" из 30"){
++                    rows.forEach { m ->
++                        val id=m.getLong("id")
++                        toggle(m.getString("username"),id in selected,!h.busy&&(id in selected||selected.size<30)){
++                            selected=if(it)selected+id else selected-id
++                        }
++                    }
++                }
++                if(selected.isNotEmpty())Primary(if(adding)"Назначить роль" else "Снять роль",!h.busy){
++                    h.save(action("role_members").put("role_id",role.id).put("revision",role.revision)
++                        .put("enabled",adding).put("members",JSONArray(selected))){selected=emptySet();step=0}
++                }
++                Primary("Завершить",!h.busy&&selected.isEmpty()){step=0}
++            }
++        }
++    }
++    confirm?.let { mode -> ConfirmationDialog(title=if(mode=="delete")"Удалить роль?" else "Изменить права?",
++        text=if(mode=="delete")role.title else "Изменения затронут всех участников с этой ролью.",
++        confirm=if(mode=="delete")"Удалить" else "Применить",onDismiss={confirm=null},onConfirm={confirm=null;applyRole(mode=="delete")}) }
++}
