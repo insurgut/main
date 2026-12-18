@@ -9,7 +9,7 @@ permissions:
 jobs:
   smoke:
     # One live exercise on two new QA-only slots. Never register again on a rerun.
-    if: github.run_number == 1 && github.run_attempt == 1
+    if: github.run_number == 2 && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -136,6 +136,18 @@ jobs:
                   boolean next="after".equals(phase),ready=false;
                   try{
                       app=getTargetContext();
+                      // The emulator cannot resolve the external hostname. The host forwards TLS
+                      // unchanged, and the Android app still validates the normal certificate.
+                      step="network";
+                      java.net.ProxySelector.setDefault(new java.net.ProxySelector(){
+                          public List<java.net.Proxy> select(java.net.URI uri){
+                              if("ye-chat.ru".equals(uri.getHost()) && "https".equals(uri.getScheme()))
+                                  return Collections.singletonList(new java.net.Proxy(java.net.Proxy.Type.HTTP,
+                                      new java.net.InetSocketAddress("127.0.0.1",18443)));
+                              return Collections.singletonList(java.net.Proxy.NO_PROXY);
+                          }
+                          public void connectFailed(java.net.URI u,java.net.SocketAddress a,IOException e){}
+                      });
                       a=newLib("MainClient",app,26);
                       b=newLib("MainClient",app,27);
                       if(!next){setup(a);setup(b);}
@@ -210,6 +222,36 @@ jobs:
           "$BT/zipalign" -f 4 probe-raw.apk probe.apk
           "$BT/apksigner" sign --ks qa.jks --ks-pass pass:android --key-pass pass:android probe.apk
           rm -f qa.jks
+          curl --connect-timeout 10 --max-time 25 -fsS https://ye-chat.ru/v1/15a9 | grep -q '0.7.2'
+          cat >bridge.py <<'PY'
+          import asyncio
+          async def pump(src,dst):
+              try:
+                  while chunk:=await src.read(65536):
+                      dst.write(chunk)
+                      await dst.drain()
+              finally:
+                  dst.close()
+          async def bridge(reader,writer):
+              try:
+                  request=await asyncio.wait_for(reader.readuntil(b'\r\n\r\n'),10)
+                  if request.split(b'\r\n')[0]!=b'CONNECT ye-chat.ru:443 HTTP/1.1':
+                      return
+                  remote,out=await asyncio.open_connection('ye-chat.ru',443)
+                  writer.write(b'HTTP/1.1 200 Connection established\r\n\r\n')
+                  await writer.drain()
+                  await asyncio.gather(pump(reader,out),pump(remote,writer))
+              finally:
+                  writer.close()
+          async def main():
+              async with await asyncio.start_server(bridge,'127.0.0.1',18443) as server:
+                  await server.serve_forever()
+          asyncio.run(main())
+          PY
+          python3 bridge.py >/dev/null 2>&1 &
+          bridge=$!
+          trap 'kill "$bridge" || true' EXIT
+          adb reverse tcp:18443 tcp:18443
           adb install old/*.apk
           adb shell run-as "$pkg" touch marker
           adb install -t probe.apk
