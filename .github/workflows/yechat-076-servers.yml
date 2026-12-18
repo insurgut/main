@@ -47,7 +47,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for i in $(seq 1 50); do
-            result=$(gh run view 50308285058 --repo "$GITHUB_REPOSITORY" --json conclusion -q '.conclusion // ""')
+            result=$(gh run view 50330105038 --repo "$GITHUB_REPOSITORY" --json conclusion -q '.conclusion // ""')
             if [ "$result" = "success" ]; then exit 0; fi
             if [ -n "$result" ]; then exit 1; fi
             sleep 15
@@ -62,13 +62,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 50308285058
+          run-id: 50330105038
           name: yechat-0.7.6-x86_64-test
           path: new
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 50308285058
+          run-id: 50330105038
           name: yechat-0.7.6-android-source
           path: source
       - name: Upgrade and run test-only instrumentation with test channels
@@ -97,6 +97,9 @@ jobs:
                       app = getTargetContext();
                       dir = new File(app.getCacheDir(), "preview");
                       dir.mkdirs();
+                      List<?> tabs=(List<?>)call(type(BASE+"feature.profile.ui.SharedMediaUiStateKt"),"getSharedMediaTabs");
+                      check(tabs.size()==5);
+                      for(Object tab:tabs) check(!((Enum<?>)tab).name().equals("Gifs"));
                       visual();
                       result.putString("result", "PASS_CHANNELS_076");
                       finish(-1, result);
