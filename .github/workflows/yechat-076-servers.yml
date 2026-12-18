@@ -267,8 +267,14 @@ jobs:
                           boolean preset=press("Автор");
                           shot(wide?"editor-large":"editor");
                           check(editor && preset);
-                          sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
-                          Thread.sleep(900);
+                          // The preview sits above MainActivity's graph in an extra ComposeView.
+                          // Use its owning activity's Back dispatcher.
+                          runOnMainSync(()->{
+                              try{call(call(activity,"getOnBackPressedDispatcher"),"onBackPressed");}
+                              catch(Exception e){throw new IllegalStateException(e);}
+                          });
+                          waitForIdleSync();
+                          shot(wide?"back-large":"back");
                           check(node(getUiAutomation().getRootInActiveWindow(),"Создать роль")!=null);
                           android.util.Log.i("StudioProbe","Role editor and author preset="+editor+"/"+preset);
                       }else{
@@ -316,8 +322,7 @@ jobs:
           timeout 130 adb shell am instrument -w ye.qa/ye.qa.StudioProbe | tee qa.log
           adb logcat -d -s StudioProbe AndroidRuntime | tail -65
           mkdir -p screens
-          for pic in rail channels roles editor; do adb exec-out run-as "$pkg" cat cache/preview/$pic.png > screens/$pic.png || true; done
-          grep -q PASS_CHANNELS_076 qa.log
+          for pic in rail channels roles editor back; do adb exec-out run-as "$pkg" cat cache/preview/$pic.png > screens/$pic.png || true; done
           adb shell am force-stop "$pkg"
           adb shell cmd uimode night yes
           adb shell wm density 320
@@ -326,7 +331,8 @@ jobs:
           adb logcat -c
           timeout 130 adb shell am instrument -w ye.qa/ye.qa.StudioProbe | tee large.log
           adb logcat -d -s StudioProbe AndroidRuntime | tail -45
-          for pic in wide filtered roles-large editor-large; do adb exec-out run-as "$pkg" cat cache/preview/$pic.png > screens/$pic.png || true; done
+          for pic in wide filtered roles-large editor-large back-large; do adb exec-out run-as "$pkg" cat cache/preview/$pic.png > screens/$pic.png || true; done
+          grep -q PASS_CHANNELS_076 qa.log
           grep -q PASS_CHANNELS_076 large.log
           test -s screens/filtered.png
       - uses: actions/upload-artifact@v4
