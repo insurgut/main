@@ -1,0 +1,69 @@
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/SharedMediaUiState.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/SharedMediaUiState.kt
+@@ -147,7 +147,6 @@
+         SharedMediaKind.Links,
+         SharedMediaKind.Voice,
+         SharedMediaKind.Music,
+-        SharedMediaKind.Gifs,
+     )
+ 
+ /** What tapping an item does: open a photo, video or GIF in the media viewer, a file in the chat, a link. */
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileViewModel.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileViewModel.kt
+@@ -885,7 +885,7 @@
+ private fun nameOf(state: ProfileUiState): UiText =
+     (state as? ProfileUiState.Content)?.header?.name ?: UiText.resource(UiR.string.user_deleted_account)
+ 
+-private fun mediaKindOf(name: String): SharedMediaKind? = SharedMediaKind.entries.firstOrNull { it.name == name }
++private fun mediaKindOf(name: String): SharedMediaKind? = SharedMediaTabs.firstOrNull { it.name == name }
+ 
+ /** Errors a snackbar tells about: those the user can do something about, unlike a user Telegram hides. */
+ private fun DomainError.isWorthTelling(): Boolean = this is DomainError.FloodWait || this == DomainError.Network
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/ChatInfoViewModel.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/ChatInfoViewModel.kt
+@@ -18,6 +18,7 @@
+ import dev.kyralabs.pingogram.core.domain.model.MemberFilter
+ import dev.kyralabs.pingogram.core.domain.model.MemberRole
+ import dev.kyralabs.pingogram.core.domain.model.MessageSender
++import dev.kyralabs.pingogram.feature.profile.ui.SharedMediaTabs
+ import dev.kyralabs.pingogram.core.domain.model.SharedMediaKind
+ import dev.kyralabs.pingogram.core.domain.model.User
+ import dev.kyralabs.pingogram.core.domain.model.UsernameOwner
+@@ -190,7 +191,7 @@
+             scope = viewModelScope,
+             initial =
+                 savedStateHandle.get<String>(KEY_MEDIA_TAB)?.let { name ->
+-                    SharedMediaKind.entries.firstOrNull { it.name == name }
++                    SharedMediaTabs.firstOrNull { it.name == name }
+                 } ?: SharedMediaKind.PhotosAndVideos,
+             onSelected = { savedStateHandle[KEY_MEDIA_TAB] = it.name },
+             mapItems = { kind, messages -> mediaMapper().items(kind, messages) },
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
+@@ -229,21 +229,22 @@
+ internal fun AccountView.matchesFilter(chatId: Long, message: Message, filter: TdApi.SearchMessagesFilter?): Boolean {
+     val mime = message.media?.optString("mime").orEmpty()
+     val kind = message.media?.optString("kind").orEmpty()
+-    val photo = kind == "photo" || mime in setOf("image/jpeg", "image/png", "image/webp", "image/bmp", "image/heic", "image/heif")
++    val legacyFile = kind == "animation" || kind == "sticker"
++    val photo = !legacyFile && (kind == "photo" ||
++        mime in setOf("image/jpeg", "image/png", "image/webp", "image/bmp", "image/heic", "image/heif"))
+     val video = kind == "video"
+     val voice = kind == "voice"
+     val audio = kind == "audio"
+-    val animation = kind == "animation"
+     return when (filter) {
+         null, is TdApi.SearchMessagesFilterEmpty -> true
+         is TdApi.SearchMessagesFilterPinned -> chatDetails?.let { it.peer == handleFor(chatId) && it.pin == message.seq } == true
+         is TdApi.SearchMessagesFilterPhoto -> photo
+         is TdApi.SearchMessagesFilterVideo -> video
+         is TdApi.SearchMessagesFilterPhotoAndVideo -> photo || video
+-        is TdApi.SearchMessagesFilterAnimation -> animation
++        is TdApi.SearchMessagesFilterAnimation -> false
+         is TdApi.SearchMessagesFilterAudio -> audio
+         is TdApi.SearchMessagesFilterVoiceNote -> voice
+-        is TdApi.SearchMessagesFilterDocument -> message.media != null && !photo && !video && !audio && !voice && !animation
++        is TdApi.SearchMessagesFilterDocument -> message.media != null && !photo && !video && !audio && !voice
+         is TdApi.SearchMessagesFilterUrl -> urlPattern.containsMatchIn(message.text)
+         is TdApi.SearchMessagesFilterMention -> message.text.contains("@${me.username}", ignoreCase = true)
+         is TdApi.SearchMessagesFilterUnreadMention -> !message.mine && message.seq >
