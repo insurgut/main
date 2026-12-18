@@ -167,8 +167,17 @@ jobs:
                   }
                   return null;
               }
+              private android.view.accessibility.AccessibilityNodeInfo awaitLabel(String label)throws Exception{
+                  for(int i=0;i<20;i++){
+                      getUiAutomation().clearCache();
+                      android.view.accessibility.AccessibilityNodeInfo hit=node(getUiAutomation().getRootInActiveWindow(),label);
+                      if(hit!=null && hit.isVisibleToUser())return hit;
+                      Thread.sleep(200);
+                  }
+                  return null;
+              }
               private boolean press(String label)throws Exception{
-                  android.view.accessibility.AccessibilityNodeInfo n=node(getUiAutomation().getRootInActiveWindow(),label);
+                  android.view.accessibility.AccessibilityNodeInfo n=awaitLabel(label);
                   if(n==null){android.util.Log.i("StudioProbe","missing "+label);return false;}
                   android.graphics.Rect r=new android.graphics.Rect();n.getBoundsInScreen(r);
                   tap(r.centerX(),r.centerY());
@@ -254,8 +263,9 @@ jobs:
                           }else{
                               shot("wide");
                               filter("zzz076");
-                              check(node(getUiAutomation().getRootInActiveWindow(),"Темы не найдены")!=null);
+                              check(awaitLabel("Темы не найдены")!=null);
                               filter("#Увлечения");
+                              check(awaitLabel("Музыка")!=null);
                               shot("filtered");
                               check(node(getUiAutomation().getRootInActiveWindow(),"Знакомства")==null);
                           }
@@ -277,7 +287,7 @@ jobs:
                           Thread.sleep(1500);
                           waitForIdleSync();
                           shot(wide?"back-large":"back");
-                          check(node(getUiAutomation().getRootInActiveWindow(),"Создать роль")!=null);
+                          check(awaitLabel("Создать роль")!=null);
                           android.util.Log.i("StudioProbe","Role editor and author preset="+editor+"/"+preset);
                       }else{
                           android.view.accessibility.AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
