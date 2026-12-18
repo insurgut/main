@@ -180,15 +180,24 @@ jobs:
                       String status=cause(e);
                       android.util.Log.i("StudioProbe","Test "+ver+" POST /v1/3be1 no session "+status);
                       if(old)check(status.equals("code=503"));
-                      else check(!status.equals("code=503"));
+                      else check(status.equals("code=401"));
                   }
                   if(old)return;
-                  for(String word:new String[]{"Смех","кот","Земля"}){
+                  int successful=0;
+                  for(String word:new String[]{"Земля","Смех","кот"}){
+                      Thread.sleep(3000);
                       try{
                           int n=search(provider,media,word,!word.equals("Смех"));
+                          if(n>0)successful++;
                           android.util.Log.i("StudioProbe","Live picker "+word+" GIF+poster pairs="+n);
-                      }catch(Exception e){android.util.Log.i("StudioProbe","Live picker "+word+" "+cause(e));}
+                      }catch(Exception e){
+                          Throwable c=e;
+                          while(c instanceof InvocationTargetException)c=c.getCause();
+                          String key=(c!=null && c.getClass().getName().equals(LIB+"Failure")) ? String.valueOf(call(c,"getCode")) : "";
+                          android.util.Log.i("StudioProbe","Live picker "+word+" "+cause(e)+" "+key);
+                      }
                   }
+                  check(successful>0);
                   Object commons=singleton(LIB+"YeCommonsGifs");
                   String payload;
                   try(InputStream s=getContext().getAssets().open("response.json")){
