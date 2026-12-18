@@ -174,12 +174,29 @@ jobs:
                   tap(r.centerX(),r.centerY());
                   return true;
               }
+              private android.view.accessibility.AccessibilityNodeInfo field(android.view.accessibility.AccessibilityNodeInfo n) {
+                  if(n==null || n.isEditable())return n;
+                  for(int i=0;i<n.getChildCount();i++){
+                      android.view.accessibility.AccessibilityNodeInfo c=field(n.getChild(i));
+                      if(c!=null)return c;
+                  }
+                  return null;
+              }
+              private void filter(String query)throws Exception{
+                  android.view.accessibility.AccessibilityNodeInfo n=field(getUiAutomation().getRootInActiveWindow());
+                  check(n!=null);
+                  Bundle data=new Bundle();
+                  data.putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,query);
+                  check(n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT,data));
+                  Thread.sleep(800);
+              }
               private void visual() throws Exception {
                   android.content.Intent intent=app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
                   intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
                   android.app.Activity activity=startActivitySync(intent);
                   waitForIdleSync();
                   Thread.sleep(800);
+                  boolean wide=activity.getResources().getConfiguration().screenWidthDp>=820;
                   Object none=function(0,(p,m,a)->singleton("kotlin.Unit"));
                   Object action=function(1,(p,m,a)->singleton("kotlin.Unit"));
                   Object blank=function(2,(p,m,a)->singleton("kotlin.Unit"));
@@ -216,12 +233,12 @@ jobs:
                       runOnMainSync(()->{
                           try{
                               android.content.res.Configuration config=new android.content.res.Configuration(activity.getResources().getConfiguration());
-                              config.fontScale=variant==1?1.2f:1f;
+                              config.fontScale=wide?1.5f:(variant==1?1.2f:1f);
                               Context base=activity.createConfigurationContext(config);
                               android.view.View v=(android.view.View)type("androidx.compose.ui.platform.ComposeView").getConstructor(Context.class,android.util.AttributeSet.class,int.class).newInstance(base,null,0);
                               android.widget.FrameLayout layout=new android.widget.FrameLayout(activity);
                               box[0]=layout;
-                              layout.setBackgroundColor(0xfffaf8ff);
+                              layout.setBackgroundColor(wide?0xff15151d:0xfffaf8ff);
                               layout.addView(v,new android.widget.FrameLayout.LayoutParams(-1,-1));
                               activity.addContentView(layout,new android.view.ViewGroup.LayoutParams(-1,-1));
                               call(v,"setContent",content);
@@ -229,16 +246,30 @@ jobs:
                       });
                       Thread.sleep(1450);
                       if(variant==0){
-                          shot("rail");
-                          if(!press("Все темы")) tap(90,145);
-                          shot("channels");
-                          press("Музыка");
+                          if(!wide){
+                              shot("rail");
+                              if(!press("Все темы")) tap(90,145);
+                              shot("channels");
+                          }else{
+                              shot("wide");
+                              filter("zzz076");
+                              check(node(getUiAutomation().getRootInActiveWindow(),"Темы не найдены")!=null);
+                              filter("#Увлечения");
+                              shot("filtered");
+                              check(node(getUiAutomation().getRootInActiveWindow(),"Знакомства")==null);
+                          }
+                          check(press("Музыка"));
+                          check(selected[0]==4);
                           android.util.Log.i("StudioProbe","Selected topic id="+selected[0]);
                       }else if(variant==1){
-                          shot("roles");
+                          shot(wide?"roles-large":"roles");
                           boolean editor=press("Создать роль");
                           boolean preset=press("Автор");
-                          shot("editor");
+                          shot(wide?"editor-large":"editor");
+                          check(editor && preset);
+                          sendKeyDownUpSync(android.view.KeyEvent.KEYCODE_BACK);
+                          Thread.sleep(900);
+                          check(node(getUiAutomation().getRootInActiveWindow(),"Создать роль")!=null);
                           android.util.Log.i("StudioProbe","Role editor and author preset="+editor+"/"+preset);
                       }else{
                           android.view.accessibility.AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
@@ -287,6 +318,17 @@ jobs:
           mkdir -p screens
           for pic in rail channels roles editor; do adb exec-out run-as "$pkg" cat cache/preview/$pic.png > screens/$pic.png || true; done
           grep -q PASS_CHANNELS_076 qa.log
+          adb shell am force-stop "$pkg"
+          adb shell cmd uimode night yes
+          adb shell wm density 320
+          adb shell wm size 1800x2200
+          sleep 4
+          adb logcat -c
+          timeout 130 adb shell am instrument -w ye.qa/ye.qa.StudioProbe | tee large.log
+          adb logcat -d -s StudioProbe AndroidRuntime | tail -45
+          for pic in wide filtered roles-large editor-large; do adb exec-out run-as "$pkg" cat cache/preview/$pic.png > screens/$pic.png || true; done
+          grep -q PASS_CHANNELS_076 large.log
+          test -s screens/filtered.png
       - uses: actions/upload-artifact@v4
         if: always()
         with:
