@@ -8,7 +8,8 @@ on:
       - "go.sum"
       - "routes.json"
       - "run.py"
-      - "x.xz"
+      - "x*.xz"
+      - "catalog-assets/**"
       - "requirements.txt"
       - "README.md"
       - ".github/workflows/server.yml"
@@ -31,20 +32,32 @@ jobs:
         with:
           go-version: "1.25.x"
           cache: true
-      - run: go test ./...
+      - run: go test -tags "assetdisk catalogtest" ./...
+      - run: go vet -tags "assetdisk catalogtest" ./...
       - name: Package server for CtrlFree
         env:
           CGO_ENABLED: "0"
         run: |
           mkdir -p dist
-          go build -trimpath -o dist/main-server .
-          xz -kc dist/main-server > dist/x.xz
-          digest=$(sha256sum dist/main-server | cut -d ' ' -f1)
-          sed -E "s/(digest = \x22)[0-9a-f]{64}(\x22)/\1${digest}\2/" run.py > dist/run.py
-          cp requirements.txt routes.json README.md dist/
-          (cd dist && zip -q yechat-0.4.1-server-linux-amd64.zip run.py x.xz requirements.txt routes.json README.md)
+          go build -buildvcs=false -tags assetdisk -trimpath -ldflags="-s -w" -o main-server .
+          cp -a catalog-assets dist/
+          python3 - <<'PY'
+          import hashlib, lzma, pathlib, re
+          root = pathlib.Path('dist')
+          binary = pathlib.Path('main-server').read_bytes()
+          digest = hashlib.sha256(binary).hexdigest()
+          launcher = pathlib.Path('run.py').read_text()
+          launcher, matches = re.subn(r'digest = "[a-f0-9]{64}"', f'digest = "{digest}"', launcher)
+          assert matches == 1
+          (root / 'run.py').write_text(launcher)
+          for i in range(6):
+              chunk = binary[len(binary)*i//6:len(binary)*(i+1)//6]
+              (root / f'x{i:02d}.xz').write_bytes(lzma.compress(chunk))
+          assert b''.join(lzma.decompress(p.read_bytes()) for p in sorted(root.glob('x*.xz'))) == binary
+          PY
+          (cd dist && zip -qr yechat-0.7.2-server-linux-amd64.zip run.py x*.xz catalog-assets)
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-0.4.1-server-linux-amd64
-          path: dist/yechat-0.4.1-server-linux-amd64.zip
+          name: yechat-0.7.2-server-linux-amd64
+          path: dist/yechat-0.7.2-server-linux-amd64.zip
           if-no-files-found: error

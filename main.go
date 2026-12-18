@@ -281,7 +281,7 @@ func openService(root, domain, origin string) (*service, error) {
 		}
 	}()
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(schema + storySchema + identityRecoverySchema + spaceSchema + discussionEncryptedSchema + discussionDirectorySchema + discussionCustomPermissionsSchema + discussionNoticeSchema + paletteSourceSchema); err != nil {
+	if _, err = db.Exec(schema + storySchema + identityRecoverySchema + spaceSchema + discussionEncryptedSchema + discussionDirectorySchema + discussionCustomPermissionsSchema + namedRoleSchema + discussionNoticeSchema + paletteSourceSchema); err != nil {
 		return nil, err
 	}
 	if err = migrateUsernameAliasState(db); err != nil {
@@ -379,10 +379,10 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 					matches[username] = len(options.Palettes)
 				}
 			}
-			write(w, 200, map[string]any{"status": "ok", "version": "0.7.0", "city_palettes": matches})
+			write(w, 200, map[string]any{"status": "ok", "version": "0.7.2", "city_palettes": matches})
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.7.0"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.7.2"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)

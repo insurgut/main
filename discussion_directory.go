@@ -58,6 +58,8 @@ type discussionDirectoryTopic struct {
 	Tag   string `json:"tag"`
 }
 type discussionDirectoryMember struct {
+	RoleID             int64                       `json:"role_id,omitempty"`
+	RoleName           string                      `json:"role_name,omitempty"`
 	ID                 int                         `json:"id"`
 	Username           string                      `json:"username"`
 	Role               string                      `json:"role,omitempty"`
@@ -324,6 +326,14 @@ func (s *service) readDiscussionDirectory(w http.ResponseWriter, r *http.Request
 		return
 	}
 	out := map[string]any{"space": room, "topics": topics}
+	if d.Owner {
+		roles, err := namedRoles(ctx, tx, id)
+		if err != nil {
+			internal(w, err)
+			return
+		}
+		out["roles"] = roles
+	}
 	if withMembers {
 		members, next, err := discussionListMembers(ctx, tx, id, actor, after, d.Owner, caps)
 		if err != nil {
@@ -342,12 +352,14 @@ func (s *service) readDiscussionDirectory(w http.ResponseWriter, r *http.Request
 func discussionListMembers(ctx context.Context, tx *sql.Tx, id int64, actor int, after int64, owner bool, caps discussionCapabilities) ([]discussionDirectoryMember, int, error) {
 	admin := owner || caps.has(discussionCapManageMembers) || caps.has(discussionCapBanMembers)
 	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.owner,
- CASE WHEN s.owner=p.id THEN 'owner' ELSE COALESCE(r.role,'writer') END AS role, c.mask
+ CASE WHEN s.owner=p.id THEN 'owner' ELSE COALESCE(r.role,'writer') END AS role, c.mask,COALESCE(n.id,0),COALESCE(n.title,'')
  FROM discussion_members m JOIN profiles p ON p.id=m.member JOIN discussion_spaces s ON s.id=m.space
  LEFT JOIN discussion_member_roles r ON r.space=m.space AND r.member=m.member
  LEFT JOIN discussion_custom_permissions c ON c.space=m.space AND c.member=m.member
+ LEFT JOIN discussion_role_links l ON l.space=m.space AND l.member=m.member
+ LEFT JOIN discussion_named_roles n ON n.space=l.space AND n.id=l.role
  WHERE m.space=? AND p.id>? AND NOT EXISTS(SELECT 1 FROM discussion_bans b WHERE b.space=m.space AND b.member=m.member)
- UNION ALL SELECT p.id,p.owner,'banned',NULL FROM discussion_bans b JOIN profiles p ON p.id=b.member
+ UNION ALL SELECT p.id,p.owner,'banned',NULL,0,'' FROM discussion_bans b JOIN profiles p ON p.id=b.member
  WHERE b.space=? AND p.id>? AND ? ORDER BY 1 LIMIT 51`, id, after, id, after, owner)
 	if err != nil {
 		return nil, 0, err
@@ -362,7 +374,7 @@ func discussionListMembers(ctx context.Context, tx *sql.Tx, id int64, actor int,
 		}
 		var m discussionDirectoryMember
 		var custom sql.NullInt64
-		if err = rows.Scan(&m.ID, &m.Username, &m.Role, &custom); err != nil {
+		if err = rows.Scan(&m.ID, &m.Username, &m.Role, &custom, &m.RoleID, &m.RoleName); err != nil {
 			return nil, 0, err
 		}
 		if admin {
@@ -400,6 +412,8 @@ func discussionRoomHasSeat(ctx context.Context, tx *sql.Tx, space int64, actor i
 }
 
 type discussionDirectoryInput struct {
+	RoleID      int64                       `json:"role_id"`
+	Revision    int64                       `json:"revision"`
 	Action      string                      `json:"action"`
 	Title       *string                     `json:"title"`
 	Slug        *string                     `json:"slug"`
@@ -454,6 +468,12 @@ func (s *service) changeDiscussionDirectory(w http.ResponseWriter, r *http.Reque
 			break
 		}
 		out, err = discussionUpdateDirectory(w, ctx, tx, room, in)
+	case "role_save", "role_delete", "role_assign":
+		if !d.Owner {
+			reject(w, 403, "space_owner_required")
+			return
+		}
+		out, err = changeNamedRole(w, ctx, tx, id, actor, in)
 	case "role":
 		reject(w, 409, "space_custom_permissions_required")
 		return
@@ -463,6 +483,9 @@ func (s *service) changeDiscussionDirectory(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		out, err = discussionUpdateCapabilities(w, ctx, tx, id, actor, d.Owner, caps, in)
+		if err == nil && out != nil {
+			_, err = tx.ExecContext(ctx, "DELETE FROM discussion_role_links WHERE space=? AND member=?", id, in.Member)
+		}
 	case "ban", "unban":
 		var allowed bool
 		allowed, err = discussionAllowBan(w, ctx, tx, id, actor, d.Owner, caps, in)
