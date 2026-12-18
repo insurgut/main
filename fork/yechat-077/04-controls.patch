@@ -1,0 +1,185 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
+index e2ac5c3..3eb70a4 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
+@@ -176,9 +176,9 @@ internal fun SettingsGroupScope.toggle(label:String,value:Boolean,enabled:Boolea
+     }
+ }
+ @Composable private fun Overview(h:Community){
+-    var title by remember(h.data){mutableStateOf(h.info.optString("title"))}
+-    var public by remember(h.data){mutableStateOf(h.info.optBoolean("is_public"))}
+-    var slug by remember(h.data){mutableStateOf(h.info.optString("slug"))}
++    var title by remember(h.info.optString("title")){mutableStateOf(h.info.optString("title"))}
++    var public by remember(h.info.optBoolean("is_public")){mutableStateOf(h.info.optBoolean("is_public"))}
++    var slug by remember(h.info.optString("slug")){mutableStateOf(h.info.optString("slug"))}
+     if(h.can("edit_icon"))ServerPhoto(h.data.optString("icon"),title,!h.busy){h.save(action("icon").put("icon",it))}
+     else ServerMark(h.data.optString("icon"),title)
+     ProfileTextField(title,{title=it.take(64)},"Название сервера",h.can("manage_settings")&&!h.busy)
+@@ -192,9 +192,9 @@ internal fun SettingsGroupScope.toggle(label:String,value:Boolean,enabled:Boolea
+     }
+ }
+ @Composable private fun AutoMod(h:Community){
+-    var paused by remember(h.data){mutableStateOf(h.data.optBoolean("paused"))}
+-    var quota by remember(h.data){mutableStateOf(h.data.optInt("burst").toString())}
+-    var delay by remember(h.data){mutableStateOf(h.data.optInt("delay").toString())}
++    var paused by remember(h.data.optBoolean("paused")){mutableStateOf(h.data.optBoolean("paused"))}
++    var quota by remember(h.data.optInt("burst")){mutableStateOf(h.data.optInt("burst").toString())}
++    var delay by remember(h.data.optInt("delay")){mutableStateOf(h.data.optInt("delay").toString())}
+     if(h.can("manage_automod")){
+         SettingsGroup(title="Защита от спама",footer="До 100 сообщений за 10 секунд от участника. 0 отключает лимит."){
+             toggle("Приостановить вступление",paused,!h.busy){paused=it}
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt
+index 4f2729b..6ebe6e7 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt
+@@ -49,15 +49,15 @@ import java.io.ByteArrayOutputStream
+             error=false
+             try {
+                 update(withContext(Dispatchers.IO){
+-                    val source=android.graphics.ImageDecoder.createSource(context.contentResolver,uri)
+-                    val bitmap=android.graphics.ImageDecoder.decodeBitmap(source){decoder,info,_->
+-                        val w=info.size.width
+-                        val h=info.size.height
+-                        require(w>0&&h>0)
+-                        val scale=512.0/maxOf(w,h)
+-                        decoder.setTargetSize((w*scale).toInt().coerceAtLeast(1),(h*scale).toInt().coerceAtLeast(1))
+-                        decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
++                    val resolver=context.contentResolver
++                    val bounds=BitmapFactory.Options().apply { inJustDecodeBounds=true }
++                    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,bounds) }
++                    val longest=maxOf(bounds.outWidth,bounds.outHeight)
++                    require(longest in 1..65536)
++                    val opts=BitmapFactory.Options().apply {
++                        while(longest/inSampleSize>768)inSampleSize*=2
+                     }
++                    val bitmap=checkNotNull(resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,opts) })
+                     val n=minOf(bitmap.width,bitmap.height)
+                     val crop=Bitmap.createBitmap(bitmap,(bitmap.width-n)/2,(bitmap.height-n)/2,n,n)
+                     val out=ByteArrayOutputStream()
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt
+index 90144e3..e6d1aef 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt
+@@ -53,14 +53,14 @@ import dev.kyralabs.pingogram.core.tdlib.main.CommunityAudio
+             "connecting"->CircularProgressIndicator()
+             "speak","listen"->{
+                 Text(if(status=="speak")"Вы в канале" else "Только прослушивание")
+-                if(room!=null&&status=="speak"){
++                if(status=="speak"){
+                     val speaking by room.speaking.collectAsState()
+                     Primary(if(speaking)"Выключить микрофон" else "Включить микрофон",true){
+                         if(speaking)room.mute() else permission.launch(android.Manifest.permission.RECORD_AUDIO)
+                     }
+                     if(denied)Text("Для разговора разреши доступ к микрофону")
+                 }
+-                OutlinedButton(onClick={room?.close();session=null}){Text("Отключиться")}
++                OutlinedButton(onClick={room.close();session=null}){Text("Отключиться")}
+             }
+             else -> Primary(if(error||status=="closed")"Повторить" else "Войти без микрофона",!joining){
+                 joining=true
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/RoleWorkshop.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/RoleWorkshop.kt
+index 56514c5..90cc2dc 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/RoleWorkshop.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/RoleWorkshop.kt
+@@ -22,7 +22,6 @@ import androidx.compose.foundation.shape.CircleShape
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.Alignment
+-import kotlin.math.roundToInt
+ 
+ private val extended=linkedMapOf(
+     "Приглашения" to mapOf("create_invites" to "Создавать ссылки","list_invites" to "Просматривать ссылки","revoke_invites" to "Отзывать ссылки"),
+@@ -81,6 +80,7 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
+             }
+         }
+     }
++    key(step) {
+     SettingsPageScaffold(when(step){0->"Роли";1->"Шаг 1 из 3";2->"Шаг 2 из 3";else->"Шаг 3 из 3"},::back,Modifier.imePadding(),h.bar){
+         Feedback(h)
+         when(step){
+@@ -131,8 +131,13 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
+             }
+             2 -> {
+                 Text("Определите права",style=MaterialTheme.typography.headlineSmall)
+-                Text(levels.find{it.second==flags}?.first?:"Свой набор",style=MaterialTheme.typography.titleLarge)
+-                Slider(level.toFloat(),{level=it.roundToInt();flags=levels[level].second},steps=2,valueRange=0f..3f,enabled=!h.busy)
++                SettingsGroup {
++                    item { shapes ->
++                        StepSlider(title=if(levels[level].second==flags)"Набор прав" else "Свой набор",
++                            labels=levels.map{it.first}, index=level, shapes=shapes,
++                            onStep={ if(!h.busy){level=it;flags=levels[it].second} })
++                    }
++                }
+                 FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+                     levels.forEachIndexed { index,pair ->
+                         FilterChip(flags==pair.second,{level=index;flags=pair.second},{Text(pair.first)},enabled=!h.busy)
+@@ -180,6 +185,7 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
+             }
+         }
+     }
++    }
+     confirm?.let { mode -> ConfirmationDialog(title=if(mode=="delete")"Удалить роль?" else "Изменить права?",
+         text=if(mode=="delete")role.title else "Изменения затронут всех участников с этой ролью.",
+         confirm=if(mode=="delete")"Удалить" else "Применить",onDismiss={confirm=null},onConfirm={confirm=null;applyRole(mode=="delete")}) }
+diff --git a/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatHttpsLinksTest.kt b/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatHttpsLinksTest.kt
+new file mode 100644
+index 0000000..09ef5bc
+--- /dev/null
++++ b/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatHttpsLinksTest.kt
+@@ -0,0 +1,26 @@
++package dev.kyralabs.pingogram.core.domain.model
++
++import org.junit.jupiter.api.Assertions.*
++import org.junit.jupiter.api.Test
++
++class YeChatHttpsLinksTest {
++    @Test fun shareAndOpen(){
++        val code="4H4sdfxCw09Fx_AxeqKn-QV7"
++        val api=YeChatServerLinks
++        assertEquals(code, api.parse(api.privateUrl(code))?.invite)
++        assertEquals(code, api.parse("yechat://invite/$code")?.invite)
++        assertEquals("abcd-12", api.parse(api.publicUrl("abcd-12"))?.slug)
++        assertEquals(345L,YeChatProfileLinks.parse("yechat://profile/345/abc")?.id)
++        assertEquals("https://ye-chat.ru/profile/345/abc",YeChatProfileLinks.create(345,"abc"))
++    }
++    @Test fun strictHostAndParameters(){
++        for(prefix in listOf("https://ye-chat.ru.evil/","http://ye-chat.ru/","https://bad@ye-chat.ru/","https://ye-chat.ru:456/")){
++            assertNull(YeChatServerLinks.parse(prefix+"server/test"))
++            assertNull(YeChatProfileLinks.parse(prefix+"profile/345/abc"))
++        }
++        for(suffix in listOf("?auto=1","#ref","/","%2f")){
++            assertNull(YeChatServerLinks.parse("https://ye-chat.ru/server/club"+suffix))
++            assertNull(YeChatProfileLinks.parse("https://ye-chat.ru/profile/345/abc"+suffix))
++        }
++    }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt
+index f5c3bd5..e0b9f30 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt
+@@ -30,7 +30,7 @@ class CommunityAudio internal constructor(private val endpoint:String,private va
+     fun start(){
+         check(endpoint.startsWith("https://"))
+         val req=Request.Builder().url(endpoint).header("Authorization","Bearer $token").build()
+-        socket=roomClient.newWebSocket(req,object:WebSocketListener(){
++        socket=YeChatProxyRuntime.websocket(roomClient,req,object:WebSocketListener(){
+             override fun onMessage(webSocket:WebSocket,text:String){
+                 if(closed.get())return
+                 if(text!="speak")mute()
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatRouteContractTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatRouteContractTest.kt
+index cff349f..05de161 100644
+--- a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatRouteContractTest.kt
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatRouteContractTest.kt
+@@ -23,6 +23,12 @@ class YeChatRouteContractTest {
+         }
+     }
+ 
++    @Test
++    fun scopedVoiceAndPrivateRosterPreserveTopic() {
++        assertEquals("/v1/b39d/7?topic=8", MainRoutes.path("/v1/server-voice/7?topic=8"))
++        assertEquals("/v1/c3bd/7?topic=8", MainRoutes.path("/v1/spaces/7/sealed?topic=8"))
++    }
++
+     @Test
+     fun previousDirectoryNamesRemainCompatible() {
+         assertEquals("/v1/be7f?q=hello", MainRoutes.path("/v1/server-directory?q=hello"))
