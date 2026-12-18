@@ -240,7 +240,8 @@ jobs:
                               box[0]=layout;
                               layout.setBackgroundColor(wide?0xff15151d:0xfffaf8ff);
                               layout.addView(v,new android.widget.FrameLayout.LayoutParams(-1,-1));
-                              activity.addContentView(layout,new android.view.ViewGroup.LayoutParams(-1,-1));
+                              // Replace the underlying login UI so its input focus and Back handlers cannot consume events.
+                              activity.setContentView(layout,new android.view.ViewGroup.LayoutParams(-1,-1));
                               call(v,"setContent",content);
                           }catch(Exception e){throw new IllegalStateException(e);}
                       });
@@ -267,12 +268,13 @@ jobs:
                           boolean preset=press("Автор");
                           shot(wide?"editor-large":"editor");
                           check(editor && preset);
+                          android.util.Log.i("StudioProbe","Window active="+activity.hasWindowFocus()+" IME="+box[0].getRootWindowInsets().isVisible(android.view.WindowInsets.Type.ime()));
                           // Send a real system Back event from the emulator shell.
                           try(InputStream result=new android.os.ParcelFileDescriptor.AutoCloseInputStream(
                                   getUiAutomation().executeShellCommand("input keyevent KEYCODE_BACK"))){
                               while(result.read()!=-1) {}
                           }
-                          Thread.sleep(950);
+                          Thread.sleep(1500);
                           waitForIdleSync();
                           shot(wide?"back-large":"back");
                           check(node(getUiAutomation().getRootInActiveWindow(),"Создать роль")!=null);
