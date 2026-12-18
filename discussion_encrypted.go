@@ -44,6 +44,7 @@ type discussionEncryptedInput struct {
 }
 
 func (s *service) bindDiscussionEncryptedRoutes(route func(string, http.HandlerFunc)) {
+	route("GET /v1/spaces/{space}/voice", s.authorize(s.roomVoice))
 	route("GET /v1/spaces/{space}/sealed", s.authorize(s.discussionRoster))
 	route("POST /v1/spaces/{space}/sealed", s.authorize(s.sendSealedDiscussion))
 }
@@ -81,12 +82,26 @@ func (s *service) discussionRoster(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
-	_, _, _, err = discussionMember(ctx, tx, id, name)
+	_, actor, _, err := discussionMember(ctx, tx, id, name)
 	if err != nil {
 		discussionError(w, err)
 		return
 	}
+	topic := int64(0)
+	if raw := r.URL.Query().Get("topic"); raw != "" {
+		var e error
+		topic, e = strconv.ParseInt(raw, 10, 64)
+		if e != nil || topic < 0 {
+			reject(w, 400, "invalid_space_topic")
+			return
+		}
+	}
+	if !channelVisible(tx, id, topic, actor) {
+		reject(w, 404, "space_topic_unknown")
+		return
+	}
 	keys, err := discussionKeys(ctx, tx, id)
+	keys = topicKeys(tx, id, topic, keys)
 	if err != nil {
 		internal(w, err)
 		return
@@ -139,6 +154,10 @@ func (s *service) sendSealedDiscussion(w http.ResponseWriter, r *http.Request) {
 	d, actor, _, err := discussionMember(ctx, tx, id, name)
 	if err != nil {
 		discussionError(w, err)
+		return
+	}
+	if !channelVisible(tx, id, in.Topic, actor) {
+		reject(w, 404, "space_topic_unknown")
 		return
 	}
 	required, denial := discussionCapSend, "space_write_forbidden"
@@ -201,7 +220,16 @@ func (s *service) sendSealedDiscussion(w http.ResponseWriter, r *http.Request) {
 		internal(w, err)
 		return
 	}
+	var voice bool
+	if tx.QueryRow("SELECT EXISTS(SELECT 1 FROM community_channels WHERE topic=? AND kind='voice')", in.Topic).Scan(&voice) != nil || voice {
+		reject(w, 403, "voice_only")
+		return
+	}
+	if !permitPost(w, tx, id, actor, s.stamp()) {
+		return
+	}
 	keys, err := discussionKeys(ctx, tx, id)
+	keys = topicKeys(tx, id, in.Topic, keys)
 	if err != nil {
 		internal(w, err)
 		return

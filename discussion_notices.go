@@ -161,6 +161,10 @@ func (s *service) createDiscussionNotice(w http.ResponseWriter, r *http.Request)
 	if !allowed {
 		return
 	}
+	if !channelVisible(tx, room, in.Topic, actor) || !channelVisible(tx, room, in.Topic, int(in.Recipient)) {
+		reject(w, 404, "space_topic_unknown")
+		return
+	}
 	if in.Topic > 0 {
 		var one int
 		if err = tx.QueryRowContext(ctx, `SELECT 1 FROM discussion_topics WHERE space=? AND id=?`, room, in.Topic).Scan(&one); err != nil {
@@ -219,6 +223,9 @@ func (s *service) createDiscussionNotice(w http.ResponseWriter, r *http.Request)
 	// More than this many unread current notices would crowd the private feed.
 	if pending >= 60 {
 		reject(w, 409, "space_notice_limit")
+		return
+	}
+	if !permitPost(w, tx, room, actor, now) {
 		return
 	}
 	result, err := tx.ExecContext(ctx, `INSERT INTO discussion_notices

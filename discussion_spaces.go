@@ -58,9 +58,12 @@ type discussionSpace struct {
 	Invite string `json:"invite,omitempty"`
 }
 type discussionTopic struct {
-	ID    int64  `json:"id"`
-	Title string `json:"title"`
-	Tag   string `json:"tag,omitempty"`
+	Parent  int64  `json:"parent,omitempty"`
+	Kind    string `json:"kind,omitempty"`
+	Private bool   `json:"private,omitempty"`
+	ID      int64  `json:"id"`
+	Title   string `json:"title"`
+	Tag     string `json:"tag,omitempty"`
 }
 type discussionPost struct {
 	ID         int64  `json:"id"`
@@ -124,8 +127,9 @@ func (s *service) changeDiscussionSpaces(w http.ResponseWriter, r *http.Request)
 		Action string `json:"action"`
 		Title  string `json:"title"`
 		Invite string `json:"invite"`
+		Icon   string `json:"icon"`
 	}
-	if !readJSON(w, r, 2048, &in) {
+	if !readJSON(w, r, 72<<10, &in) {
 		return
 	}
 	owner := active(r).owner
@@ -179,6 +183,16 @@ func (s *service) changeDiscussionSpaces(w http.ResponseWriter, r *http.Request)
 			internal(w, err)
 			return
 		}
+		if in.Icon != "" {
+			if !validIcon(in.Icon) {
+				reject(w, 400, "invalid_icon")
+				return
+			}
+			if _, err = tx.Exec("INSERT INTO community_config(space,icon) VALUES(?,?)", id, in.Icon); err != nil {
+				internal(w, err)
+				return
+			}
+		}
 		out = discussionSpace{ID: id, Title: title, Owner: true, Invite: code}
 	case "join":
 		code := strings.TrimSpace(in.Invite)
@@ -189,6 +203,14 @@ func (s *service) changeDiscussionSpaces(w http.ResponseWriter, r *http.Request)
 		}
 		digest := sha256.Sum256([]byte(code))
 		err = tx.QueryRowContext(ctx, `SELECT id,title,owner=? FROM discussion_spaces WHERE invite_hash=?`, actor, digest[:]).Scan(&out.ID, &out.Title, &out.Owner)
+		if errors.Is(err, sql.ErrNoRows) {
+			var key int64
+			var joined bool
+			err = tx.QueryRow(`SELECT d.id,d.title,d.owner=?,l.id,EXISTS(SELECT 1 FROM discussion_members WHERE space=d.id AND member=?) FROM community_links l JOIN discussion_spaces d ON d.id=l.space WHERE l.digest=? AND l.expires>? AND (l.quota=0 OR l.used<l.quota OR EXISTS(SELECT 1 FROM discussion_members WHERE space=d.id AND member=?))`, actor, actor, digest[:], s.stamp(), actor).Scan(&out.ID, &out.Title, &out.Owner, &key, &joined)
+			if err == nil && !joined {
+				_, err = tx.Exec("UPDATE community_links SET used=used+1 WHERE id=?", key)
+			}
+		}
 		if errors.Is(err, sql.ErrNoRows) {
 			reject(w, 404, "space_invite_invalid")
 			return
@@ -224,6 +246,10 @@ func (s *service) changeDiscussionSpaces(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO discussion_members(space,member) VALUES(?,?) ON CONFLICT DO NOTHING`, out.ID, actor); err != nil {
+		internal(w, err)
+		return
+	}
+	if err = audit(tx, out.ID, actor, in.Action, 0, s.stamp()); err != nil {
 		internal(w, err)
 		return
 	}
@@ -292,6 +318,10 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 		discussionError(w, err)
 		return
 	}
+	if !channelVisible(tx, id, topic, actor) {
+		reject(w, 404, "space_topic_unknown")
+		return
+	}
 	role, caps, err := discussionRoomPermissions(ctx, tx, id, actor, d.Owner)
 	if err != nil {
 		internal(w, err)
@@ -325,7 +355,13 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 			internal(w, err)
 			return
 		}
-		topics = append(topics, item)
+		if channelVisible(tx, id, item.ID, actor) {
+			if e := tx.QueryRow("SELECT kind,hidden,parent FROM community_channels WHERE topic=?", item.ID).Scan(&item.Kind, &item.Private, &item.Parent); e != nil && !errors.Is(e, sql.ErrNoRows) {
+				internal(w, e)
+				return
+			}
+			topics = append(topics, item)
+		}
 	}
 	err = rows.Err()
 	rows.Close()
@@ -339,7 +375,7 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
  FROM discussion_posts a JOIN profiles p ON p.id=a.writer
  LEFT JOIN discussion_cipher c ON c.post=a.id
  LEFT JOIN discussion_envelope e ON e.post=a.id AND e.recipient=?
- WHERE a.space=? AND a.topic=? AND (?=0 OR a.id<?) AND (c.post IS NULL OR (? AND e.post IS NOT NULL))
+ WHERE NOT EXISTS(SELECT 1 FROM community_removed WHERE post=a.id) AND a.space=? AND a.topic=? AND (?=0 OR a.id<?) AND (c.post IS NULL OR (? AND e.post IS NOT NULL))
  ORDER BY a.id DESC LIMIT 51`, actor, id, topic, before, before, sealedOK)
 	if err != nil {
 		internal(w, err)
@@ -378,7 +414,18 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 		posts = posts[:50]
 		next = posts[len(posts)-1].ID
 	}
-	feed := map[string]any{"space": d, "topics": topics, "posts": posts, "next": next, "sealed": true, "role": role, "permissions": caps.wire()}
+	flags := []string{}
+	for _, k := range extraNames {
+		if d.Owner || granted(tx, id, actor, k) {
+			flags = append(flags, k)
+		}
+	}
+	var icon string
+	if e := tx.QueryRow("SELECT icon FROM community_config WHERE space=?", id).Scan(&icon); e != nil && !errors.Is(e, sql.ErrNoRows) {
+		internal(w, e)
+		return
+	}
+	feed := map[string]any{"icon": icon, "extras": flags, "space": d, "topics": topics, "posts": posts, "next": next, "sealed": true, "role": role, "permissions": caps.wire()}
 	if r.URL.Query().Get("notices") == "1" && sealedOK && before == 0 {
 		now := s.stamp()
 		notices, err := discussionReadNotices(ctx, tx, id, topic, actor, now)
@@ -430,6 +477,10 @@ func (s *service) changeDiscussionSpace(w http.ResponseWriter, r *http.Request) 
 	status := http.StatusCreated
 	switch in.Action {
 	case "topic":
+		if muted(tx, id, actor, now) {
+			reject(w, 403, "member_restricted")
+			return
+		}
 		if !discussionRequireCapability(w, ctx, tx, id, actor, d.Owner, discussionCapCreateTopics, "space_topic_create_forbidden") {
 			return
 		}
@@ -454,6 +505,10 @@ func (s *service) changeDiscussionSpace(w http.ResponseWriter, r *http.Request) 
 		}
 		child, err := res.LastInsertId()
 		if err != nil {
+			internal(w, err)
+			return
+		}
+		if err = audit(tx, id, actor, "channel", child, now); err != nil {
 			internal(w, err)
 			return
 		}

@@ -150,19 +150,20 @@ CREATE TABLE IF NOT EXISTS chat_folder_settings (
 `
 
 type service struct {
-	db        *sql.DB
-	aead      cipher.AEAD
-	domain    string
-	origin    string
-	files     string
-	lock      *os.File
-	passwords chan struct{}
-	uploads   chan struct{}
-	sockets   chan struct{}
-	now       func() time.Time
-	mu        sync.Mutex
-	listeners map[string]map[chan struct{}]struct{}
-	calls     callBroker
+	db         *sql.DB
+	aead       cipher.AEAD
+	domain     string
+	origin     string
+	files      string
+	lock       *os.File
+	passwords  chan struct{}
+	uploads    chan struct{}
+	sockets    chan struct{}
+	now        func() time.Time
+	mu         sync.Mutex
+	listeners  map[string]map[chan struct{}]struct{}
+	calls      callBroker
+	voiceRooms communityMixer
 }
 
 type accountContext struct{}
@@ -281,7 +282,7 @@ func openService(root, domain, origin string) (*service, error) {
 		}
 	}()
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(schema + storySchema + identityRecoverySchema + spaceSchema + discussionEncryptedSchema + discussionDirectorySchema + discussionCustomPermissionsSchema + namedRoleSchema + discussionNoticeSchema + paletteSourceSchema); err != nil {
+	if _, err = db.Exec(schema + storySchema + identityRecoverySchema + spaceSchema + discussionEncryptedSchema + discussionDirectorySchema + discussionCustomPermissionsSchema + namedRoleSchema + communitySchema + discussionNoticeSchema + paletteSourceSchema); err != nil {
 		return nil, err
 	}
 	if err = migrateUsernameAliasState(db); err != nil {
@@ -379,10 +380,10 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 					matches[username] = len(options.Palettes)
 				}
 			}
-			write(w, 200, map[string]any{"status": "ok", "version": "0.7.2", "city_palettes": matches})
+			write(w, 200, map[string]any{"status": "ok", "version": "0.7.3", "city_palettes": matches})
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.7.2"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.7.3"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -478,6 +479,9 @@ func (s *service) routes() http.Handler {
 		}
 		if supplied := r.Header.Get("Origin"); supplied != "" && supplied != origin {
 			reject(w, 403, "invalid_origin")
+			return
+		}
+		if publicLink(w, r) {
 			return
 		}
 		mux.ServeHTTP(w, r)

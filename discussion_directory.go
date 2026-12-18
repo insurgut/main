@@ -37,7 +37,7 @@ CREATE TABLE IF NOT EXISTS discussion_topic_tags (
 );
 `
 
-const discussionLinkBase = "yechat://server"
+const discussionLinkBase = "https://ye-chat.ru/server"
 
 var discussionSlug = regexp.MustCompile("^[a-z0-9][a-z0-9-]{1,46}[a-z0-9]$")
 
@@ -53,9 +53,12 @@ type discussionDirectoryRoom struct {
 	Permissions *discussionCapabilitiesWire `json:"permissions,omitempty"`
 }
 type discussionDirectoryTopic struct {
-	ID    int64  `json:"id"`
-	Title string `json:"title"`
-	Tag   string `json:"tag"`
+	Kind    string `json:"kind,omitempty"`
+	Private bool   `json:"private,omitempty"`
+	Parent  int64  `json:"parent,omitempty"`
+	ID      int64  `json:"id"`
+	Title   string `json:"title"`
+	Tag     string `json:"tag"`
 }
 type discussionDirectoryMember struct {
 	RoleID             int64                       `json:"role_id,omitempty"`
@@ -315,7 +318,13 @@ func (s *service) readDiscussionDirectory(w http.ResponseWriter, r *http.Request
 			internal(w, err)
 			return
 		}
-		topics = append(topics, t)
+		if channelVisible(tx, id, t.ID, actor) {
+			if e := tx.QueryRow("SELECT kind,hidden,parent FROM community_channels WHERE topic=?", t.ID).Scan(&t.Kind, &t.Private, &t.Parent); e != nil && !errors.Is(e, sql.ErrNoRows) {
+				internal(w, e)
+				return
+			}
+			topics = append(topics, t)
+		}
 	}
 	if err = rows.Err(); err != nil {
 		internal(w, err)
@@ -326,6 +335,10 @@ func (s *service) readDiscussionDirectory(w http.ResponseWriter, r *http.Request
 		return
 	}
 	out := map[string]any{"space": room, "topics": topics}
+	if err = s.communityRead(tx, id, actor, d.Owner, out); err != nil {
+		internal(w, err)
+		return
+	}
 	if d.Owner {
 		roles, err := namedRoles(ctx, tx, id)
 		if err != nil {
@@ -392,6 +405,15 @@ func discussionListMembers(ctx context.Context, tx *sql.Tx, id int64, actor int,
 }
 
 func discussionJoinAllowed(w http.ResponseWriter, ctx context.Context, tx *sql.Tx, id int64, actor int) bool {
+	var paused bool
+	if err := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM community_config WHERE space=? AND paused=1) AND NOT EXISTS(SELECT 1 FROM discussion_members WHERE space=? AND member=?)", id, id, actor).Scan(&paused); err != nil {
+		internal(w, err)
+		return false
+	}
+	if paused {
+		reject(w, 403, "space_paused")
+		return false
+	}
 	var banned bool
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM discussion_bans WHERE space=? AND member=?)`, id, actor).Scan(&banned); err != nil {
 		internal(w, err)
@@ -412,6 +434,7 @@ func discussionRoomHasSeat(ctx context.Context, tx *sql.Tx, space int64, actor i
 }
 
 type discussionDirectoryInput struct {
+	communityInput
 	RoleID      int64                       `json:"role_id"`
 	Revision    int64                       `json:"revision"`
 	Action      string                      `json:"action"`
@@ -431,7 +454,7 @@ func (s *service) changeDiscussionDirectory(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var in discussionDirectoryInput
-	if !readJSON(w, r, 4096, &in) {
+	if !readJSON(w, r, 72<<10, &in) {
 		return
 	}
 	name := active(r).owner
@@ -456,6 +479,10 @@ func (s *service) changeDiscussionDirectory(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	var out any
+	if !d.Owner && (muted(tx, id, actor, s.stamp()) || (in.Action == "ban" || in.Action == "permissions") && extraProtected(tx, id, in.Member)) {
+		reject(w, 403, "space_protected")
+		return
+	}
 	switch in.Action {
 	case "settings":
 		if !caps.has(discussionCapSettings) || (!d.Owner && (in.Slug != nil || in.Public != nil)) {
@@ -468,7 +495,7 @@ func (s *service) changeDiscussionDirectory(w http.ResponseWriter, r *http.Reque
 			break
 		}
 		out, err = discussionUpdateDirectory(w, ctx, tx, room, in)
-	case "role_save", "role_delete", "role_assign":
+	case "role_save", "role_delete", "role_assign", "role_members":
 		if !d.Owner {
 			reject(w, 403, "space_owner_required")
 			return
@@ -484,7 +511,9 @@ func (s *service) changeDiscussionDirectory(w http.ResponseWriter, r *http.Reque
 		}
 		out, err = discussionUpdateCapabilities(w, ctx, tx, id, actor, d.Owner, caps, in)
 		if err == nil && out != nil {
-			_, err = tx.ExecContext(ctx, "DELETE FROM discussion_role_links WHERE space=? AND member=?", id, in.Member)
+			if _, err = tx.Exec("DELETE FROM community_secondary WHERE space=? AND member=?", id, in.Member); err == nil {
+				_, err = tx.ExecContext(ctx, "DELETE FROM discussion_role_links WHERE space=? AND member=?", id, in.Member)
+			}
 		}
 	case "ban", "unban":
 		var allowed bool
@@ -498,16 +527,33 @@ func (s *service) changeDiscussionDirectory(w http.ResponseWriter, r *http.Reque
 			reject(w, 403, "space_topic_edit_forbidden")
 			return
 		}
+		if !channelVisible(tx, id, in.Topic, actor) {
+			reject(w, 404, "space_topic_unknown")
+			return
+		}
 		out, err = discussionUpdateTopic(w, ctx, tx, id, in)
 	default:
-		reject(w, 400, "invalid_space_action")
-		return
+		out, err = s.communityUpdate(w, ctx, tx, id, actor, d.Owner, in)
 	}
 	if err != nil {
 		discussionError(w, err)
 		return
 	}
 	if out == nil {
+		return
+	}
+	target := int64(in.Member)
+	if target == 0 {
+		target = in.RoleID
+	}
+	if target == 0 {
+		target = in.Topic
+	}
+	if target == 0 {
+		target = in.Link
+	}
+	if err = audit(tx, id, actor, in.Action, target, s.stamp()); err != nil {
+		internal(w, err)
 		return
 	}
 	if err = tx.Commit(); err != nil {

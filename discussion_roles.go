@@ -3,7 +3,10 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -32,6 +35,8 @@ END;
 `
 
 type namedRole struct {
+	Color       string                      `json:"color"`
+	Extras      []string                    `json:"extras"`
 	ID          int64                       `json:"id"`
 	Title       string                      `json:"title"`
 	Revision    int64                       `json:"revision"`
@@ -40,8 +45,8 @@ type namedRole struct {
 }
 
 func namedRoles(ctx context.Context, tx *sql.Tx, room int64) ([]namedRole, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT r.id, r.title, r.mask, r.revision, COUNT(l.member)
- FROM discussion_named_roles r LEFT JOIN discussion_role_links l ON l.space=r.space AND l.role=r.id
+	rows, err := tx.QueryContext(ctx, `SELECT r.id, r.title, r.mask, r.revision, COUNT(l.member),coalesce((SELECT color FROM community_roles WHERE role=r.id),'#99aab5'),coalesce((SELECT flags FROM community_roles WHERE role=r.id),'[]')
+ FROM discussion_named_roles r LEFT JOIN community_assignments l ON l.space=r.space AND l.role=r.id
  WHERE r.space=? GROUP BY r.id ORDER BY r.id`, room)
 	if err != nil {
 		return nil, err
@@ -50,8 +55,12 @@ func namedRoles(ctx context.Context, tx *sql.Tx, room int64) ([]namedRole, error
 	list := []namedRole{}
 	for rows.Next() {
 		var r namedRole
+		var flags string
 		var mask discussionCapabilities
-		if err := rows.Scan(&r.ID, &r.Title, &mask, &r.Revision, &r.Assigned); err != nil {
+		if err := rows.Scan(&r.ID, &r.Title, &mask, &r.Revision, &r.Assigned, &r.Color, &flags); err != nil {
+			return nil, err
+		}
+		if err := json.Unmarshal([]byte(flags), &r.Extras); err != nil {
 			return nil, err
 		}
 		r.Permissions = mask.wire()
@@ -81,7 +90,15 @@ func changeNamedRole(w http.ResponseWriter, ctx context.Context, tx *sql.Tx, roo
 		}
 	}
 	switch in.Action {
+	case "role_members":
+		return roleMembers(w, tx, room, actor, in, false)
 	case "role_assign":
+		if old == nil {
+			return nil, sql.ErrNoRows
+		}
+		if _, e := tx.Exec("DELETE FROM community_secondary WHERE space=? AND member=?", room, in.Member); e != nil {
+			return nil, e
+		}
 		// Grants always come from the stored revision.
 		in.Permissions = old.Permissions
 		member, err := discussionUpdateCapabilities(w, ctx, tx, room, actor, true, discussionAllCapabilities, in)
@@ -98,6 +115,16 @@ func changeNamedRole(w http.ResponseWriter, ctx context.Context, tx *sql.Tx, roo
 		}
 		_, err = tx.ExecContext(ctx, "DELETE FROM discussion_named_roles WHERE space=? AND id=?", room, old.ID)
 	case "role_save":
+		if in.Color != "" && !regexp.MustCompile("^#[a-fA-F0-9]{6}$").MatchString(in.Color) || len(in.Extras) > len(extraNames) {
+			reject(w, 400, "invalid_role_options")
+			return nil, nil
+		}
+		for _, f := range in.Extras {
+			if !slices.Contains(extraNames, f) {
+				reject(w, 400, "unknown_role_permission")
+				return nil, nil
+			}
+		}
 		if in.Title == nil || in.Permissions == nil {
 			reject(w, 400, "invalid_space_role")
 			return nil, nil
@@ -125,8 +152,13 @@ func changeNamedRole(w http.ResponseWriter, ctx context.Context, tx *sql.Tx, roo
 		} else {
 			_, err = tx.ExecContext(ctx, `UPDATE discussion_named_roles SET title=?,folded=?,mask=?,revision=revision+1 WHERE space=? AND id=?`, title, folded, mask, room, old.ID)
 			if err == nil {
-				_, err = tx.ExecContext(ctx, `UPDATE discussion_custom_permissions SET mask=? WHERE space=? AND member IN
-      (SELECT member FROM discussion_role_links WHERE space=? AND role=?)`, mask, room, room, old.ID)
+				_, err = roleMembers(w, tx, room, actor, in, true)
+			}
+		}
+		if err == nil {
+			var roleID int64
+			if err = tx.QueryRow("SELECT id FROM discussion_named_roles WHERE space=? AND folded=?", room, folded).Scan(&roleID); err == nil {
+				err = roleDetails(tx, room, roleID, in)
 			}
 		}
 	}
