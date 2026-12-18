@@ -1,0 +1,781 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt
+new file mode 100644
+index 0000000..00bd75d
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt
+@@ -0,0 +1,136 @@
++@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
++package dev.kyralabs.pingogram.navigation
++
++import androidx.activity.compose.BackHandler
++import androidx.compose.foundation.layout.*
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.unit.dp
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
++import dev.kyralabs.pingogram.core.ui.R as UiR
++import dev.kyralabs.pingogram.core.ui.component.ConfirmationDialog
++import dev.kyralabs.pingogram.feature.settings.ui.*
++import dev.kyralabs.pingogram.core.domain.model.YeChatServerLinks
++import kotlinx.coroutines.*
++import org.json.JSONObject
++import org.json.JSONArray
++
++@Composable internal fun Channels(h:Community,parent:Long,open:(Long,String)->Unit){
++    var current by remember(h.data){mutableStateOf<JSONObject?>(null)}
++    var confirm by remember{mutableStateOf<JSONObject?>(null)}
++    val topics=h.data.cards("topics")
++    val categories=(h.data.cards("categories").map{it.getString("title")}+topics.map{it.optString("tag")}).distinct().filter{it.isNotBlank()}
++    val picked=current
++    if(h.page!=HubPage.Channels||picked!=null) {
++        val thread=h.page==HubPage.Thread
++        var title by remember(picked){mutableStateOf(picked?.optString("title").orEmpty())}
++        var tag by remember(picked){mutableStateOf(picked?.optString("tag").orEmpty())}
++        var kind by remember{mutableStateOf("text")}
++        var hidden by remember{mutableStateOf(false)}
++        var roles by remember{mutableStateOf(setOf<Long>())}
++        var members by remember{mutableStateOf(setOf<Long>())}
++        BackHandler(picked!=null){if(!h.busy)current=null}
++        ProfileTextField(title,{title=it.take(80)},if(thread)"Название обсуждения" else "Название канала",!h.busy)
++        if(!thread&&picked==null) {
++            SettingsGroup(title="Тип канала"){
++                fun option(k:String,name:String,icon:Int,description:String){
++                    item { shapes -> SettingsListItem(onClick={kind=k},shapes=shapes,enabled=!h.busy,
++                        leadingContent={Icon(painterResource(icon),null)},supportingContent={Text(description)},
++                        trailingContent={RadioButton(kind==k,null)}){Text(name)} }
++                }
++                option("text","Текст",UiR.drawable.ic_chat,"Общая переписка")
++                if(h.can("create_voice")) option("voice","Голос",UiR.drawable.ic_mic,"Разговор до 12 человек")
++                if(h.can("create_forums")) option("forum","Форум",UiR.drawable.ic_group,"Отдельные обсуждения по темам")
++            }
++            if(h.can("create_private")){
++                SettingsGroup(footer=if(hidden)"Доступ у владельца, создателя и выбранных участников или ролей." else null){
++                    toggle("Приватный канал",hidden,!h.busy){hidden=it}
++                }
++                if(hidden){
++                    SettingsGroup(title="Роли"){
++                        h.data.cards("role_options").forEach{r->
++                            val key=r.getLong("id")
++                            toggle(r.getString("title"),key in roles,!h.busy){roles=if(it)roles+key else roles-key}
++                        }
++                    }
++                    if(h.people.size>1)SettingsGroup(title="Участники"){
++                        h.people.filter{it.optString("role") !in setOf("owner","banned")}.forEach{m->
++                            val key=m.getLong("id")
++                            toggle(m.getString("username"),key in members,!h.busy){members=if(it)members+key else members-key}
++                        }
++                    }
++                }
++            }
++        }
++        if(!thread){
++            ProfileTextField(tag,{tag=it.take(24)},"Категория",!h.busy)
++            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
++                categories.forEach{c-> FilterChip(c==tag,{tag=if(tag==c)"" else c},{Text(c)},enabled=!h.busy)}
++            }
++        }
++        Primary(if(picked!=null)"Сохранить" else "Создать",title.isNotBlank()&&!h.busy){
++            val body=action(if(picked!=null)"topic" else "channel").put("title",title.trim()).put("tag",tag.trim())
++            if(picked!=null)body.put("topic",picked.getLong("id"))
++            else body.put("kind",kind).put("private",hidden).put("parent",if(thread)parent else 0L)
++                .put("roles",JSONArray(if(hidden)roles else emptySet())).put("members",JSONArray(if(hidden)members else emptySet()))
++            h.save(body){r -> if(picked==null)open(r.getLong("id"),r.getString("title")) else current=null}
++        }
++        if(picked!=null)TextButton(onClick={current=null},enabled=!h.busy){Text("Отмена")}
++        return
++    }
++    var name by remember{mutableStateOf("")}
++    if(h.can("create_topics"))Primary("Создать канал",!h.busy){h.page=HubPage.NewChannel}
++    if(h.can("manage_categories")){
++        ProfileTextField(name,{name=it.take(24)},"Новая категория",!h.busy)
++        TextButton(onClick={h.save(action("category").put("title",name.trim())){name=""}},
++            enabled=!h.busy&&name.isNotBlank()&&name.trim() !in categories){Text("Добавить категорию")}
++    }
++    (categories+"").forEach { group ->
++        val rows=topics.filter{it.optString("tag")==group}
++        if(rows.isNotEmpty()||group!="")SettingsGroup(title=group.ifBlank{"Без категории"}){
++            rows.forEach { row ->
++                val key=row.getLong("id")
++                val label=row.getString("title")
++                item(key){ shapes ->
++                    SettingsListItem(onClick={open(key,label)},shapes=shapes,enabled=!h.busy,
++                        leadingContent={Icon(painterResource(when {
++                            row.optBoolean("private")->UiR.drawable.ic_lock
++                            row.optString("kind")=="voice"->UiR.drawable.ic_mic
++                            row.optString("kind")=="forum"->UiR.drawable.ic_group
++                            else->UiR.drawable.ic_chat
++                        }),null)},trailingContent={Row{
++                            if(h.can("edit_topics"))IconButton(onClick={current=row},enabled=!h.busy){Icon(painterResource(UiR.drawable.ic_edit),"Изменить")}
++                            if(h.can("archive_channels"))IconButton(onClick={confirm=action("archive").put("topic",key).put("enabled",true)},enabled=!h.busy){
++                                Icon(painterResource(UiR.drawable.ic_history),"В архив")
++                            }
++                        }}){Text(label)}
++                }
++            }
++            if(group.isNotEmpty()&&h.can("manage_categories"))entry("Убрать категорию",UiR.drawable.ic_settings,enabled=!h.busy){
++                confirm=action("category_remove").put("title",group)
++            }
++        }
++    }
++    if(topics.isEmpty()&&categories.isEmpty())Text("Здесь появятся каналы сервера")
++    if(h.data.cards("archived").isNotEmpty())SettingsGroup(title="Архив"){
++        h.data.cards("archived").forEach{r->entry(r.getString("title"),UiR.drawable.ic_history,"Восстановить",!h.busy){
++            h.save(action("archive").put("topic",r.getLong("id")).put("enabled",false))
++        }}
++    }
++    confirm?.let { body ->
++        ConfirmationDialog(title=if(body.has("topic"))"Убрать канал в архив?" else "Убрать категорию?",
++            text=if(body.has("topic"))"Владелец сможет вернуть канал из архива." else "Каналы останутся на сервере.",
++            confirm="Убрать",onDismiss={confirm=null},onConfirm={h.save(body);confirm=null})
++    }
++}
++@Composable internal fun ForumRoom(name:String,threads:List<JSONObject>,create:(()->Unit)?,open:(Long,String)->Unit,back:()->Unit){
++    SettingsPageScaffold(name,back){
++        if(create!=null)Primary("Начать обсуждение",true,create)
++        if(threads.isEmpty())Text("Пока нет обсуждений")
++        else SettingsGroup(title="Темы"){
++            threads.forEach{r->entry(r.getString("title"),UiR.drawable.ic_chat){open(r.getLong("id"),r.getString("title"))}}
++        }
++    }
++}
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
+index 258d408..e2ac5c3 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
+@@ -237,7 +237,7 @@ internal fun SettingsGroupScope.toggle(label:String,value:Boolean,enabled:Boolea
+                     }
+                     if(h.can("kick_members"))TextButton(onClick={change("kick")}){Text("Исключить")}
+                     if(m.optBoolean("can_ban"))TextButton(onClick={change("ban")}){Text("Заблокировать")}
+-                }else if(m.optBoolean("can_ban"))TextButton(onClick={change("unban")}){Text("Разблокировать")}
++                }else if(h.owner)TextButton(onClick={change("unban")}){Text("Разблокировать")}
+             }
+         },confirmButton={TextButton(onClick={selected=null}){Text("Закрыть")}})
+         confirm?.let { b -> ConfirmationDialog(title="Подтвердить действие?",text=m.getString("username")+" · "+eventName(b.optString("action")),
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt
+new file mode 100644
+index 0000000..4f2729b
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt
+@@ -0,0 +1,191 @@
++@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
++package dev.kyralabs.pingogram.navigation
++
++import androidx.activity.compose.BackHandler
++import androidx.compose.foundation.layout.*
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.unit.dp
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
++import dev.kyralabs.pingogram.core.ui.R as UiR
++import dev.kyralabs.pingogram.core.ui.component.ConfirmationDialog
++import dev.kyralabs.pingogram.feature.settings.ui.*
++import dev.kyralabs.pingogram.core.domain.model.YeChatServerLinks
++import kotlinx.coroutines.*
++import org.json.JSONObject
++import org.json.JSONArray
++
++import android.content.Intent
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.util.Base64
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.foundation.Image
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.asImageBitmap
++import androidx.compose.ui.platform.LocalContext
++import java.io.ByteArrayOutputStream
++
++@Composable internal fun ServerMark(value:String,title:String){
++    val photo=remember(value){ runCatching{
++        if(value.isBlank()||value.length>65000)null else Base64.decode(value,Base64.DEFAULT).let{BitmapFactory.decodeByteArray(it,0,it.size)?.asImageBitmap()}
++    }.getOrNull() }
++    if(photo!=null)Image(photo,null,Modifier.size(88.dp).clip(CircleShape))
++    else Icon(painterResource(UiR.drawable.ic_group),null,Modifier.size(64.dp),tint=MaterialTheme.colorScheme.primary)
++    if(title.isNotBlank())Text(title,style=MaterialTheme.typography.titleLarge)
++}
++@Composable internal fun ServerPhoto(value:String,title:String,enabled:Boolean,update:(String)->Unit){
++    val context=LocalContext.current
++    val scope=rememberCoroutineScope()
++    var error by remember{mutableStateOf(false)}
++    var processing by remember{mutableStateOf(false)}
++    val launcher=rememberLauncherForActivityResult(ActivityResultContracts.GetContent()){uri->
++        if(uri!=null)scope.launch{
++            processing=true
++            error=false
++            try {
++                update(withContext(Dispatchers.IO){
++                    val source=android.graphics.ImageDecoder.createSource(context.contentResolver,uri)
++                    val bitmap=android.graphics.ImageDecoder.decodeBitmap(source){decoder,info,_->
++                        val w=info.size.width
++                        val h=info.size.height
++                        require(w>0&&h>0)
++                        val scale=512.0/maxOf(w,h)
++                        decoder.setTargetSize((w*scale).toInt().coerceAtLeast(1),(h*scale).toInt().coerceAtLeast(1))
++                        decoder.allocator=android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
++                    }
++                    val n=minOf(bitmap.width,bitmap.height)
++                    val crop=Bitmap.createBitmap(bitmap,(bitmap.width-n)/2,(bitmap.height-n)/2,n,n)
++                    val out=ByteArrayOutputStream()
++                    check(Bitmap.createScaledBitmap(crop,224,224,true).compress(Bitmap.CompressFormat.JPEG,76,out))
++                    require(out.size()<=48000)
++                    Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP)
++                })
++            }catch(c:CancellationException){throw c}
++            catch(_:Exception){error=true}finally{processing=false}
++        }
++    }
++    ServerMark(value,title)
++    Row{
++        TextButton(onClick={launcher.launch("image/*")},enabled=enabled&&!processing){
++            Icon(painterResource(UiR.drawable.ic_add_a_photo),null)
++            Text(if(value.isBlank())" Добавить фото" else " Изменить")
++        }
++        if(value.isNotBlank())TextButton(onClick={update("")},enabled=enabled&&!processing){Text("Убрать")}
++    }
++    if(error)Text("Не удалось открыть фото",color=MaterialTheme.colorScheme.error)
++}
++
++@Composable internal fun CreateServer(api:MainRelayClient,onBack:()->Unit,joined:(Long,String)->Unit,join:()->Unit,search:()->Unit){
++    var name by remember{mutableStateOf("")}
++    var icon by remember{mutableStateOf("")}
++    var id by remember{mutableLongStateOf(0L)}
++    var saving by remember{mutableStateOf(false)}
++    var error by remember{mutableStateOf(false)}
++    val scope=rememberCoroutineScope()
++    fun leave(){ if(!saving){if(id>0)joined(id,name.trim()) else onBack()} }
++    BackHandler{leave()}
++    if(id>0){
++        CommunityHub(api,id,HubPage.Invites,onSaved={},onBack=::leave,onChannel={_,_->leave()})
++        return
++    }
++    SettingsPageScaffold("Создайте свой сервер",::leave,Modifier.imePadding()){
++        ServerPhoto(icon,"",!saving){icon=it}
++        ProfileTextField(name,{name=it.take(64)},"Название сервера",!saving,Modifier.fillMaxWidth())
++        if(error)Text("Нет подтверждения. Проверь список серверов перед повтором.",color=MaterialTheme.colorScheme.error)
++        Primary(if(saving)"Создание…" else "Создать сервер",name.isNotBlank()&&!saving){
++            saving=true
++            error=false
++            scope.launch{
++                try{id=api.discussionRequest("POST",body=action("create").put("title",name.trim()).put("icon",icon)).getLong("id")}
++                catch(c:CancellationException){throw c}
++                catch(_:Exception){error=true}finally{saving=false}
++            }
++        }
++        SettingsGroup(title="Есть приглашение?"){
++            entry("Вступить по ссылке",UiR.drawable.ic_link,enabled=!saving,click=join)
++            entry("Найти сервер",UiR.drawable.ic_group,enabled=!saving,click=search)
++        }
++    }
++}
++@Composable internal fun Invitations(h:Community){
++    val context=LocalContext.current
++    val scope=rememberCoroutineScope()
++    var days by remember{mutableIntStateOf(30)}
++    var quota by remember{mutableIntStateOf(0)}
++    var link by remember{mutableStateOf<JSONObject?>(null)}
++    var confirm by remember{mutableStateOf<JSONObject?>(null)}
++    var choose by remember{mutableStateOf<Pair<Long,String>?>(null)}
++    var contacts by remember{mutableStateOf(emptyList<Pair<Long,String>>())}
++    var queued by remember(link){mutableStateOf(setOf<Long>())}
++    var sending by remember{mutableStateOf(false)}
++    val first=h.start==HubPage.Invites
++    fun generate(){
++        h.save(action("invite_create").put("seconds",days*86400).put("quota",quota)){link=it}
++    }
++    LaunchedEffect(h){
++        if(first&&h.can("create_invites")&&h.data.cards("invites").isEmpty()&&!h.busy)generate()
++        if(h.can("create_invites")||h.can("list_invites"))contacts=h.api.communityContacts()
++    }
++    val active=h.data.cards("invites").filter{it.optInt("quota")==0||it.optInt("used")<it.optInt("quota")}
++    val current=link?:active.firstOrNull{it.has("invite")}
++    if(first)TextButton(onClick=h::back,enabled=!h.busy){Text("Пропустить")}
++    current?.let { row ->
++        val url=YeChatServerLinks.privateUrl(row.getString("invite"))
++        Text("Добавить участников",style=MaterialTheme.typography.headlineSmall)
++        SettingsGroup(footer="Действует до "+stamp(row.getLong("expires"))){
++            entry(url,UiR.drawable.ic_link,"Скопировать"){
++                context.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(android.content.ClipData.newPlainText("Приглашение",url))
++                h.note("Ссылка скопирована")
++            }
++        }
++        Primary("Поделиться ссылкой",!h.busy){
++            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,url),null))
++        }
++        if(contacts.isNotEmpty())SettingsGroup(title="Недавние чаты"){
++            contacts.forEach{p->item(p.first){shapes->
++                SettingsListItem(shapes=shapes,trailingContent={
++                    FilledTonalButton(onClick={choose=p},enabled=!sending&&p.first !in queued&&!h.busy){
++                        Text(if(p.first in queued)"В очереди" else "Пригласить")
++                    }
++                }){Text(p.second)}
++            }}
++        }
++        choose?.let { p -> ConfirmationDialog(title="Отправить приглашение?",text=p.second,confirm="Отправить",onDismiss={choose=null},onConfirm={
++            sending=true
++            choose=null
++            scope.launch{
++                try{h.api.queueInvitation(p.first,url);queued=queued+p.first;h.note("Добавлено в очередь чата")}
++                catch(c:CancellationException){throw c}
++                catch(_:Exception){h.note("Не удалось добавить приглашение")}
++                finally{sending=false}
++            }
++        }) }
++    }
++    if(h.can("create_invites")){
++        Text("Новая ссылка",style=MaterialTheme.typography.titleMedium)
++        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
++            for(d in listOf(1,7,30))FilterChip(days==d,{days=d},{Text(if(d==1)"Сутки" else "$d дней")})
++        }
++        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
++            for(q in listOf(0,1,10,100))FilterChip(quota==q,{quota=q},{Text(if(q==0)"Без лимита" else if(q==1)"Один вход" else "$q входов")})
++        }
++        Primary("Создать ссылку",!h.busy){generate()}
++    }
++    if(active.isNotEmpty())SettingsGroup(title="Действующие ссылки"){
++        active.forEach { r ->item(r.getLong("id")){ shapes ->
++            SettingsListItem(onClick={if(r.has("invite"))link=r},shapes=shapes,enabled=!h.busy,
++                supportingContent={Text("До "+stamp(r.getLong("expires"))+" · Вошли "+r.optInt("used"))},
++                trailingContent={if(h.can("revoke_invites")) TextButton(onClick={confirm=action("invite_revoke").put("link",r.getLong("id"))}){Text("Отозвать")}}){
++                Text(if(r.has("invite"))"…"+r.getString("invite").takeLast(6) else "№"+r.getLong("id"))
++            }
++        }}
++    }
++    if(h.owner)TextButton(onClick={confirm=action("invite_reset")},enabled=!h.busy){Text("Заменить постоянную ссылку")}
++    confirm?.let { body ->ConfirmationDialog(title="Отключить ссылку?",text="По старой ссылке больше нельзя будет войти.",
++        confirm="Отключить",onDismiss={confirm=null},onConfirm={h.save(body){link=null};confirm=null}) }
++}
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt
+new file mode 100644
+index 0000000..90144e3
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt
+@@ -0,0 +1,78 @@
++@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
++package dev.kyralabs.pingogram.navigation
++
++import androidx.activity.compose.BackHandler
++import androidx.compose.foundation.layout.*
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.unit.dp
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
++import dev.kyralabs.pingogram.core.ui.R as UiR
++import dev.kyralabs.pingogram.core.ui.component.ConfirmationDialog
++import dev.kyralabs.pingogram.feature.settings.ui.*
++import dev.kyralabs.pingogram.core.domain.model.YeChatServerLinks
++import kotlinx.coroutines.*
++import org.json.JSONObject
++import org.json.JSONArray
++
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.lifecycle.Lifecycle
++import androidx.lifecycle.LifecycleEventObserver
++import androidx.lifecycle.compose.LocalLifecycleOwner
++import dev.kyralabs.pingogram.core.tdlib.main.CommunityAudio
++
++@Composable internal fun VoiceRoom(api:MainRelayClient,id:Long,topic:Long,title:String,back:()->Unit){
++    var session by remember{mutableStateOf<CommunityAudio?>(null)}
++    var error by remember{mutableStateOf(false)}
++    var joining by remember{mutableStateOf(false)}
++    var denied by remember{mutableStateOf(false)}
++    val scope=rememberCoroutineScope()
++    val lifecycle=LocalLifecycleOwner.current.lifecycle
++    val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){ok->
++        denied=!ok
++        if(ok&&lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))session?.unmute()
++    }
++    DisposableEffect(lifecycle){
++        val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_STOP){
++            session?.close()
++            session=null
++        }}
++        lifecycle.addObserver(observer)
++        onDispose{lifecycle.removeObserver(observer);session?.close()}
++    }
++    SettingsPageScaffold(title,back){
++        Icon(painterResource(UiR.drawable.ic_mic),null,Modifier.size(64.dp),tint=MaterialTheme.colorScheme.primary)
++        Text("До 12 участников. Звук смешивается на сервере. При выходе с экрана вы отключитесь.")
++        val room=session
++        val status=room?.status?.collectAsState()?.value
++        if(error||status=="closed")Text("Подключиться не удалось или связь прервалась",color=MaterialTheme.colorScheme.error)
++        when(status){
++            "connecting"->CircularProgressIndicator()
++            "speak","listen"->{
++                Text(if(status=="speak")"Вы в канале" else "Только прослушивание")
++                if(room!=null&&status=="speak"){
++                    val speaking by room.speaking.collectAsState()
++                    Primary(if(speaking)"Выключить микрофон" else "Включить микрофон",true){
++                        if(speaking)room.mute() else permission.launch(android.Manifest.permission.RECORD_AUDIO)
++                    }
++                    if(denied)Text("Для разговора разреши доступ к микрофону")
++                }
++                OutlinedButton(onClick={room?.close();session=null}){Text("Отключиться")}
++            }
++            else -> Primary(if(error||status=="closed")"Повторить" else "Войти без микрофона",!joining){
++                joining=true
++                error=false
++                scope.launch{
++                    try{
++                        val audio=api.communityAudio(id,topic)
++                        if(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)){session=audio;audio.start()}else audio.close()
++                    }catch(c:CancellationException){throw c}
++                    catch(_:Exception){session?.close();error=true}finally{joining=false}
++                }
++            }
++        }
++    }
++}
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionMembers.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionMembers.kt
+index 229516a..57fd9be 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionMembers.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionMembers.kt
+@@ -174,10 +174,12 @@ internal fun DiscussionParticipants(
+                 }
+                 val selection = selectedRole
+                 if (action == "permissions" && selection != null && selection.id > 0) {
+-                    payload.put("action","role_assign").put("role_id",selection.id).put("revision",selection.revision)
++                    payload.put("action","role_members").put("enabled",true)
++                        .put("members",org.json.JSONArray().put(member.person.id)).put("role_id",selection.id).put("revision",selection.revision)
+                 }
+                 val result = relay.discussionAdmin(space, body = payload)
+-                if (action == "permissions") {
++                if (payload.optString("action")=="role_members")check(result.optBoolean("updated"))
++                else if (action == "permissions") {
+                     check(result.getLong("id") == member.person.id && result.getJSONObject("permissions").discussionFlags() == flags)
+                 }
+                 chosen = null
+@@ -224,6 +226,7 @@ internal fun DiscussionParticipants(
+                 flags = flags.toggled(key,on)
+             },
+             roleSelector = if (owner && canSave && roles.isNotEmpty()) ({
++                androidx.compose.material3.Text(if((selectedRole?.id?:0L)>0L)"Роль добавится к остальным." else "Ручные права заменят все назначенные роли.")
+                 RoleChips(roles, selectedRole?.id ?: 0L, !busy) { role ->
+                     selectedRole = role
+                     flags = role?.flags ?: member.flags
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
+index a09ab2d..ee1f4d8 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
+@@ -71,10 +71,10 @@ import kotlinx.coroutines.delay
+ import kotlinx.coroutines.launch
+ import org.json.JSONObject
+ 
+-private enum class SpaceForm { Create, Join, Search, Admin, NoticeRecipient }
++private enum class SpaceForm { Create, Join, Search, Admin, Channel, Thread, NoticeRecipient }
+ private data class SpaceDraft(val id: Long, val topic: Long, val body: String, val nonce: String)
+ private data class SpaceNav(val id: Long? = null, val topic: Long? = null, val title: String = "Серверы")
+-private data class SpaceTopic(val id: Long, val title: String, val announcement: Boolean = false, val tag: String = "")
++private data class SpaceTopic(val id: Long, val title: String, val announcement: Boolean = false, val tag: String = "", val kind:String="text", val parent:Long=0L)
+ private data class SpacePost(val id: Long, val user: String, val body: String, val created: Long,
+     val noticeSeconds: Int? = null) {
+     override fun toString() = "SpacePost"
+@@ -167,7 +167,7 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                 openInfo -> openInfo = false
+                 editor != null -> editor = null
+                 noticeTarget != null -> clearNoticeDraft()
+-                selected.topic != null -> nav = SpaceNav(id, title = serverTitle.ifBlank { "Сервер" })
++                selected.topic != null -> nav = SpaceNav(id, channelIndex.find { it.id==selected.topic }?.parent?.takeIf { it>0 }, serverTitle)
+                 id != null -> nav = SpaceNav()
+                 else -> onClose()
+             }
+@@ -202,7 +202,10 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                         // Clear plaintext notice data from the independently retained message page.
+                         fresh.remove("notices")
+                         channelIndex = listOf(SpaceTopic(0L, "Объявления", true)) + fresh.rows("topics").map {
+-                            SpaceTopic(it.getLong("id"), it.getString("title"), tag = it.optString("tag"))
++                            val kind=it.optString("kind","text")
++                            val label=(if(it.optBoolean("private"))"Закрытый · " else "")+
++                                when(kind){"voice"->"Голос · ";"forum"->"Форум · ";else->""}+it.getString("title")
++                            SpaceTopic(it.getLong("id"),label,tag=it.optString("tag"),kind=kind,parent=it.optLong("parent"))
+                         }
+                         serverTitle = fresh.getJSONObject("space").getString("title")
+                         detail = fresh
+@@ -255,7 +258,17 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+         }
+ 
+         val activeForm = form
+-        if (activeForm == SpaceForm.Search && relay != null) {
++        val focused=channelIndex.firstOrNull{it.id==topic}
++        fun selectChannel(key:Long,name:String){
++            form=null
++            openInfo=false
++            nav=SpaceNav(id,key,name)
++            refresh++
++        }
++        if(activeForm==SpaceForm.Create && relay!=null){
++            CreateServer(relay,onBack={form=null},joined={key,name->form=null;nav=SpaceNav(key,title=name);refresh++},
++                join={input="";form=SpaceForm.Join},search={lookupSlug=null;form=SpaceForm.Search})
++        } else if (activeForm == SpaceForm.Search && relay != null) {
+             DiscussionServerDirectory(
+                 relay = relay,
+                 initialSlug = lookupSlug,
+@@ -271,8 +284,12 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                     form = null
+                     noticePerson = person
+                 })
+-        } else if (activeForm == SpaceForm.Admin && relay != null && id != null) {
+-            DiscussionServerAdmin(relay, id, onBack = { form = null }, onSaved = { refresh++ })
++        } else if (activeForm in listOf(SpaceForm.Admin,SpaceForm.Channel,SpaceForm.Thread) && relay != null && id != null) {
++            CommunityHub(relay,id,when(activeForm){
++                SpaceForm.Channel->HubPage.NewChannel
++                SpaceForm.Thread->HubPage.Thread
++                else->HubPage.Home
++            },topic?:0L,onSaved={refresh++},onBack={form=null;refresh++},onChannel=::selectChannel)
+         } else if (activeForm != null) {
+             val create = activeForm == SpaceForm.Create
+             DiscussionGroupForm(
+@@ -325,11 +342,7 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                 title = info?.optString("title") ?: selected.title,
+                 invite = link,
+                 isPublic = isPublic,
+-                onManage = if (info?.optBoolean("is_owner") == true ||
+-                    metadata?.optJSONObject("permissions").discussionFlags().any {
+-                        it == "edit_topics" || it == "manage_settings" || it == "list_members"
+-                    })
+-                    ({ form = SpaceForm.Admin }) else null,
++                onManage = { form = SpaceForm.Admin },
+                 failed = failed,
+                 loading = info == null,
+                 onCopyInvite = {
+@@ -341,12 +354,18 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                 onRetry = { refresh++ },
+                 onBack = ::back,
+             )
++        } else if(id!=null && topic!=null && relay!=null && focused?.kind=="voice"){
++            key(id,topic){VoiceRoom(relay,id,topic,focused.title,::back)}
++        } else if(topic!=null && focused?.kind=="forum"){
++            ForumRoom(focused.title,detail?.rows("topics").orEmpty().filter{it.optLong("parent")==topic},
++                if("create_topics" in detail?.optJSONObject("permissions").discussionFlags()) ({form=SpaceForm.Thread}) else null,
++                ::selectChannel,::back)
+         } else if (topic == null) {
+             val payload = if (id == null) list else detail
+             val rows = remember(payload, id) {
+                 if (id == null) payload?.rows("spaces").orEmpty().map {
+                     SpaceTopic(it.getLong("id"), it.getString("title"), tag = it.optString("tag"))
+-                } else channelIndex
++                } else channelIndex.filter{it.parent==0L}
+             }
+             // Stable keys keep the original forum list's item animations and click targets correct after polling.
+             val ids = remember(id) { mutableMapOf<Long, Int>() }
+@@ -355,7 +374,6 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+             }
+             val header = discussionHeader(id, info?.optString("title") ?: selected.title,
+                 if (id == null) null else "Обсуждения")
+-            val rights = payload?.optJSONObject("permissions").discussionFlags()
+             DiscussionTopicsSurface(
+                 state = ForumTopicsUiState(
+                     header = header,
+@@ -373,7 +391,7 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                 shortcuts = {
+                     DiscussionShortcuts(
+                         invite = if (id == null && relay != null) ({ input = ""; form = SpaceForm.Join }) else null,
+-                        manage = if (id != null && rights.any { it in setOf("edit_topics","manage_settings","list_members") })
++                        manage = if (id != null)
+                             ({ form = SpaceForm.Admin }) else null,
+                         info = if (id != null) ({ openInfo = true }) else null,
+                         enabled = !busy,
+@@ -382,7 +400,7 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                 onEvent = { if (it == ForumTopicsEvent.Retry) refresh++ },
+                 onTopicEvent = { event ->
+                     if (id != null && !busy) when (event) {
+-                        TopicEvent.NewTopic -> editor = TopicEditorUiState(null, "", TopicColor.Blue, supportsColor = false)
++                        TopicEvent.NewTopic -> form = SpaceForm.Channel
+                         TopicEvent.DismissEditor -> editor = null
+                         is TopicEvent.NameChanged -> editor = editor?.copy(name = event.name.take(80), error = null)
+                         is TopicEvent.ColorPicked -> editor = editor?.copy(color = event.color)
+@@ -455,11 +473,9 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                     nav = SpaceNav(id, key, it.title)
+                 } },
+                 onInfo = { openInfo = true },
+-                onManage = if (permissions.any { it in setOf("edit_topics","manage_settings","list_members") })
+-                    ({ form = SpaceForm.Admin }) else null,
++                onManage = { form = SpaceForm.Admin },
+                 onCreate = if ("create_topics" in permissions) ({
+-                    nav = SpaceNav(id, title = serverTitle)
+-                    editor = TopicEditorUiState(null, "", TopicColor.Blue, supportsColor = false)
++                    form = SpaceForm.Channel
+                 }) else null,
+             ) {
+                 key(id, topic) {
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+index 5b6428e..637c86c 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+@@ -601,7 +601,7 @@ internal class MainClient(private val context: Context, slot: Int) {
+         val pendingKey = "$me/$space/$topic/$nonce"
+         val url = "/v1/spaces/$space/sealed"
+         val packet = pendingDiscussion[pendingKey] ?: run {
+-            val roster = authorized("GET", url).getJSONArray("keys").objects()
++            val roster = authorized("GET", "$url?topic=$topic").getJSONArray("keys").objects()
+             val public = roster.associateBy { it.getLong("id") }
+             check(roster.size in 1..100 && public.size == roster.size && me in public) { "Не удалось проверить участников сервера." }
+             val trusted = account.node("space_signers")
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt
+new file mode 100644
+index 0000000..f5c3bd5
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt
+@@ -0,0 +1,97 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import android.annotation.SuppressLint
++import android.media.*
++import android.media.audiofx.AcousticEchoCanceler
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.ArrayBlockingQueue
++import java.util.concurrent.atomic.AtomicBoolean
++import kotlinx.coroutines.*
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.asStateFlow
++import okhttp3.*
++import okio.ByteString
++import okio.ByteString.Companion.toByteString
++
++private val roomClient=OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
++    .pingInterval(10,TimeUnit.SECONDS).build()
++
++/** Ephemeral PCM frames in a server-mixed room. Never used for personal calls. */
++class CommunityAudio internal constructor(private val endpoint:String,private val token:String){
++    private val worker=CoroutineScope(SupervisorJob()+Dispatchers.IO)
++    private val closed=AtomicBoolean()
++    private val frames=ArrayBlockingQueue<ByteArray>(5)
++    private val state=MutableStateFlow("connecting")
++    val status=state.asStateFlow()
++    private val mic=MutableStateFlow(false)
++    val speaking=mic.asStateFlow()
++    @Volatile private var socket:WebSocket?=null
++    private var recording:Job?=null
++    fun start(){
++        check(endpoint.startsWith("https://"))
++        val req=Request.Builder().url(endpoint).header("Authorization","Bearer $token").build()
++        socket=roomClient.newWebSocket(req,object:WebSocketListener(){
++            override fun onMessage(webSocket:WebSocket,text:String){
++                if(closed.get())return
++                if(text!="speak")mute()
++                state.value=text
++            }
++            override fun onMessage(webSocket:WebSocket,bytes:ByteString){
++                if(bytes.size!=640||closed.get())return
++                val frame=bytes.toByteArray()
++                if(!frames.offer(frame)){ frames.poll();frames.offer(frame) }
++            }
++            override fun onClosing(webSocket:WebSocket,code:Int,reason:String){ close() }
++            override fun onFailure(webSocket:WebSocket,t:Throwable,response:Response?){close()}
++        })
++        if(closed.get()){socket?.cancel();return}
++        worker.launch {
++            try{
++                val track=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder()
++                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
++                    .setAudioFormat(AudioFormat.Builder().setSampleRate(16000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
++                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
++                    .setBufferSizeInBytes(maxOf(3840,AudioTrack.getMinBufferSize(16000,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT))).build()
++                try {
++                    track.play()
++                    while(isActive){
++                        val frame=frames.poll(100,TimeUnit.MILLISECONDS)?:continue
++                        check(track.write(frame,0,640)==640)
++                    }
++                }finally{track.release()}
++            }catch(_:Exception){close()}
++        }
++    }
++    @Synchronized fun mute(){mic.value=false;recording?.cancel()}
++    @SuppressLint("MissingPermission")
++    @Synchronized fun unmute(){
++        if(closed.get()||state.value!="speak"||recording?.isCompleted==false)return
++        mic.value=true
++        recording=worker.launch {
++            try{
++                val input=AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,16000,AudioFormat.CHANNEL_IN_MONO,
++                    AudioFormat.ENCODING_PCM_16BIT,maxOf(3840,AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT)))
++                var echo:AcousticEchoCanceler?=null
++                try{
++                    echo=runCatching{AcousticEchoCanceler.create(input.audioSessionId)?.also{it.enabled=true}}.getOrNull()
++                    input.startRecording()
++                    val buffer=ByteArray(640)
++                    while(isActive&&mic.value&&state.value=="speak"){
++                        check(input.read(buffer,0,640)==640)
++                        val ws=socket?:break
++                        if(isActive&&mic.value&&state.value=="speak"&&ws.queueSize()<3200)check(ws.send(buffer.toByteString()))
++                    }
++                }finally{echo?.release();input.release()}
++            }catch(_:Exception){ if(isActive) close() }
++            finally{mic.value=false}
++        }
++    }
++    fun close(){
++        if(!closed.compareAndSet(false,true))return
++        mute()
++        state.value="closed"
++        worker.cancel()
++        socket?.cancel()
++        frames.clear()
++    }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+index 273d719..1a58c79 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+@@ -440,6 +440,23 @@ class MainRelayClient internal constructor(
+         setAuth(TdApi.AuthorizationStateReady())
+     }
+ 
++    suspend fun communityContacts():List<Pair<Long,String>> = onRelay {
++        snapshot?.chats.orEmpty().filter{!it.archived && it.profileId>0}
++            .sortedByDescending{it.latest.time}.take(8).map{it.profileId.toLong() to it.username}
++    }
++
++    suspend fun queueInvitation(id:Long,url:String):Unit = onRelay {
++        val peer=checkNotNull(snapshot?.handleFor(id))
++        val (sent,key)=relay.send(peer,url)
++        publish(sent)
++        syncWake.trySend(Unit)
++        check(sent.historyFor(id).any{it.mine && it.id==key})
++    }
++
++    suspend fun communityAudio(id:Long,topic:Long):CommunityAudio = onRelay {
++        CommunityAudio(server+MainRoutes.path("/v1/server-voice/$id?topic=$topic"),relay.callToken())
++    }
++
+     suspend fun discussionUsername(): String = onRelay { snapshot?.me?.username.orEmpty() }
+ 
+     suspend fun discussionRequest(
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt
+index b4bde06..7c00526 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt
+@@ -72,6 +72,7 @@ internal object MainRoutes {
+         Regex("/v1/spaces/([^/]+)/sealed") to "c3bd",
+         Regex("/v1/spaces/([^/]+)/notices") to "975f",
+         Regex("/v1/spaces/([^/]+)") to "ccbf",
++        Regex("/v1/server-voice/([^/]+)") to "b39d",
+         Regex("/v1/server-admin/([^/]+)") to "e1d5",
+         Regex("/v1/spaces/metadata/([^/]+)") to "e1d5",
+         Regex("/v1/users/id/([^/]+)") to "bc0a",
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannels.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannels.kt
+index ea1613e..0dabc2e 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannels.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannels.kt
+@@ -76,9 +76,9 @@ private fun ChannelDirectory(
+         }
+         if (create != null || manage != null) {
+             HorizontalDivider()
+-            Row(Modifier.horizontalScroll(rememberScrollState())) {
+-                if (create != null) ChannelAction("Новая тема", UiR.drawable.ic_add, create)
+-                if (manage != null) ChannelAction("Управление", UiR.drawable.ic_settings, manage)
++            androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth()) {
++                if (create != null) ChannelAction("Создать канал", UiR.drawable.ic_add, create)
++                if (manage != null) ChannelAction("Настройки", UiR.drawable.ic_settings, manage)
+             }
+         }
+     }
