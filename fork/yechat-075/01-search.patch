@@ -1,0 +1,568 @@
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+index cab8e43..266a2df 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+@@ -620,7 +620,7 @@ class MainRelayClient internal constructor(
+             return try {
+                 val session = onRelay { if (snapshot != null) relay.callToken() else null }
+                     ?: return TdResult.Failure(TdError(401, "Войди в аккаунт"))
+-                val rows = withContext(Dispatchers.IO) { YeChatGifSearch.search(function.query, session) }
++                val rows = withContext(Dispatchers.IO) { YeChatGifSearch.search(function.query, session, function.offset == "ye_commons") }
+                 onRelay {
+                     if (snapshot == null || relay.callToken() != session) TdResult.Failure(TdError(401, "Войди в аккаунт"))
+                     else TdResult.Success(YeChatGifSearch.rows(rows, media) as T)
+@@ -629,8 +629,14 @@ class MainRelayClient internal constructor(
+                 throw cancelled
+             } catch (failure: Failure) {
+                 TdResult.Failure(TdError(failure.status, failure.message))
++            } catch (_: java.net.SocketTimeoutException) {
++                TdResult.Failure(TdError(504, "Поиск GIF занял слишком много времени."))
++            } catch (_: java.io.IOException) {
++                TdResult.Failure(TdError(0, "Нет связи с каталогом GIF."))
++            } catch (_: org.json.JSONException) {
++                TdResult.Failure(TdError(502, "Не удалось прочитать ответ каталога GIF."))
+             } catch (_: Exception) {
+-                TdResult.Failure(TdError(503, "Поиск GIF недоступен. Попробуй ещё раз."))
++                TdResult.Failure(TdError(500, "Ошибка обработки GIF."))
+             }
+         }
+         val pickerId = when (function) {
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatGifSearch.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatGifSearch.kt
+index e80d6f8..c1a8af0 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatGifSearch.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatGifSearch.kt
+@@ -1,10 +1,11 @@
+ package dev.kyralabs.pingogram.core.tdlib.main
+ 
+ 
+-import java.security.MessageDigest
+ import java.util.Locale
+ import kotlinx.coroutines.CancellationException
+ import kotlinx.coroutines.async
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.ensureActive
+ import kotlinx.coroutines.coroutineScope
+ import org.drinkless.tdlib.TdApi
+ import org.json.JSONObject
+@@ -14,10 +15,8 @@ internal const val NativeGifSearchId = -7_410L
+ /** Reaction keywords use a dedicated public API. Other queries use the authenticated catalog. */
+ internal object YeChatGifSearch {
+     private const val GifLimit = 4_194_304
+-    private const val PreviewLimit = 1_048_576
+     private const val MaxEdge = 1_280
+     private val safeId = Regex("[0-9a-f]{48}\\.[0-9]{9,12}\\.[A-Za-z0-9_-]{43}")
+-    private val png = byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10)
+ 
+     internal data class Ready(
+         val key: String,
+@@ -30,7 +29,7 @@ internal object YeChatGifSearch {
+     )
+ 
+     private val russianKeywords = linkedMapOf(
+-        "кот" to "cat", "кош" to "cat", "котен" to "cat", "собак" to "dog", "пес" to "dog", "собач" to "dog",
++        "кот" to "cat", "кис" to "cat", "кош" to "cat", "котен" to "cat", "собак" to "dog", "пес" to "dog", "собач" to "dog",
+         "щен" to "dog", "привет" to "wave", "пока" to "wave", "машет" to "wave", "волн" to "wave",
+         "сме" to "laugh", "рж" to "laugh", "хах" to "laugh", "улыб" to "smile", "смеш" to "funny",
+         "пры" to "jump", "бег" to "running", "беж" to "running", "танц" to "dance",
+@@ -42,35 +41,74 @@ internal object YeChatGifSearch {
+         "ед" to "food", "машин" to "car", "самол" to "airplane", "поезд" to "train",
+     )
+ 
+-    internal fun variants(query: String): List<String> {
+-        val text = query.lowercase(Locale.ROOT).replace('ё', 'е')
+-        val words = wordsInQuery.findAll(text).map { it.value }.filter { it.length >= 2 }.toList()
+-        val translated = words.mapNotNull { word ->
+-            if (asciiWord.matches(word)) word else russianKeywords.entries.firstOrNull { word.startsWith(it.key) }?.value
+-        }.distinct()
+-        // A supported stem gives a useful English catalog search; unmatched phrases still go through literally.
+-        return listOfNotNull(
+-            translated.joinToString(" ").takeIf { it.isNotEmpty() && it != text },
+-            translated.firstOrNull().takeIf { translated.size > 1 && text != it },
+-            query,
+-        ).distinct().take(3)
++    private val stock = russianKeywords.values.toSet() + setOf("cats","dogs","kitten","puppy","meme","anime",
++        "happy","laugh","heart","dance","hug","wave","smile","sad","wow","party","flower","moon","rain","snow","water")
++
++    internal fun term(query: String): String {
++        val text = query.trim().lowercase(Locale.ROOT).replace('ё','е')
++        if (!text.all { it.isLetter() }) return query
++        return russianKeywords.entries.firstOrNull { text.startsWith(it.key) }?.value ?: query
+     }
+ 
+-    private val wordsInQuery = Regex("[\\p{L}\\p{Nd}]+")
+-    private val asciiWord = Regex("[a-z0-9]+")
++    /** The app must not replace an auth failure or throttling with a synthetic provider error. */
++    internal suspend fun resolve(
++        keyword: String,
++        direct: Boolean,
++        allowed: Boolean,
++        relay: suspend (String) -> List<Ready>,
++        commons: suspend (String) -> List<Ready>,
++    ): List<Ready> {
++        val normalized = term(keyword)
++        if (direct) {
++            if (!allowed) throw Failure(403,"gif_proxy","Прямой поиск отключён при активном прокси.")
++            return commons(normalized)
++        }
++        var original: Exception? = null
++        val primary = try {
++            relay(normalized)
++        } catch (e: CancellationException) {
++            throw e
++        } catch (e: Exception) {
++            if (e is Failure && e.status !in listOf(408,500,502,503,504)) throw e
++            original = e
++            emptyList()
++        }
++        if (primary.isNotEmpty()) return primary
++        currentCoroutineContext().ensureActive()
++        if (allowed && normalized.lowercase(Locale.ROOT) in stock) {
++            val result = commons(normalized.lowercase(Locale.ROOT))
++            if (result.isNotEmpty()) return result
++        }
++        original?.let { throw it }
++        return emptyList()
++    }
+ 
+-    suspend fun search(text: String, token: String): List<Ready> = coroutineScope {
++    suspend fun search(text: String, token: String, direct: Boolean): List<Ready> {
+         val query = text.trim().replace(Regex("[\\p{Cntrl}]"), " ").take(96)
+-        YeReactionGifs.category(query)?.let { return@coroutineScope YeReactionGifs.search(it) }
+-        if (query.length < 2) return@coroutineScope emptyList()
+-        val queries = variants(query)
+-        val answer = optional {
+-            val one = fetchCatalog(queries.first(), token)
+-            if (one.isEmpty() && queries.size > 1) fetchCatalog(queries[1], token) else one
++        val allowed = YeChatProxyRuntime.directAllowed()
++        val category = YeReactionGifs.category(query)
++        if (!direct && allowed && category != null) {
++            try {
++                val results = YeReactionGifs.search(category)
++                if (results.isNotEmpty()) return results
++            } catch (cancelled: CancellationException) { throw cancelled }
++            catch (e: Failure) { if (e.status == 429) throw e }
++            catch (_: java.io.IOException) { /* try the authenticated catalog below */ }
++            catch (_: org.json.JSONException) { /* malformed provider response */ }
+         }
++        currentCoroutineContext().ensureActive()
++        val keyword = category ?: query
++        if (keyword.length < 2) return emptyList()
++        return resolve(keyword,direct,allowed,{ viaRelay(it,token) },YeCommonsGifs::search)
++    }
++
++    private suspend fun viaRelay(query: String, token: String): List<Ready> = coroutineScope {
++        val answer = fetchCatalog(query, token)
++        currentCoroutineContext().ensureActive()
+         val remote = ArrayList<Ready>()
+         var total = 0
+-        for (batch in answer.orEmpty().take(6).chunked(3)) {
++        for (batch in answer.take(6).chunked(3)) {
++            currentCoroutineContext().ensureActive()
+             val network = batch.map { id -> async { optional { remote(id, token) } } }
+             for (result in network) {
+                 val gif = result.await() ?: continue
+@@ -81,37 +119,30 @@ internal object YeChatGifSearch {
+                 }
+             }
+         }
+-        requireGifAvailability(answer?.size, remote.size)
++        requireGifAvailability(answer.size, remote.size)
+         remote.distinctBy(Ready::key)
+     }
+ 
+     private fun fetchCatalog(query: String, token: String): List<String> {
+         val rows = callWire("POST", "/v1/gifs/search", token, JSONObject().put("query", query))
+             .getJSONArray("results")
+-        return (0 until rows.length().coerceAtMost(10))
++        val ids = (0 until rows.length().coerceAtMost(10))
+             .mapNotNull { rows.optJSONObject(it)?.optString("id")?.takeIf(safeId::matches) }.distinct()
++        if (ids.isEmpty() && rows.length() > 0) throw Failure(502,"gif_format","Некорректный ответ каталога GIF.")
++        return ids
+     }
+ 
+     private fun remote(id: String, token: String): Ready? {
+         val url = "/v1/gifs/$id"
+         val (code, bytes) = gifWireBytes(url, token, GifLimit)
++        if (code in listOf(401,403,429)) throw Failure(code,"gif_access","Не удалось получить GIF.")
+         if (code != 200 || !validGif(bytes)) return null
+-        val (previewCode, poster) = gifWireBytes("$url?preview=1", token, PreviewLimit)
+-        if (previewCode != 200 || poster.size < 24 || !poster.copyOfRange(0, 8).contentEquals(png) ||
+-            poster.copyOfRange(12, 16).toString(Charsets.US_ASCII) != "IHDR") return null
+-        val w = int32(poster, 16)
+-        val h = int32(poster, 20)
+-        if (w !in 1..MaxEdge || h !in 1..MaxEdge) return null
+-        val hash = MessageDigest.getInstance("SHA-256").digest(bytes)
+-            .take(24).joinToString("") { "%02x".format(it) }
++        val hash = studioHash(bytes).take(48)
+         if (hash != id.substringBefore('.')) return null
+-        return Ready(hash, bytes, poster, word(bytes, 6), word(bytes, 8), w, h)
++        // The GIF is already authenticated and validated. No second request for a PNG.
++        return YeReactionGifs.decode(bytes)
+     }
+ 
+-    private fun int32(bytes: ByteArray, i: Int): Int =
+-        ((bytes[i].toInt() and 255) shl 24) or ((bytes[i + 1].toInt() and 255) shl 16) or
+-            ((bytes[i + 2].toInt() and 255) shl 8) or (bytes[i + 3].toInt() and 255)
+-
+     fun rows(results: List<Ready>, media: MainRelayMedia): TdApi.InlineQueryResults {
+         val animations: Array<TdApi.InlineQueryResult> = results.mapNotNull { row ->
+             val file = media.verifiedGifFile("ye-gif-${row.key}.gif", row.gif) ?: return@mapNotNull null
+@@ -169,6 +200,8 @@ internal object YeChatGifSearch {
+         block()
+     } catch (cancelled: CancellationException) {
+         throw cancelled
++    } catch (e: Failure) {
++        throw e
+     } catch (_: Exception) {
+         null
+     }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatProxyRuntime.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatProxyRuntime.kt
+index 01ad8a6..50d3b8f 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatProxyRuntime.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatProxyRuntime.kt
+@@ -89,6 +89,8 @@ internal object YeChatProxyRuntime {
+         }
+     }
+ 
++    fun directAllowed(): Boolean = synchronized(monitor) { !blocked && enabled == 0 }
++
+     private fun requireRelay(request: Request) {
+         require(request.url.isHttps && request.url.host == origin.host && request.url.port == origin.port)
+     }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeCommonsGifs.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeCommonsGifs.kt
+new file mode 100644
+index 0000000..decb777
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeCommonsGifs.kt
+@@ -0,0 +1,75 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import java.net.URI
++import java.net.URLEncoder
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.async
++import kotlinx.coroutines.coroutineScope
++import kotlinx.coroutines.currentCoroutineContext
++import kotlinx.coroutines.ensureActive
++import org.json.JSONObject
++
++/** Wikimedia Commons fallback. Only stock category names are automatic, other terms require a tap. */
++internal object YeCommonsGifs {
++    private const val api = "https://commons.wikimedia.org/w/api.php?action=query&generator=search&gsrnamespace=6" +
++        "&gsrlimit=24&prop=imageinfo&iiprop=url%7Cmime%7Csize%7Cextmetadata&iiextmetadatafilter=License%7CRestrictions" +
++        "&format=json&formatversion=2&gsrsearch="
++    private val publicLicenses = setOf("pd","cc0","pdm")
++
++    fun safeImage(url: String): Boolean {
++        if (!url.startsWith("https://upload.wikimedia.org/wikipedia/commons/") || url.length > 2048) return false
++        val uri = runCatching { URI(url) }.getOrNull() ?: return false
++        return uri.host == "upload.wikimedia.org" && uri.query == null && uri.fragment == null &&
++            uri.path.endsWith(".gif",true) && !uri.path.contains("/../") && !uri.path.contains('\\')
++    }
++
++    fun links(reply: JSONObject): List<String> {
++        if (reply.has("error")) throw Failure(502,"commons_error","Ошибка поиска Commons.")
++        val pages = reply.optJSONObject("query")?.optJSONArray("pages")
++            ?: if (reply.has("batchcomplete")) return emptyList() else throw Failure(502,"commons_format","Не удалось прочитать ответ Commons.")
++        return (0 until minOf(pages.length(),24)).mapNotNull { i ->
++            val page = pages.optJSONObject(i) ?: return@mapNotNull null
++            val file = page.optJSONArray("imageinfo")?.optJSONObject(0) ?: return@mapNotNull null
++            val meta = file.optJSONObject("extmetadata") ?: return@mapNotNull null
++            if (file.optString("mime") != "image/gif" || file.optLong("size") !in 15L..4194304L ||
++                file.optInt("width") !in 1..1280 || file.optInt("height") !in 1..1280 ||
++                meta.optJSONObject("License")?.optString("value") !in publicLicenses ||
++                !meta.optJSONObject("Restrictions")?.optString("value").isNullOrBlank()) return@mapNotNull null
++            val url = file.optString("url").substringBefore('?')
++            if (!safeImage(url)) return@mapNotNull null
++            (page.optInt("index",i) - (if (file.optDouble("duration",0.0) > 0) 100 else 0)) to url
++        }.sortedBy { it.first }.map { it.second }.distinct().take(6)
++    }
++
++    suspend fun search(term: String): List<YeChatGifSearch.Ready> = coroutineScope {
++        val safe = term.take(96).replace(Regex("[^\\p{L}\\p{N} -]")," ").trim()
++        if (safe.length < 2) return@coroutineScope emptyList()
++        val url = api + URLEncoder.encode("$safe filemime:image/gif","UTF-8")
++        val response = YeReactionGifs.get(url,1 shl 20)
++        currentCoroutineContext().ensureActive()
++        val urls = links(JSONObject(response.decodeToString()))
++        val rows = mutableListOf<YeChatGifSearch.Ready>()
++        var failed = false
++        for (batch in urls.chunked(3)) {
++            currentCoroutineContext().ensureActive()
++            val downloads = batch.map { src ->
++                async {
++                    try {
++                        val bytes = YeReactionGifs.get(src,4 shl 20)
++                        currentCoroutineContext().ensureActive()
++                        YeReactionGifs.decode(bytes) to false
++                    } catch (e: CancellationException) { throw e }
++                    catch (_: Exception) { null to true }
++                }
++            }
++            for (download in downloads) {
++                val (item, error) = download.await()
++                failed = failed || error
++                if (item != null && rows.none { it.key == item.key }) rows += item
++            }
++            if (rows.isNotEmpty()) break
++        }
++        if (rows.isEmpty() && failed) throw Failure(502,"commons_download","Не удалось скачать GIF из Commons.")
++        rows
++    }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeReactionGifs.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeReactionGifs.kt
+index 45cfeb9..a4c3853 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeReactionGifs.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeReactionGifs.kt
+@@ -56,7 +56,9 @@ internal object YeReactionGifs {
+         return links
+     }
+ 
+-    private fun get(url: String, max: Int): ByteArray {
++    internal fun get(url: String, max: Int): ByteArray {
++        check(YeChatProxyRuntime.directAllowed()) { "Direct GIF access disabled" }
++        require(url.startsWith(base) || url.startsWith("https://commons.wikimedia.org/w/api.php?") || YeCommonsGifs.safeImage(url))
+         val c = URL(url).openConnection() as HttpsURLConnection
+         try {
+             c.instanceFollowRedirects = false
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatStudioTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatStudioTest.kt
+index 40069a8..103399d 100644
+--- a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatStudioTest.kt
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatStudioTest.kt
+@@ -5,6 +5,54 @@ import org.junit.jupiter.api.Test
+ import javax.imageio.ImageIO
+ 
+ class YeChatStudioTest {
++    @Test fun noFalse503OrSecondQueryForRefusedSearches() {
++        kotlinx.coroutines.runBlocking {
++            for (status in listOf(401,403,429,500,502,503)) {
++                var count = 0
++                val result = runCatching {
++                    YeChatGifSearch.resolve("свой запрос", false,true, {
++                        count++
++                        throw Failure(status,"test","test")
++                    }, { error("unexpected external query") })
++                }
++                assertEquals(status,(result.exceptionOrNull() as Failure).status)
++                assertEquals(1,count)
++            }
++        }
++    }
++
++    @Test fun commonsFallbackIsBoundedAndDoesNotMaskAuthOrIgnoreProxy() {
++        val example = YeChatGifSearch.Ready("test",byteArrayOf(),byteArrayOf(),1,1,1,1)
++        kotlinx.coroutines.runBlocking {
++            for (status in listOf(401,403,429)) {
++                val error = runCatching {
++                    YeChatGifSearch.resolve("кот",false,true,{ throw Failure(status,"test","test") },{ error("auth") })
++                }.exceptionOrNull() as Failure
++                assertEquals(status,error.status)
++            }
++            for (status in listOf(200,502,503,504)) {
++                val result = YeChatGifSearch.resolve("кот",false,true,{
++                    if (status != 200) throw Failure(status,"test","test")
++                    emptyList()
++                },{ assertEquals("cat",it); listOf(example) })
++                assertEquals(listOf(example),result)
++            }
++            val blocked = runCatching {
++                YeChatGifSearch.resolve("кот",true,false,{error("relay")},{error("direct")})
++            }.exceptionOrNull() as Failure
++            assertEquals(403,blocked.status)
++        }
++    }
++
++    @Test fun acceptsOnlyCommonsMedia() {
++        val base = "https://upload.wikimedia.org/wikipedia/commons/"
++        assertTrue(YeCommonsGifs.safeImage(base+"1/18/Cat.gif"))
++        assertFalse(YeCommonsGifs.safeImage(base+"../Cat.gif"))
++        assertFalse(YeCommonsGifs.safeImage(base+"%2e%2e/Cat.gif"))
++        assertFalse(YeCommonsGifs.safeImage(base.replace(".org/",".org.example/")+"Cat.gif"))
++    }
++
++
+     @Test fun reactionLookupOnlySendsRecognizedCategories() {
+         assertEquals("laugh", YeReactionGifs.category(" Смех "))
+         assertEquals("wave", YeReactionGifs.category("👋"))
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelEvent.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelEvent.kt
+index 72a40dc..9c8e101 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelEvent.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelEvent.kt
+@@ -39,6 +39,7 @@ sealed interface EmojiPanelEvent {
+     /** The GIF tab's search field now holds [query]; blank shows the saved GIFs again. */
+     data class GifQueryChanged(
+         val query: String,
++        val commons: Boolean = false,
+     ) : EmojiPanelEvent
+ 
+     /** The GIF search's results near their end: the next page loads. */
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelUiState.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelUiState.kt
+index 568a6eb..7e50243 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelUiState.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelUiState.kt
+@@ -128,6 +128,7 @@ data class GifSearch(
+     val results: ImmutableList<Animation>,
+     val isLoading: Boolean = false,
+     val error: DomainError? = null,
++    val commons: Boolean = false,
+     val hasMore: Boolean = false,
+ ) {
+     override fun toString() = "GifSearch(results=${results.size}, loading=$isLoading, error=$error, more=$hasMore)"
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelViewModel.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelViewModel.kt
+index f977204..7f581ea 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelViewModel.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelViewModel.kt
+@@ -142,7 +142,7 @@ class EmojiPanelViewModel
+                 }
+ 
+                 is EmojiPanelEvent.GifQueryChanged -> {
+-                    gifs.onQueryChanged(event.query)
++                    gifs.onQueryChanged(event.query, event.commons)
+                 }
+ 
+                 EmojiPanelEvent.MoreGifs -> {
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/GifTabContent.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/GifTabContent.kt
+index 1ffc1c9..7b983bc 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/GifTabContent.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/GifTabContent.kt
+@@ -6,6 +6,10 @@ import dev.kyralabs.pingogram.core.ui.component.StudioStart
+ import androidx.compose.foundation.ExperimentalFoundationApi
+ import androidx.compose.foundation.combinedClickable
+ import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.verticalScroll
++import dev.kyralabs.pingogram.core.common.result.DomainError
+ import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.BoxWithConstraints
+ import androidx.compose.foundation.layout.Column
+@@ -180,23 +184,46 @@ private fun FoundGifs(
+             DelayedLoadingIndicator(Modifier.fillMaxSize().wrapContentSize(Alignment.Center))
+         }
+ 
+-        search.results.isEmpty() && search.error != null -> {
+-            GifsFailed(errorText(search.error), onRetry = { onEvent(EmojiPanelEvent.RetryGifs) })
+-        }
+-
+         search.results.isEmpty() -> {
+-            Text(
+-                text = stringResource(R.string.panel_gifs_no_results),
+-                modifier =
+-                    Modifier
+-                        .fillMaxSize()
+-                        .wrapContentSize(
+-                            Alignment.Center,
+-                        ).padding(MaterialTheme.spacing.large),
+-                textAlign = TextAlign.Center,
+-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+-                style = MaterialTheme.typography.bodyMedium,
+-            )
++            val failure = search.error
++            val message = when (failure) {
++                null -> stringResource(R.string.panel_gifs_no_results)
++                is DomainError.FloodWait -> "Слишком много запросов. Подожди немного."
++                DomainError.Unauthorized -> "Проверь, активна ли сессия."
++                DomainError.Network -> "Нет связи с каталогом GIF."
++                is DomainError.Unknown -> when (failure.code) {
++                    0 -> "Нет связи с каталогом GIF."
++                    401 -> "Сессия истекла. Войди снова."
++                    403 -> if (search.commons) "Прямой поиск недоступен с прокси." else "Доступ к GIF ограничен."
++                    429 -> "Слишком много запросов. Подожди минуту."
++                    502 -> "Не удалось получить файлы GIF."
++                    503 -> "Каталог GIF временно недоступен."
++                    504 -> "Каталог GIF не ответил вовремя."
++                    else -> "Не удалось выполнить поиск."
++                }
++                else -> errorText(failure)
++            }
++            Column(
++                modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(MaterialTheme.spacing.small),
++                horizontalAlignment = Alignment.CenterHorizontally,
++                verticalArrangement = Arrangement.Center,
++            ) {
++                Text(message, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
++                    style = MaterialTheme.typography.bodyMedium)
++                Row(verticalAlignment = Alignment.CenterVertically) {
++                    if (failure != null) {
++                        TextButton(onClick = { onEvent(EmojiPanelEvent.RetryGifs) }) {
++                            Text(stringResource(R.string.panel_gifs_retry))
++                        }
++                    }
++                    if (search.query.length >= 2 && failure != DomainError.Unauthorized &&
++                        ((failure as? DomainError.Unknown)?.code ?: 0) !in listOf(401,403)) {
++                        TextButton(onClick = {
++                            onEvent(EmojiPanelEvent.GifQueryChanged(search.query, !search.commons))
++                        }) { Text(if (search.commons) "Искать в yeчат" else "Искать в Commons") }
++                    }
++                }
++            }
+         }
+ 
+         else -> {
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/PanelGifs.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/PanelGifs.kt
+index 8f8df6b..9c09bb3 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/PanelGifs.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/PanelGifs.kt
+@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
+  * - **Saved GIFs** from [saved], read again whenever Telegram reports that they changed (a GIF sent from any device
+  *   joins them); "Remove" takes one out.
+  * - **Search** through the bot Telegram names for it (the option `animation_search_bot_username`, usually @gif),
+- *   asked as an inline query typed in chat [chatId] would be ([InlineBotRepository]): 400 ms after the last change of
++ *   asked as an inline query typed in chat [chatId] would be ([InlineBotRepository]): 700 ms after the last change of
+  *   the query, the newest query cancelling the one still running, its GIF results only, more pages as the grid nears
+  *   their end. The bot is looked up at the first search, never before.
+  *
+@@ -64,7 +64,9 @@ internal class PanelGifs(
+                 }.onStart { emit(GifTab.Loading) }
+             }
+ 
+-    fun onQueryChanged(query: String) {
++    fun onQueryChanged(query: String, commons: Boolean = false) {
++        val active = search.value
++        if (active != null && active.query == query.trim() && active.commons == commons && active.error == null) return
+         searchJob?.cancel()
+         if (query.isBlank()) {
+             search.value = null
+@@ -72,11 +74,11 @@ internal class PanelGifs(
+         }
+         val text = query.trim()
+         nextOffset = ""
+-        search.value = GifSearch(text, persistentListOf(), isLoading = true)
++        search.value = GifSearch(text, persistentListOf(), isLoading = true, commons = commons)
+         searchJob =
+             scope.launch {
+-                delay(SEARCH_DELAY_MILLIS)
+-                loadPage(text, offset = "")
++                if (!commons) delay(SEARCH_DELAY_MILLIS)
++                loadPage(text, offset = if (commons) COMMONS else "")
+             }
+     }
+ 
+@@ -94,7 +96,7 @@ internal class PanelGifs(
+             return
+         }
+         search.value = current.copy(isLoading = true, error = null)
+-        searchJob = scope.launch { loadPage(current.query, if (current.results.isEmpty()) "" else nextOffset) }
++        searchJob = scope.launch { loadPage(current.query, if (current.commons) COMMONS else if (current.results.isEmpty()) "" else nextOffset) }
+     }
+ 
+     fun remove(gif: Animation) {
+@@ -113,7 +115,7 @@ internal class PanelGifs(
+                 is Outcome.Success -> inlineBots.results(searcher.value.userId, chatId, query, offset)
+             }
+         search.update { current ->
+-            if (current?.query != query) return@update current
++            if (current?.query != query || current.commons != (offset == COMMONS)) return@update current
+             when (found) {
+                 is Outcome.Failure -> {
+                     current.copy(isLoading = false, error = found.error)
+@@ -155,7 +157,8 @@ internal class PanelGifs(
+ 
+     private companion object {
+         /** How long the query rests before it is searched. */
+-        const val SEARCH_DELAY_MILLIS = 400L
++        const val SEARCH_DELAY_MILLIS = 700L
++        const val COMMONS = "ye_commons"
+     }
+ }
+ 
