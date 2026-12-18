@@ -1,0 +1,819 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/LinkNavigation.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/LinkNavigation.kt
+index e25efed..0c0e5fa 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/LinkNavigation.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/LinkNavigation.kt
+@@ -113,7 +113,7 @@ internal fun NavHostController.openLinkTarget(
+         LinkTarget.Search -> onOpenSearch()
+         is LinkTarget.ChatInvite -> navigate(ChatInviteRoute(target.inviteLink)) { launchSingleTop = true }
+         is LinkTarget.ChatFolderInvite -> navigate(ChatFolderInviteRoute(target.inviteLink)) { launchSingleTop = true }
+-        is LinkTarget.StickerSet -> navigate(StickerSetRoute(name = target.name)) { launchSingleTop = true }
++        is LinkTarget.StickerSet -> Unit
+         is LinkTarget.TextCompositionStyle -> navigate(TextStyleRoute(target.name)) { launchSingleTop = true }
+         is LinkTarget.QrCodeLogin -> navigate(QrLoginRoute(target.link)) { launchSingleTop = true }
+         is LinkTarget.ChatBoost -> navigate(ChatBoostRoute(target.chatId)) { launchSingleTop = true }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainPrivacyScreen.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainPrivacyScreen.kt
+index 65f075f..17bf8b5 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainPrivacyScreen.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainPrivacyScreen.kt
+@@ -63,7 +63,6 @@ internal fun MainPrivacyScreen(
+     val snackbar = remember { SnackbarHostState() }
+     val scope = rememberCoroutineScope()
+     var settings by remember(relay) { mutableStateOf<ProfilePrivacySettings?>(null) }
+-    var aboutDraft by remember(relay) { mutableStateOf("") }
+     var saving by remember(relay) { mutableStateOf(false) }
+     var failed by remember(relay) { mutableStateOf(false) }
+     var attempt by remember(relay) { mutableIntStateOf(0) }
+@@ -73,7 +72,6 @@ internal fun MainPrivacyScreen(
+         try {
+             val loaded = checkNotNull(relay).profilePrivacy()
+             settings = loaded
+-            aboutDraft = loaded.about
+         } catch (cancelled: CancellationException) {
+             throw cancelled
+         } catch (_: Exception) {
+@@ -95,7 +93,6 @@ internal fun MainPrivacyScreen(
+                         relay.saveProfilePrivacy(key, value)
+                     }
+                     settings = updated
+-                    if (key == "about") aboutDraft = updated.about
+                 } catch (cancelled: CancellationException) {
+                     throw cancelled
+                 } catch (_: Exception) {
+@@ -132,9 +129,6 @@ internal fun MainPrivacyScreen(
+                         PrivacyAudienceRow("Статус и эмодзи", UiR.drawable.ic_visibility, current.status, !saving) {
+                             save("status", it)
+                         }
+-                        PrivacyAudienceRow("Кто видит текст «О себе»", UiR.drawable.ic_info, current.bio, !saving) {
+-                            save("bio", it)
+-                        }
+                     }
+                     SettingsGroup(title = "Связь") {
+                         PrivacyAudienceRow(
+@@ -152,30 +146,6 @@ internal fun MainPrivacyScreen(
+                             enabled = !saving && current.allowNewChats != null,
+                         ) { save("allow_new_chats", it) }
+                     }
+-                    SettingsGroup(title = "О себе") {
+-                        item { shapes ->
+-                        SettingsSegment(shapes) {
+-                        Column(
+-                            Modifier.fillMaxWidth().padding(16.dp),
+-                            verticalArrangement = Arrangement.spacedBy(12.dp),
+-                        ) {
+-                            ProfileTextField(
+-                                value = aboutDraft,
+-                                onValueChange = { if (it.codePointCount(0, it.length) <= 240) aboutDraft = it },
+-                                label = "Текст «О себе»",
+-                                enabled = !saving,
+-                                singleLine = false,
+-                                modifier = Modifier.fillMaxWidth(),
+-                            )
+-                            Button(
+-                                onClick = { save("about", aboutDraft) },
+-                                enabled = !saving && aboutDraft.trim() != current.about,
+-                                modifier = Modifier.align(Alignment.End),
+-                            ) { Text("Сохранить") }
+-                        }
+-                        }
+-                        }
+-                    }
+                 }
+             }
+             SettingsGroup(title = "Безопасность аккаунта") {
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+index 4ddcb25..c1530ff 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+@@ -601,10 +601,6 @@ private fun ProfileCardScreen(
+                         person.publicUsernames.forEach { username ->
+                             add(ProfileRow("username:$username") { shapes -> ProfileUsernameRow(username, shapes) })
+                         }
+-                        if (person.about.isNotBlank()) add(ProfileRow("bio") { shapes ->
+-                            SegmentedListItem(shapes = shapes, colors = profileRowColors(),
+-                                supportingContent = { Text("О себе") }) { Text(person.about) }
+-                        })
+                         add(ProfileRow("status") { shapes ->
+                             SegmentedListItem(shapes = shapes, colors = profileRowColors(),
+                                 supportingContent = { Text("Статус") }) { Text(status) }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MediaNavigation.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MediaNavigation.kt
+index 61fdc86..edeceb3 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MediaNavigation.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MediaNavigation.kt
+@@ -28,9 +28,6 @@ internal fun NavGraphBuilder.mediaViewer(navController: NavHostController) {
+         onForward = { chatId, messageIds ->
+             navController.navigate(ForwardRoute(chatId, messageIds)) { launchSingleTop = true }
+         },
+-        onMakeSticker = { fileId ->
+-            navController.navigate(MakeStickerRoute(fileId)) { popUpTo<MediaViewerRoute> { inclusive = true } }
+-        },
+         notices = { snackbarHostState ->
+             ForwardNotices(snackbarHostState) { chatId ->
+                 navController.navigate(ChatRoute(chatId)) { popUpTo<MediaViewerRoute> { inclusive = true } }
+@@ -39,5 +36,4 @@ internal fun NavGraphBuilder.mediaViewer(navController: NavHostController) {
+     )
+     forwardSheet(onClose = { navController.popBackStack<ForwardRoute>(inclusive = true) })
+     textStyleSheet(onClose = { navController.popBackStack<TextStyleRoute>(inclusive = true) })
+-    makeStickerScreen(onClose = { navController.popBackStack<MakeStickerRoute>(inclusive = true) })
+ }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
+index 637eb76..e5c314b 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/SettingsNavigation.kt
+@@ -70,4 +70,4 @@ internal fun NavGraphBuilder.settings(navController: NavHostController) {
+     composable<RecentCallsRoute> { YeChatRecentCallsRoute(onBack = { navController.popBackStack() }) }
+ }
+ 
+-private val relayPrivacySettings = setOf("LastSeen", "ProfilePhoto", "Bio", "Birthdate", "Calls")
++private val relayPrivacySettings = setOf("LastSeen", "ProfilePhoto", "Birthdate", "Calls")
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
+index e2a5368..7cd7938 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
+@@ -220,10 +220,6 @@ fun PingogramApp(
+         }
+     // Before the NavHost sets its graph, whose media viewer is an overlay destination.
+     val overlays = rememberOverlayNavigator(navController)
+-    val createSticker = rememberStickerArtworkLauncher { source ->
+-        navController.navigate(MakeStickerRoute(importedArtwork = source)) { launchSingleTop = true }
+-    }
+-    val studio = dev.kyralabs.pingogram.rememberYeStudio()
+     SharedTransitionLayout(modifier) {
+         ProvideSharedTransitionScope(this) {
+             OverlayHost(overlays) {
+@@ -250,13 +246,6 @@ fun PingogramApp(
+                             LocalTabReselection provides tabReselection,
+                             LocalFeedbackLauncher provides openFeedback,
+                             LocalPrivateChatBackend provides true,
+-                            LocalStickerPackCreator provides createSticker,
+-                            dev.kyralabs.pingogram.core.ui.component.LocalNewStickerSet provides {
+-                                navController.navigate(dev.kyralabs.pingogram.core.navigation.NewStickerSetRoute) {
+-                                    launchSingleTop = true
+-                                }
+-                            },
+-                            LocalYeStudio provides studio,
+                             LocalRecentCallsLauncher provides { navController.navigateToRecentCalls() },
+                             LocalBookmarksLauncher provides openBookmarks,
+                             LocalDownloadsLauncher provides openDownloads,
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+index 266a2df..30f49ea 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+@@ -292,7 +292,7 @@ class MainRelayClient internal constructor(
+     private fun personFullInfo(person: Person?): TdApi.UserFullInfo = TdApi.UserFullInfo().apply {
+         blockList = if (person?.blockedByMe == true) TdApi.BlockListMain() else null
+         note = TdApi.FormattedText(person?.localNote.orEmpty(), emptyArray())
+-        bio = person?.about?.takeIf(String::isNotBlank)?.let { TdApi.FormattedText(it, yechatMessageEntities(it)) }
++        bio = null
+     }
+ 
+     suspend fun profileCard(userId: Long?): ProfileCardData = onRelay {
+@@ -617,27 +617,11 @@ class MainRelayClient internal constructor(
+     override suspend fun <T : TdApi.Object> send(function: TdApi.Function<T>): TdResult<T> {
+         start()
+         if (function is TdApi.GetInlineQueryResults && function.botUserId == NativeGifSearchId) {
+-            return try {
+-                val session = onRelay { if (snapshot != null) relay.callToken() else null }
+-                    ?: return TdResult.Failure(TdError(401, "Войди в аккаунт"))
+-                val rows = withContext(Dispatchers.IO) { YeChatGifSearch.search(function.query, session, function.offset == "ye_commons") }
+-                onRelay {
+-                    if (snapshot == null || relay.callToken() != session) TdResult.Failure(TdError(401, "Войди в аккаунт"))
+-                    else TdResult.Success(YeChatGifSearch.rows(rows, media) as T)
+-                }
+-            } catch (cancelled: CancellationException) {
+-                throw cancelled
+-            } catch (failure: Failure) {
+-                TdResult.Failure(TdError(failure.status, failure.message))
+-            } catch (_: java.net.SocketTimeoutException) {
+-                TdResult.Failure(TdError(504, "Поиск GIF занял слишком много времени."))
+-            } catch (_: java.io.IOException) {
+-                TdResult.Failure(TdError(0, "Нет связи с каталогом GIF."))
+-            } catch (_: org.json.JSONException) {
+-                TdResult.Failure(TdError(502, "Не удалось прочитать ответ каталога GIF."))
+-            } catch (_: Exception) {
+-                TdResult.Failure(TdError(500, "Ошибка обработки GIF."))
+-            }
++            return TdResult.Failure(TdError(403, "Источник отключён"))
++        }
++        if (function is TdApi.SendMessage && (function.inputMessageContent is TdApi.InputMessageSticker ||
++            function.inputMessageContent is TdApi.InputMessageAnimation)) {
++            return TdResult.Failure(TdError(403, "Отправь вложение как файл"))
+         }
+         val pickerId = when (function) {
+             is TdApi.DownloadFile -> function.fileId
+@@ -847,7 +831,7 @@ class MainRelayClient internal constructor(
+             }
+             is TdApi.GetOption -> when (function.name) {
+                 "my_id" -> TdApi.OptionValueInteger(view.me.id.toLong())
+-                "animation_search_bot_username" -> TdApi.OptionValueString("yechat_gif_search")
++                "animation_search_bot_username" -> TdApi.OptionValueEmpty()
+                 "can_set_new_chat_privacy_settings" -> TdApi.OptionValueBoolean(relay.readPrivacy().allowNewChats != null)
+                 else -> options[function.name] ?: TdApi.OptionValueEmpty()
+             }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt
+index 3b5b570..648d629 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayMedia.kt
+@@ -99,18 +99,8 @@ internal class MainRelayMedia(context: Context, slot: Int, private val relay: Ma
+                 TdApi.Video(duration, width, height, name, mime, false, false, null, null, file),
+                 emptyArray(), emptyArray(), null, 0, caption, false, false, false,
+             )
+-            "animation" -> {
+-                val thumb = if (mime == "image/gif") TdApi.Thumbnail(TdApi.ThumbnailFormatGif(), width, height, file) else null
+-                TdApi.MessageAnimation(
+-                    TdApi.Animation(duration, width, height, name, mime, false, null, thumb, file), caption, false, false, false,
+-                )
+-            }
+-            "sticker" -> TdApi.MessageSticker(
+-                TdApi.Sticker(
+-                    id.toLong(), 0, width, height, "", studioStickerFormat(name),
+-                    TdApi.StickerFullTypeRegular(null), null, file,
+-                ), false,
+-            )
++            // Preserve access to older attachments as ordinary files.
++            "animation", "sticker" -> TdApi.MessageDocument(TdApi.Document(name, mime, null, null, file), caption)
+             "audio" -> TdApi.MessageAudio(
+                 TdApi.Audio(duration, name, "", name, mime, null, null, emptyArray(), file), caption,
+             )
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/ChatMessageActions.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/ChatMessageActions.kt
+index 3494b17..4ebc31d 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/ChatMessageActions.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/ChatMessageActions.kt
+@@ -613,7 +613,6 @@ internal fun ActionContext.actionsOf(
+         if (properties.canBeForwarded) add(MessageAction.Forward)
+         if (properties.canBeEdited && canWrite && message.editTarget != null) add(MessageAction.Edit)
+         addAll(pollActions(message, properties))
+-        if (message.stickerSetId != 0L) add(MessageAction.StickerSet)
+         if (properties.canBePinned) addAll(pinActions(message))
+         addAll(laterActions(message, properties))
+     }
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanel.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanel.kt
+index 74d75f0..5a5de6f 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanel.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanel.kt
+@@ -107,7 +107,7 @@ import dev.kyralabs.pingogram.core.ui.R as UiR
+  * - **GIFs** ([GifTabContent]): the saved GIFs, or a search's, as stills; tapping one sends it ([onGif]). Whether its
+  *   search field has the focus goes to [onSearchFocus], so the panel can stay above the keyboard.
+  */
+-@Suppress("LongParameterList") // What it shows, and where emoji, the backspace, stickers, GIFs and loads go.
++@Suppress("LongParameterList", "UNUSED_PARAMETER") // What it shows, and where emoji, the backspace, stickers, GIFs and loads go.
+ @Composable
+ internal fun EmojiPanel(
+     state: EmojiPanelUiState,
+@@ -124,22 +124,11 @@ internal fun EmojiPanel(
+     onCustomEmoji: (PackEmoji) -> Unit = {},
+     onCreateStickerPack: (() -> Unit)? = null,
+ ) {
+-    var tab by rememberSaveable { mutableStateOf(initialTab) }
+-    val shownTab = if (showStickers) tab else PanelTab.Emoji
+     Column(modifier) {
+-        // The tabs' contents crossfade in place, as the Saved Messages tabs' do.
+-        StateCrossfade(shownTab, Modifier.weight(1f).fillMaxWidth(), label = "EmojiPanelTab") { shown ->
+-            Box(Modifier.fillMaxSize()) {
+-                when (shown) {
+-                    PanelTab.Emoji -> EmojiTabContent(state.emoji, onEmoji, onCustomEmoji, onEvent)
+-                    PanelTab.Stickers -> StickerTabContent(
+-                        state.stickers, onSticker, onEvent, onCreateStickerPack,
+-                    )
+-                    PanelTab.Gifs -> GifTabContent(state.gifs, onGif, onEvent, onSearchFocus, gifCaption)
+-                }
+-            }
++        Box(Modifier.weight(1f).fillMaxWidth()) {
++            EmojiTabContent(state.emoji, onEmoji, onCustomEmoji, onEvent)
+         }
+-        PanelTabBar(shownTab, onSelect = { tab = it }, showStickers = showStickers, onBackspace = onBackspace)
++        PanelTabBar(PanelTab.Emoji, onSelect = {}, showStickers = false, onBackspace = onBackspace)
+     }
+ }
+ 
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelViewModel.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelViewModel.kt
+index 7f581ea..ca7e499 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelViewModel.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/panel/EmojiPanelViewModel.kt
+@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.flatMapLatest
+ import kotlinx.coroutines.flow.flow
+ import kotlinx.coroutines.flow.flowOf
+ import kotlinx.coroutines.flow.onEach
++import kotlinx.coroutines.flow.map
+ import kotlinx.coroutines.flow.onStart
+ import kotlinx.coroutines.flow.stateIn
+ import kotlinx.coroutines.flow.update
+@@ -102,16 +103,13 @@ class EmojiPanelViewModel
+             combine(
+                 opened.flatMapLatest { isOpen ->
+                     if (isOpen) {
+-                        combine(emojiTab(), stickerTab(), gifs.tab()) { emoji, stickers, gifs ->
+-                            EmojiPanelUiState(emoji, stickers, gifs)
+-                        }
++                        emojiTab().map { EmojiPanelUiState(emoji = it) }
+                     } else {
+                         flowOf(EmojiPanelUiState())
+                     }
+                 },
+-                suggestions.stickers,
+                 emojiSuggestions.emoji,
+-            ) { panel, stickers, emoji -> panel.copy(suggestions = stickers, emojiSuggestions = emoji) }
++            ) { panel, emoji -> panel.copy(emojiSuggestions = emoji) }
+                 .stateIn(viewModelScope, SharingStarted.WhileSubscribed(STOP_TIMEOUT_MILLIS), EmojiPanelUiState())
+ 
+         fun onEvent(event: EmojiPanelEvent) {
+@@ -124,43 +122,14 @@ class EmojiPanelViewModel
+                     viewModelScope.launch { recentEmoji.addRecent(event.emoji) }
+                 }
+ 
+-                is EmojiPanelEvent.SetsVisible -> {
+-                    event.setIds.forEach(::loadSet)
+-                }
+-
+-                is EmojiPanelEvent.PacksVisible -> {
+-                    packs.load(event.setIds)
+-                }
+-
+-                EmojiPanelEvent.Retry -> {
+-                    attempt.value++
+-                }
+-
+-                is EmojiPanelEvent.TextChanged -> {
+-                    suggestions.onTextChanged(event.text)
++                is EmojiPanelEvent.TextChanged ->
+                     emojiSuggestions.onTextChanged(event.text, event.cursor, event.languages)
+-                }
+-
+-                is EmojiPanelEvent.GifQueryChanged -> {
+-                    gifs.onQueryChanged(event.query, event.commons)
+-                }
+-
+-                EmojiPanelEvent.MoreGifs -> {
+-                    gifs.loadMore()
+-                }
+-
+-                EmojiPanelEvent.RetryGifs -> {
+-                    gifs.retry()
+-                }
+-
+-                is EmojiPanelEvent.RemoveSavedGif -> {
+-                    gifs.remove(event.gif)
+-                }
++                else -> Unit
+             }
+         }
+ 
+         private fun emojiTab(): Flow<EmojiTab> =
+-            combine(flow { emit(emojiCatalog.catalog()) }, recentEmoji.recentEmoji, packs.sections, ::emojiContent)
++            combine(flow { emit(emojiCatalog.catalog()) }, recentEmoji.recentEmoji) { groups, recent -> emojiContent(groups, recent) }
+                 .onStart { emit(EmojiTab.Loading) }
+ 
+         @OptIn(ExperimentalCoroutinesApi::class)
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/share/ShareBottomSheet.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/share/ShareBottomSheet.kt
+index 4b09f07..1004853 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/share/ShareBottomSheet.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/share/ShareBottomSheet.kt
+@@ -110,16 +110,6 @@ internal fun ShareBottomSheet(
+     }
+     var linking by remember { mutableStateOf<TextRange?>(null) }
+     PingogramBottomSheet(onDismissRequest = { currentOnEvent(ShareEvent.Dismiss) }, sheetState = sheetState) {
+-        if (!sheet.isStory && sheet.selectedIds.isEmpty() && studioFiles.isNotEmpty()) {
+-            LocalYeStudio.current?.let { studio ->
+-                androidx.compose.material3.TextButton(onClick = {
+-                    currentOnEvent(ShareEvent.Dismiss)
+-                    studio(StudioStart(StudioPage.Shared, files = studioFiles))
+-                }, modifier = Modifier.fillMaxWidth()) {
+-                    Text("Создать GIF")
+-                }
+-            }
+-        }
+         ShareContent(
+             sheet = sheet,
+             query = query,
+diff --git a/feature/media/src/main/kotlin/dev/kyralabs/pingogram/feature/media/ui/MediaToolbar.kt b/feature/media/src/main/kotlin/dev/kyralabs/pingogram/feature/media/ui/MediaToolbar.kt
+index bebd85a..1058a12 100644
+--- a/feature/media/src/main/kotlin/dev/kyralabs/pingogram/feature/media/ui/MediaToolbar.kt
++++ b/feature/media/src/main/kotlin/dev/kyralabs/pingogram/feature/media/ui/MediaToolbar.kt
+@@ -201,12 +201,7 @@ private fun EverydayItems(
+             count = count,
+             enabled = copyEnabled,
+         ) { choose(MediaViewerEvent.Copy) }
+-        MenuItem(
+-            icon = UiR.drawable.ic_mood,
+-            label = stringResource(R.string.media_make_sticker),
+-            index = 2,
+-            count = count,
+-        ) { choose(MediaViewerEvent.MakeSticker(photoFileId)) }
++
+     }
+ }
+ 
+@@ -360,4 +355,4 @@ private fun ViewerToolbarPreview() {
+ }
+ 
+ /** "Show in chat", "Copy" and "Make a sticker". */
+-private const val PHOTO_MENU_SIZE = 3
++private const val PHOTO_MENU_SIZE = 2
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/requests/JoinRequestsScreen.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/requests/JoinRequestsScreen.kt
+index a5252ea..bae9191 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/requests/JoinRequestsScreen.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/requests/JoinRequestsScreen.kt
+@@ -212,7 +212,7 @@ private fun RequestRow(
+         },
+         supportingContent = {
+             Text(
+-                text = item.bio.ifBlank { stringResource(R.string.join_requests_date, item.date) },
++                text = stringResource(R.string.join_requests_date, item.date),
+                 maxLines = 2,
+                 overflow = TextOverflow.Ellipsis,
+                 style = MaterialTheme.typography.bodyMedium.userContent,
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileSections.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileSections.kt
+index 6492c2b..5776b47 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileSections.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileSections.kt
+@@ -182,7 +182,6 @@ internal fun ProfileInfoGroup(
+     modifier: Modifier = Modifier,
+ ) {
+     val rows = mutableListOf<ProfileRow>()
+-    info.bio?.let { bio -> rows += ProfileRow("bio") { BioRow(bio, info.isBot, it, onEvent) } }
+     info.usernames.forEach { username ->
+         rows += ProfileRow("username:$username") { UsernameRow(username, it, onEvent) }
+     }
+diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/navigation/SettingsNavigation.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/navigation/SettingsNavigation.kt
+index f0985cd..8f9124b 100644
+--- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/navigation/SettingsNavigation.kt
++++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/navigation/SettingsNavigation.kt
+@@ -141,41 +141,6 @@ private fun NavGraphBuilder.folderPages(
+     settingsPage<ChatFolderEditRoute> { ChatFolderEditScreenRoute(onBack = onBack) }
+ }
+ 
+-/** Stickers, its Emoji page, the Trending and Archived pages above each, and making a sticker set. */
+-private fun NavGraphBuilder.stickerPages(
+-    onOpen: (route: Any) -> Unit,
+-    onBack: () -> Unit,
+-) {
+-    settingsPage<StickersRoute> { entry ->
+-        val emoji = entry.toRoute<StickersRoute>().emoji
+-        StickersScreenRoute(
+-            onOpenList = { onOpen(StickerSetListRoute(archived = it, emoji = emoji)) },
+-            onOpenSet = { onOpen(StickerSetRoute(setId = it)) },
+-            onBack = onBack,
+-            kind = stickerSetKind(emoji),
+-            onOpenEmoji = { onOpen(StickersRoute(emoji = true)) },
+-            onCreateSet = { onOpen(NewStickerSetRoute) },
+-        )
+-    }
+-    settingsPage<NewStickerSetRoute> {
+-        NewStickerSetScreenRoute(onBack = onBack, onOpenSet = { onOpen(StickerSetRoute(setId = it)) })
+-    }
+-    settingsPage<StickerSetListRoute> { entry ->
+-        val route = entry.toRoute<StickerSetListRoute>()
+-        StickerSetListScreenRoute(
+-            archived = route.archived,
+-            onOpenSet = { onOpen(StickerSetRoute(setId = it)) },
+-            onBack = onBack,
+-            kind = stickerSetKind(route.emoji),
+-        )
+-    }
+-    // A dialog destination, so the page below stays visible under the sheet's scrim; links open it too.
+-    dialog<StickerSetRoute>(dialogProperties = SheetDialogProperties) {
+-        NoDialogWindowDim()
+-        StickerSetSheetRoute(onClose = onBack)
+-    }
+-}
+-
+ /**
+  * Adds the settings pages pushed above the Settings tab: [EditProfileRoute], [AppearanceRoute], [SettingsChatsRoute],
+  * [ChatFoldersRoute],
+@@ -212,7 +177,6 @@ fun NavGraphBuilder.settingsPages(
+     accountPages(onOpen, onBack, onProfileSaved)
+     appearanceAndChatPages(onOpen, onBack)
+     folderPages(onOpen, onBack)
+-    stickerPages(onOpen, onBack)
+     settingsPage<NotificationSettingsRoute> {
+         NotificationSettingsScreenRoute(onOpen = { onOpen(it.route) }, onBack = onBack)
+     }
+@@ -373,7 +337,7 @@ internal val SettingsPage.route: Any
+             SettingsPage.Appearance -> AppearanceRoute
+             SettingsPage.Chats -> SettingsChatsRoute
+             SettingsPage.ChatFolders -> ChatFoldersRoute
+-            SettingsPage.Stickers -> StickersRoute()
++            SettingsPage.Stickers -> SettingsChatsRoute
+             SettingsPage.Notifications -> NotificationSettingsRoute
+             SettingsPage.DataStorage -> DataStorageRoute
+             SettingsPage.PowerSaving -> PowerSavingRoute
+diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/EditProfileScreen.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/EditProfileScreen.kt
+index 6246c0e..402a3e0 100644
+--- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/EditProfileScreen.kt
++++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/EditProfileScreen.kt
+@@ -167,7 +167,6 @@ internal fun EditProfileScreen(
+                 }
+                 NameSection(state, onEvent)
+                 UsernameSection(state, onEvent)
+-                BioSection(state, onEvent)
+                 BirthdaySection(
+                     birthdate = state.fields.birthdate,
+                     privacy = state.birthdatePrivacy,
+diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/EditProfileViewModel.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/EditProfileViewModel.kt
+index 59d8bc3..d2d6137 100644
+--- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/EditProfileViewModel.kt
++++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/EditProfileViewModel.kt
+@@ -162,7 +162,7 @@ class EditProfileViewModel
+                     firstName = savedStateHandle[KEY_FIRST_NAME] ?: saved.firstName,
+                     lastName = savedStateHandle[KEY_LAST_NAME] ?: saved.lastName,
+                     username = savedStateHandle[KEY_USERNAME] ?: saved.username,
+-                    bio = savedStateHandle[KEY_BIO] ?: saved.bio,
++                    bio = saved.bio,
+                     birthdate =
+                         if (KEY_BIRTHDATE in savedStateHandle) {
+                             savedStateHandle.get<IntArray>(KEY_BIRTHDATE)?.toBirthdate()
+diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/PowerSavingScreen.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/PowerSavingScreen.kt
+index 73fd759..ad2b348 100644
+--- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/PowerSavingScreen.kt
++++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/PowerSavingScreen.kt
+@@ -88,7 +88,7 @@ private fun PowerSavingPartsGroup(
+         title = stringResource(R.string.settings_power_saving_section_parts),
+         footer = stringResource(R.string.settings_power_saving_parts_footer),
+     ) {
+-        PowerSavingPart.entries.forEach { part ->
++        PowerSavingPart.entries.filterNot { it == PowerSavingPart.AnimatedStickers }.forEach { part ->
+             item(key = part) { shapes ->
+                 SwitchItem(
+                     title = stringResource(part.title()),
+diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/PrivacyTexts.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/PrivacyTexts.kt
+index 852b335..5522d92 100644
+--- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/PrivacyTexts.kt
++++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/PrivacyTexts.kt
+@@ -18,7 +18,7 @@ import java.text.NumberFormat
+ // The texts of the privacy settings (REQUIREMENTS.md FR-S1): their names, their choices and their exceptions.
+ 
+ /** The privacy settings Pingogram shows, in their order. */
+-internal val PrivacySettings = PrivacySetting.entries.toImmutableList()
++internal val PrivacySettings = PrivacySetting.entries.filterNot { it == PrivacySetting.Bio }.toImmutableList()
+ 
+ /** The main choices, from the most to the least open. */
+ internal val PrivacyChoices = PrivacyChoice.entries.toImmutableList()
+diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/SettingsHomeEntries.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/SettingsHomeEntries.kt
+index 92abe72..8236204 100644
+--- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/SettingsHomeEntries.kt
++++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/SettingsHomeEntries.kt
+@@ -145,12 +145,6 @@ internal val HomeGroups: List<HomeGroup> =
+                     R.string.settings_chat_folders_summary,
+                     UiR.drawable.ic_folder_filled,
+                 ),
+-                page(
+-                    SettingsPage.Stickers,
+-                    R.string.settings_home_stickers_emoji,
+-                    R.string.settings_stickers_summary,
+-                    UiR.drawable.ic_mood_filled,
+-                ),
+             ),
+             category = CategoryHue.Green,
+         ),
+diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/SettingsSearchEntries.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/SettingsSearchEntries.kt
+index f82dd7e..cbe00da 100644
+--- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/SettingsSearchEntries.kt
++++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/home/SettingsSearchEntries.kt
+@@ -44,7 +44,6 @@ internal val SettingEntries: List<HomeEntry> by lazy {
+         setting(SettingsPage.Notifications, R.string.settings_unified_push),
+         setting(SettingsPage.Appearance, R.string.settings_color_theme_chat_wallpaper),
+         setting(SettingsPage.Appearance, R.string.settings_shouts),
+-        setting(SettingsPage.Stickers, R.string.settings_stickers_open_packs),
+     )
+ }
+ 
+@@ -79,7 +78,9 @@ private val AccountEntries: List<HomeEntry> =
+  * them too. A tap opens the page with its parent below it.
+  */
+ internal val SubPageEntries: List<HomeEntry> by lazy {
+-    SettingsSubPage.entries.map { subPage ->
++    SettingsSubPage.entries.filterNot {
++        it.parent == SettingsPage.Stickers || it == SettingsSubPage.BioPrivacy
++    }.map { subPage ->
+         val parent = parentEntry(subPage.parent)
+         HomeEntry(HomeDestination.SubPage(subPage), subPageTitle(subPage), parent.title, parent.icon)
+     }
+diff --git a/feature/settings/src/main/res/values-ar/strings.xml b/feature/settings/src/main/res/values-ar/strings.xml
+index a83139d..d80f21a 100644
+--- a/feature/settings/src/main/res/values-ar/strings.xml
++++ b/feature/settings/src/main/res/values-ar/strings.xml
+@@ -159,7 +159,6 @@
+     <string name="settings_auto_download_section">التنزيل تلقائيًا</string>
+     <string name="settings_auto_download_photos">الصور</string>
+     <string name="settings_auto_download_photos_summary">بالحجم الذي تظهر به في الدردشات</string>
+-    <string name="settings_auto_download_videos">مقاطع الفيديو وصور GIF</string>
+     <string name="settings_auto_download_videos_summary">لتعمل فورًا</string>
+     <string name="settings_auto_download_video_limit">أكبر مقطع فيديو</string>
+     <string name="settings_auto_download_files">الملفات</string>
+@@ -193,7 +192,6 @@
+     <string name="settings_power_saving_stickers">إيقاف الملصقات والإيموجي المتحركة</string>
+     <string name="settings_power_saving_stickers_summary">تظهر ثابتة، كإطارها الأول</string>
+     <string name="settings_power_saving_autoplay">إيقاف التشغيل التلقائي</string>
+-    <string name="settings_power_saving_autoplay_summary">تنتظر مقاطع الفيديو وصور GIF أن تضغط على التشغيل</string>
+     <string name="settings_power_saving_calls">إيقاف الرسوم المتحركة لشاشة المكالمة</string>
+     <string name="settings_power_saving_calls_summary">تثبت صورة المتصل في المكالمة الواردة وحلقات التحدث</string>
+     <string name="settings_power_saving_now">الآن</string>
+@@ -582,7 +580,6 @@
+     <string name="settings_profile_bio">النبذة</string>
+     <string name="settings_profile_bio_note">بضع كلمات عن نفسك، تظهر في ملفك الشخصي.</string>
+     <string name="settings_discard_profile_dialog_title">تجاهل التغييرات؟</string>
+-    <string name="settings_discard_profile_dialog_text">لم تُحفظ تغييراتك على الاسم واسم المستخدم والنبذة.</string>
+     <string name="settings_discard_profile_dialog_confirm">تجاهل</string>
+     <string name="settings_notifications_loading">جارٍ تحميل إعدادات الإشعارات</string>
+     <string name="settings_notifications_off">الإشعارات متوقفة</string>
+@@ -1185,7 +1182,6 @@
+     <string name="settings_network_usage_amount">المُرسَل %1$s · المُستلَم %2$s</string>
+     <string name="settings_network_usage_messages">الرسائل وبيانات أخرى</string>
+     <string name="settings_network_usage_photos">الصور</string>
+-    <string name="settings_network_usage_videos">مقاطع الفيديو وصور GIF</string>
+     <string name="settings_network_usage_voice">الرسائل الصوتية ورسائل الفيديو</string>
+     <string name="settings_network_usage_music">الموسيقى</string>
+     <string name="settings_network_usage_files">الملفات</string>
+@@ -1442,7 +1438,6 @@
+         <item quantity="other">%1$s جلسة نشطة</item>
+     </plurals>
+     <string name="settings_home_qr_code">رمز QR</string>
+-    <string name="settings_home_edit_profile_summary">صورتك واسمك واسم المستخدم والنبذة</string>
+     <string name="settings_home_qr_summary">شارك ملفك الشخصي كرمز QR</string>
+     <string name="settings_home_show_phone">إظهار رقم الهاتف</string>
+     <string name="settings_home_hide_phone">إخفاء رقم الهاتف</string>
+diff --git a/feature/settings/src/main/res/values-es/strings.xml b/feature/settings/src/main/res/values-es/strings.xml
+index c19ce4e..4b87037 100644
+--- a/feature/settings/src/main/res/values-es/strings.xml
++++ b/feature/settings/src/main/res/values-es/strings.xml
+@@ -159,7 +159,6 @@
+     <string name="settings_auto_download_section">Descargar automáticamente</string>
+     <string name="settings_auto_download_photos">Fotos</string>
+     <string name="settings_auto_download_photos_summary">Al tamaño con que se ven en los chats</string>
+-    <string name="settings_auto_download_videos">Vídeos y GIF</string>
+     <string name="settings_auto_download_videos_summary">Para que se reproduzcan al instante</string>
+     <string name="settings_auto_download_video_limit">Vídeo más grande</string>
+     <string name="settings_auto_download_files">Archivos</string>
+@@ -193,7 +192,6 @@
+     <string name="settings_power_saving_stickers">Detener stickers y emojis animados</string>
+     <string name="settings_power_saving_stickers_summary">Se muestran quietos, como su primer fotograma</string>
+     <string name="settings_power_saving_autoplay">Detener la reproducción automática</string>
+-    <string name="settings_power_saving_autoplay_summary">Los vídeos y GIF esperan a que toques reproducir</string>
+     <string name="settings_power_saving_calls">Detener las animaciones de la pantalla de llamada</string>
+     <string name="settings_power_saving_calls_summary">El avatar de una llamada entrante y los anillos de quien habla se quedan quietos</string>
+     <string name="settings_power_saving_now">Ahora mismo</string>
+@@ -537,7 +535,6 @@
+     <string name="settings_profile_bio">Biografía</string>
+     <string name="settings_profile_bio_note">Unas palabras sobre ti, que se muestran en tu perfil.</string>
+     <string name="settings_discard_profile_dialog_title">¿Descartar los cambios?</string>
+-    <string name="settings_discard_profile_dialog_text">No se han guardado tus cambios en el nombre, el nombre de usuario ni la biografía.</string>
+     <string name="settings_discard_profile_dialog_confirm">Descartar</string>
+     <string name="settings_notifications_loading">Cargando los ajustes de notificaciones</string>
+     <string name="settings_notifications_off">Las notificaciones están desactivadas</string>
+@@ -1092,7 +1089,6 @@
+     <string name="settings_network_usage_amount">Enviado %1$s · Recibido %2$s</string>
+     <string name="settings_network_usage_messages">Mensajes y otros datos</string>
+     <string name="settings_network_usage_photos">Fotos</string>
+-    <string name="settings_network_usage_videos">Vídeos y GIF</string>
+     <string name="settings_network_usage_voice">Mensajes de voz y de vídeo</string>
+     <string name="settings_network_usage_music">Música</string>
+     <string name="settings_network_usage_files">Archivos</string>
+@@ -1331,7 +1327,6 @@
+         <item quantity="other">%1$s sesiones activas</item>
+     </plurals>
+     <string name="settings_home_qr_code">Código QR</string>
+-    <string name="settings_home_edit_profile_summary">Tu foto, nombre, nombre de usuario y biografía</string>
+     <string name="settings_home_qr_summary">Comparte tu perfil como código QR</string>
+     <string name="settings_home_show_phone">Mostrar número de teléfono</string>
+     <string name="settings_home_hide_phone">Ocultar número de teléfono</string>
+diff --git a/feature/settings/src/main/res/values-ru/strings.xml b/feature/settings/src/main/res/values-ru/strings.xml
+index 739bc92..253c994 100644
+--- a/feature/settings/src/main/res/values-ru/strings.xml
++++ b/feature/settings/src/main/res/values-ru/strings.xml
+@@ -159,7 +159,7 @@
+     <string name="settings_auto_download_section">Загружать автоматически</string>
+     <string name="settings_auto_download_photos">Фото</string>
+     <string name="settings_auto_download_photos_summary">В размере, в котором они показаны в чатах</string>
+-    <string name="settings_auto_download_videos">Видео и GIF</string>
++    <string name="settings_auto_download_videos">Видео</string>
+     <string name="settings_auto_download_videos_summary">Чтобы они воспроизводились сразу</string>
+     <string name="settings_auto_download_video_limit">Максимальный размер видео</string>
+     <string name="settings_auto_download_files">Файлы</string>
+@@ -193,7 +193,7 @@
+     <string name="settings_power_saving_stickers">Остановить анимированные стикеры и эмодзи</string>
+     <string name="settings_power_saving_stickers_summary">Они показываются неподвижными, как первый кадр</string>
+     <string name="settings_power_saving_autoplay">Остановить автовоспроизведение</string>
+-    <string name="settings_power_saving_autoplay_summary">Видео и GIF ждут, пока вы нажмёте «Воспроизвести»</string>
++    <string name="settings_power_saving_autoplay_summary">Видео запускаются по нажатию</string>
+     <string name="settings_power_saving_calls">Остановить анимации на экране звонка</string>
+     <string name="settings_power_saving_calls_summary">Аватар при входящем звонке и кольца вокруг говорящего неподвижны</string>
+     <string name="settings_power_saving_now">Сейчас</string>
+@@ -552,7 +552,7 @@
+     <string name="settings_profile_bio">О себе</string>
+     <string name="settings_profile_bio_note">Несколько слов о вас, они показываются в вашем профиле.</string>
+     <string name="settings_discard_profile_dialog_title">Отменить изменения?</string>
+-    <string name="settings_discard_profile_dialog_text">Изменения имени, имени пользователя и раздела «О себе» не сохранены.</string>
++    <string name="settings_discard_profile_dialog_text">Изменения профиля не сохранятся.</string>
+     <string name="settings_discard_profile_dialog_confirm">Отменить</string>
+     <string name="settings_notifications_loading">Загрузка настроек уведомлений</string>
+     <string name="settings_notifications_off">Уведомления выключены</string>
+@@ -1123,7 +1123,7 @@
+     <string name="settings_network_usage_amount">Отправлено: %1$s · Получено: %2$s</string>
+     <string name="settings_network_usage_messages">Сообщения и другие данные</string>
+     <string name="settings_network_usage_photos">Фото</string>
+-    <string name="settings_network_usage_videos">Видео и GIF</string>
++    <string name="settings_network_usage_videos">Видео</string>
+     <string name="settings_network_usage_voice">Голосовые сообщения и видеосообщения</string>
+     <string name="settings_network_usage_music">Музыка</string>
+     <string name="settings_network_usage_files">Файлы</string>
+@@ -1368,7 +1368,7 @@
+         <item quantity="other">%1$s активных сеансов</item>
+     </plurals>
+     <string name="settings_home_qr_code">QR-код</string>
+-    <string name="settings_home_edit_profile_summary">Ваше фото, имя, имя пользователя и раздел «О себе»</string>
++    <string name="settings_home_edit_profile_summary">Фото, имя и юзернейм</string>
+     <string name="settings_home_qr_summary">Поделитесь своим профилем в виде QR-кода</string>
+     <string name="settings_home_show_phone">Показать номер телефона</string>
+     <string name="settings_home_hide_phone">Скрыть номер телефона</string>
+diff --git a/feature/settings/src/main/res/values-ta/strings.xml b/feature/settings/src/main/res/values-ta/strings.xml
+index 6780d6b..1630d41 100644
+--- a/feature/settings/src/main/res/values-ta/strings.xml
++++ b/feature/settings/src/main/res/values-ta/strings.xml
+@@ -159,7 +159,6 @@
+     <string name="settings_auto_download_section">தானாகப் பதிவிறக்கு</string>
+     <string name="settings_auto_download_photos">புகைப்படங்கள்</string>
+     <string name="settings_auto_download_photos_summary">அரட்டைகளில் காட்டப்படும் அளவில்</string>
+-    <string name="settings_auto_download_videos">வீடியோக்கள் மற்றும் GIF-கள்</string>
+     <string name="settings_auto_download_videos_summary">உடனே இயங்குவதற்காக</string>
+     <string name="settings_auto_download_video_limit">மிகப் பெரிய வீடியோ</string>
+     <string name="settings_auto_download_files">கோப்புகள்</string>
+@@ -193,7 +192,6 @@
+     <string name="settings_power_saving_stickers">அனிமேஷன் ஸ்டிக்கர்களையும் எமோஜிகளையும் நிறுத்து</string>
+     <string name="settings_power_saving_stickers_summary">அவை முதல் ஃபிரேமாக அசையாமல் காட்டப்படும்</string>
+     <string name="settings_power_saving_autoplay">தானியங்கு இயக்கத்தை நிறுத்து</string>
+-    <string name="settings_power_saving_autoplay_summary">வீடியோக்களும் GIF-களும் நீங்கள் இயக்கு பொத்தானைத் தட்டும் வரை காத்திருக்கும்</string>
+     <string name="settings_power_saving_calls">அழைப்புத் திரை அனிமேஷன்களை நிறுத்து</string>
+     <string name="settings_power_saving_calls_summary">ஒலிக்கும் அழைப்பின் அவதாரமும் பேசும் வளையங்களும் அசையாமல் நிற்கும்</string>
+     <string name="settings_power_saving_now">இப்போது</string>
+@@ -522,7 +520,6 @@
+     <string name="settings_profile_bio">அறிமுகம்</string>
+     <string name="settings_profile_bio_note">உங்களைப் பற்றிய சில வார்த்தைகள், உங்கள் சுயவிவரத்தில் காட்டப்படும்.</string>
+     <string name="settings_discard_profile_dialog_title">மாற்றங்களை நிராகரிக்கவா?</string>
+-    <string name="settings_discard_profile_dialog_text">உங்கள் பெயர், பயனர்பெயர் மற்றும் அறிமுகத்தில் செய்த மாற்றங்கள் சேமிக்கப்படவில்லை.</string>
+     <string name="settings_discard_profile_dialog_confirm">நிராகரி</string>
+     <string name="settings_notifications_loading">அறிவிப்பு அமைப்புகள் ஏற்றப்படுகின்றன</string>
+     <string name="settings_notifications_off">அறிவிப்புகள் ஆஃப் ஆக உள்ளன</string>
+@@ -1061,7 +1058,6 @@
+     <string name="settings_network_usage_amount">அனுப்பியது %1$s · பெற்றது %2$s</string>
+     <string name="settings_network_usage_messages">செய்திகள் மற்றும் பிற தரவு</string>
+     <string name="settings_network_usage_photos">புகைப்படங்கள்</string>
+-    <string name="settings_network_usage_videos">வீடியோக்கள் மற்றும் GIF-கள்</string>
+     <string name="settings_network_usage_voice">குரல் மற்றும் வீடியோ செய்திகள்</string>
+     <string name="settings_network_usage_music">இசை</string>
+     <string name="settings_network_usage_files">கோப்புகள்</string>
+@@ -1294,7 +1290,6 @@
+         <item quantity="other">%1$s செயலில் உள்ள அமர்வுகள்</item>
+     </plurals>
+     <string name="settings_home_qr_code">QR குறியீடு</string>
+-    <string name="settings_home_edit_profile_summary">உங்கள் புகைப்படம், பெயர், பயனர்பெயர் மற்றும் அறிமுகம்</string>
+     <string name="settings_home_qr_summary">உங்கள் சுயவிவரத்தை QR குறியீடாகப் பகிரவும்</string>
+     <string name="settings_home_show_phone">ஃபோன் எண்ணைக் காட்டு</string>
+     <string name="settings_home_hide_phone">ஃபோன் எண்ணை மறை</string>
+diff --git a/feature/settings/src/main/res/values/strings.xml b/feature/settings/src/main/res/values/strings.xml
+index 79feae7..2ba8474 100644
+--- a/feature/settings/src/main/res/values/strings.xml
++++ b/feature/settings/src/main/res/values/strings.xml
+@@ -253,7 +253,7 @@
+     <string name="settings_auto_download_section">Download automatically</string>
+     <string name="settings_auto_download_photos">Photos</string>
+     <string name="settings_auto_download_photos_summary">At the size they show in chats</string>
+-    <string name="settings_auto_download_videos">Videos and GIFs</string>
++    <string name="settings_auto_download_videos">Videos</string>
+     <string name="settings_auto_download_videos_summary">So they play at once</string>
+     <string name="settings_auto_download_video_limit">Largest video</string>
+     <string name="settings_auto_download_files">Files</string>
+@@ -293,7 +293,7 @@
+     <string name="settings_power_saving_stickers">Stop animated stickers and emoji</string>
+     <string name="settings_power_saving_stickers_summary">They show still, as their first frame</string>
+     <string name="settings_power_saving_autoplay">Stop autoplay</string>
+-    <string name="settings_power_saving_autoplay_summary">Videos and GIFs wait for you to tap play</string>
++    <string name="settings_power_saving_autoplay_summary">Tap to play videos</string>
+     <string name="settings_power_saving_calls">Stop call screen animations</string>
+     <string name="settings_power_saving_calls_summary">The avatar of a ringing call and the speaking rings stand still</string>
+     <!-- Experimental UI (docs/DESIGN_SYSTEM.md §13.10): the card at the top of Power saving -->
+@@ -715,7 +715,7 @@
+     <string name="settings_profile_bio_note">A few words about yourself, shown on your profile.</string>
+ 
+     <string name="settings_discard_profile_dialog_title">Discard changes?</string>
+-    <string name="settings_discard_profile_dialog_text">Your changes to your name, username and bio haven\'t been saved.</string>
++    <string name="settings_discard_profile_dialog_text">Your profile changes will be lost.</string>
+     <string name="settings_discard_profile_dialog_confirm">Discard</string>
+     <!-- Notifications (FR-S1, FR-N1) -->
+     <!-- Spoken by screen readers for the progress indicator while the settings load. -->
+@@ -1421,7 +1421,7 @@
+     <string name="settings_network_usage_amount">Sent %1$s · Received %2$s</string>
+     <string name="settings_network_usage_messages">Messages and other data</string>
+     <string name="settings_network_usage_photos">Photos</string>
+-    <string name="settings_network_usage_videos">Videos and GIFs</string>
++    <string name="settings_network_usage_videos">Videos</string>
+     <string name="settings_network_usage_voice">Voice and video messages</string>
+     <string name="settings_network_usage_music">Music</string>
+     <string name="settings_network_usage_files">Files</string>
+@@ -1760,7 +1760,7 @@
+         <item quantity="other">%1$s active sessions</item>
+     </plurals>
+     <string name="settings_home_qr_code">QR code</string>
+-    <string name="settings_home_edit_profile_summary">Your photo, name, username and bio</string>
++    <string name="settings_home_edit_profile_summary">Photo, name and username</string>
+     <string name="settings_home_qr_summary">Share your profile as a QR code</string>
+     <string name="settings_home_show_phone">Show phone number</string>
+     <string name="settings_home_hide_phone">Hide phone number</string>
