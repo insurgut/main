@@ -1,0 +1,933 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+index c1530ff..46b2562 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+@@ -2,11 +2,9 @@ package dev.kyralabs.pingogram.navigation
+ 
+ import dev.kyralabs.pingogram.feature.auth.ui.components.AuthPrimaryButton
+ import dev.kyralabs.pingogram.core.ui.text.userContent
+-import dev.kyralabs.pingogram.core.ui.component.ConfirmationDialog
+ import androidx.compose.material3.SegmentedListItem
+ import dev.kyralabs.pingogram.feature.settings.ui.ProfileTextField
+ import dev.kyralabs.pingogram.feature.profile.ui.profileRowColors
+-import dev.kyralabs.pingogram.feature.profile.ui.ActionPill
+ import dev.kyralabs.pingogram.feature.profile.ui.ProfileRow
+ import dev.kyralabs.pingogram.feature.profile.ui.ProfileGroup
+ import android.content.ClipData
+@@ -104,7 +102,12 @@ import dev.kyralabs.pingogram.core.tdlib.main.ProfileCardData
+ import dev.kyralabs.pingogram.core.tdlib.main.ProfileCardEdit
+ import dev.kyralabs.pingogram.core.tdlib.main.PublicUsernameSlotsFullException
+ import dev.kyralabs.pingogram.core.tdlib.main.normalizedYeChatUsername
+-import dev.kyralabs.pingogram.feature.profile.ui.YechatProfileSharedMedia
++import dev.kyralabs.pingogram.feature.profile.ui.PeerNavigation
++import dev.kyralabs.pingogram.feature.profile.ui.PeerPresentation
++import dev.kyralabs.pingogram.feature.profile.ui.YeChatPeerRoute
++import androidx.compose.material3.SnackbarHostState
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.ui.window.Dialog
+ import dev.kyralabs.pingogram.core.ui.R as UiR
+ import kotlin.math.roundToInt
+ import kotlinx.coroutines.CancellationException
+@@ -115,12 +118,10 @@ import kotlinx.coroutines.withContext
+ @Composable
+ internal fun MainProfileCardRoute(
+     userId: Long?,
+-    onBack: () -> Unit,
+-    onChat: (Long) -> Unit,
++    nav: PeerNavigation,
+     editImmediately: Boolean = false,
+-    onOpenMedia: ((Long, Long) -> Unit)? = null,
+-    onOpenMessage: ((Long, Long) -> Unit)? = null,
+ ) {
++    val onBack = nav.back
+     val relay = activeMainRelay()
+     var data by remember(relay, userId) { mutableStateOf<ProfileCardData?>(null) }
+     var error by remember(relay, userId) { mutableStateOf<String?>(null) }
+@@ -138,9 +139,7 @@ internal fun MainProfileCardRoute(
+ 
+     val loaded = data
+     if (loaded != null && relay != null) {
+-        ProfileCardScreen(loaded, relay, onBack, onChat, editImmediately, onOpenMedia, onOpenMessage) {
+-            data = it
+-        }
++        LoadedProfile(loaded, relay, nav, editImmediately) { data = it }
+     } else {
+         Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+             FilledTonalIconButton(onClick = onBack, modifier = Modifier.padding(12.dp)) {
+@@ -162,6 +161,71 @@ internal fun MainProfileCardRoute(
+     }
+ }
+ 
++@Composable
++private fun LoadedProfile(
++    data: ProfileCardData, relay: MainRelayClient, nav: PeerNavigation,
++    editImmediately: Boolean, onSaved: (ProfileCardData) -> Unit,
++) {
++    if (data.own) {
++        ProfileCardScreen(data, relay, nav.back, editImmediately, onSaved)
++        return
++    }
++    val person = data.person
++    val id = person.id.toLong()
++    var artwork by rememberSaveable(id) { mutableStateOf(false) }
++    var changing by remember(id) { mutableStateOf(false) }
++    val scope = rememberCoroutineScope()
++    val bar = remember(id) { SnackbarHostState() }
++    val peer = PeerPresentation(
++        id, person.title, peerStatus(person), person.online == true, person.publicUsernames,
++        data.avatar?.asImageBitmap(), person.blockedByMe, changing, person.localContact,
++        openCard = { artwork = true },
++        coloredName = if (person.usernameColors.isEmpty() || person.publicUsername.isBlank()) null else ({
++            OutlinedUsername(person.publicUsername, person.usernameColors, Contrast.entries[person.look.usernameContrast],
++                cardTextStyle(person.look.usernameFont, false), Modifier.fillMaxWidth())
++        }),
++    )
++    YeChatPeerRoute(peer, nav, bar) { blocked ->
++        if (!changing) {
++            changing = true
++            scope.launch {
++                try {
++                    onSaved(relay.setProfileBlocked(id, blocked))
++                } catch (cancelled: CancellationException) {
++                    throw cancelled
++                } catch (_: Exception) {
++                    scope.launch { bar.showSnackbar("Не удалось изменить блокировку. Повторите попытку.") }
++                } finally {
++                    changing = false
++                }
++            }
++        }
++    }
++    if (artwork) {
++        Dialog(onDismissRequest = { artwork = false }) {
++            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
++                verticalArrangement = Arrangement.spacedBy(12.dp)) {
++                ProfileArtwork(
++                    person, data.avatar, data.background, avatarPosition(person), namePosition(person),
++                    usernamePosition(person), person.title, person.publicUsername, person.usernameColors, person.look,
++                    Contrast.entries[person.look.usernameContrast], Modifier.fillMaxWidth(), null,
++                )
++                person.portraitDetails?.let { PortraitDetailsButton(it) }
++                FilledTonalButton(onClick = { artwork = false }, modifier = Modifier.fillMaxWidth()) { Text("Закрыть") }
++            }
++        }
++    }
++}
++
++internal fun peerStatus(person: Person): String = when {
++    person.online == null -> "Статус скрыт"
++    person.online == true -> "В сети"
++    else -> person.lastSeen?.takeIf { it > 0 }?.let {
++        val time = java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.SHORT)
++        "Последний визит " + time.format(java.util.Date(it * 1000L))
++    } ?: "Не в сети"
++}
++
+ private data class Position(val x: Float, val y: Float) {
+     fun move(dx: Float, dy: Float, minX: Float, minY: Float, maxY: Float) =
+         Position((x + dx).coerceIn(minX, 1f - minX), (y + dy).coerceIn(minY, maxY))
+@@ -211,10 +275,7 @@ private fun ProfileCardScreen(
+     data: ProfileCardData,
+     relay: MainRelayClient,
+     onBack: () -> Unit,
+-    onChat: (Long) -> Unit,
+     editImmediately: Boolean,
+-    onOpenMedia: ((Long, Long) -> Unit)?,
+-    onOpenMessage: ((Long, Long) -> Unit)?,
+     onSaved: (ProfileCardData) -> Unit,
+ ) {
+     val person = data.person
+@@ -237,7 +298,6 @@ private fun ProfileCardScreen(
+     var backgroundPreview by remember(person.id) { mutableStateOf<Bitmap?>(null) }
+     var backgroundChanged by remember(person.id) { mutableStateOf(false) }
+     var error by remember(person.id) { mutableStateOf<String?>(null) }
+-    var blockConfirm by remember(person.id) { mutableStateOf(false) }
+     var usernamesOpen by remember(person.id) { mutableStateOf(false) }
+     var replacingUsername by remember(person.id) { mutableStateOf(false) }
+     var appearanceOpen by remember(person.id, person.publicUsername, person.publicUsernames) { mutableStateOf(false) }
+@@ -563,65 +623,19 @@ private fun ProfileCardScreen(
+                     )
+                 }
+             } else {
+-                if (data.own) {
+-                    ProfileGroup(title = "Информация", rows = buildList {
+-                        add(profileIdRow(person.id.toLong()))
+-                        person.publicUsernames.forEach { username ->
+-                            add(ProfileRow("username:$username") { shapes -> ProfileUsernameRow(username, shapes) })
+-                        }
+-                        add(ProfileRow("manage_usernames") { shapes ->
+-                            SegmentedListItem(
+-                                onClick = { usernamesOpen = true }, enabled = !busy, shapes = shapes, colors = profileRowColors(),
+-                                supportingContent = { Text("${person.publicUsernames.size} из 3") },
+-                            ) { Text("Управление юзернеймами") }
+-                        })
+-                    })
+-                    person.portraitDetails?.let { PortraitDetailsButton(it) }
+-                } else {
+-                    ActionPill(
+-                        icon = UiR.drawable.ic_chat,
+-                        label = if (person.blockedByMe) "Открыть историю чата" else "Написать",
+-                        onClick = { onChat(person.id.toLong()) },
+-                        modifier = Modifier.fillMaxWidth(),
+-                        primary = true,
+-                    )
+-                    val lastSeen = person.lastSeen?.takeIf { it > 0 }
+-                    val status = when {
+-                        person.online == true -> "В сети"
+-                        person.online == null -> "Статус скрыт"
+-                        lastSeen != null -> {
+-                            val time = java.text.DateFormat.getDateTimeInstance(
+-                                java.text.DateFormat.SHORT, java.text.DateFormat.SHORT,
+-                            ).format(java.util.Date(lastSeen.toLong() * 1000L))
+-                            "Последний визит: $time"
+-                        }
+-                        else -> "Не в сети"
++                ProfileGroup(title = "Информация", rows = buildList {
++                    add(profileIdRow(person.id.toLong()))
++                    person.publicUsernames.forEach { username ->
++                        add(ProfileRow("username:$username") { shapes -> ProfileUsernameRow(username, shapes) })
+                     }
+-                    ProfileGroup(title = "Информация", rows = buildList {
+-                        person.publicUsernames.forEach { username ->
+-                            add(ProfileRow("username:$username") { shapes -> ProfileUsernameRow(username, shapes) })
+-                        }
+-                        add(ProfileRow("status") { shapes ->
+-                            SegmentedListItem(shapes = shapes, colors = profileRowColors(),
+-                                supportingContent = { Text("Статус") }) { Text(status) }
+-                        })
+-                        add(profileIdRow(person.id.toLong()))
+-                        add(ProfileRow("block") { shapes ->
+-                            SegmentedListItem(
+-                                shapes = shapes, colors = profileRowColors(MaterialTheme.colorScheme.error),
+-                                enabled = !busy,
+-                                onClick = {
+-                                    if (person.blockedByMe) run { onSaved(relay.setProfileBlocked(person.id.toLong(), false)) }
+-                                    else blockConfirm = true
+-                                },
+-                            ) { Text(if (person.blockedByMe) "Разблокировать" else "Заблокировать") }
+-                        })
++                    add(ProfileRow("manage_usernames") { shapes ->
++                        SegmentedListItem(
++                            onClick = { usernamesOpen = true }, enabled = !busy, shapes = shapes, colors = profileRowColors(),
++                            supportingContent = { Text("${person.publicUsernames.size} из 3") },
++                        ) { Text("Управление юзернеймами") }
+                     })
+-                    person.portraitDetails?.let { PortraitDetailsButton(it) }
+-                    if (onOpenMedia != null && onOpenMessage != null) {
+-                        YechatProfileSharedMedia(onOpenMedia = onOpenMedia, onOpenMessage = onOpenMessage)
+-                    }
+-                }
++                })
++                person.portraitDetails?.let { PortraitDetailsButton(it) }
+             }
+         }
+     }
+@@ -693,19 +707,7 @@ private fun ProfileCardScreen(
+             dismissButton = { TextButton(onClick = ::dismiss) { Text("Отмена") } },
+         )
+     }
+-    if (blockConfirm) {
+-        ConfirmationDialog(
+-            title = "Заблокировать @${person.username}?",
+-            text = "Вы больше не сможете писать и звонить друг другу. История чата останется.",
+-            confirm = "Заблокировать",
+-            icon = UiR.drawable.ic_person_off_filled,
+-            onDismiss = { blockConfirm = false },
+-            onConfirm = {
+-                blockConfirm = false
+-                run { onSaved(relay.setProfileBlocked(person.id.toLong(), true)) }
+-            },
+-        )
+-    }
++
+ }
+ 
+ @Composable
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ProfileNavigation.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ProfileNavigation.kt
+index 4963446..9f1da9c 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ProfileNavigation.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ProfileNavigation.kt
+@@ -1,6 +1,16 @@
+ package dev.kyralabs.pingogram.navigation
+ 
+ import androidx.compose.runtime.State
++import dev.kyralabs.pingogram.feature.profile.ui.PeerNavigation
++import dev.kyralabs.pingogram.feature.contacts.navigation.navigateToEditContact
++import dev.kyralabs.pingogram.feature.settings.navigation.navigateToChatWallpaper
++import dev.kyralabs.pingogram.feature.chat.navigation.navigateToChatExport
++import dev.kyralabs.pingogram.core.ui.transition.AvatarTransformKey
++import dev.kyralabs.pingogram.core.ui.transition.ProvideNavAnimatedVisibilityScope
++import dev.kyralabs.pingogram.core.ui.transition.avatarTransformTarget
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.ui.Modifier
+ import androidx.navigation.NavDestination.Companion.hasRoute
+ import androidx.navigation.NavGraphBuilder
+ import androidx.navigation.NavHostController
+@@ -27,16 +37,24 @@ internal fun NavGraphBuilder.profile(
+ ) {
+     composable<ProfileRoute> { entry ->
+         val userId = entry.toRoute<ProfileRoute>().userId
+-        MainProfileCardRoute(
+-            userId = userId.takeIf { it > 0 },
+-            onBack = { navController.popBackStack() },
+-            onChat = { navController.openChatFromProfile(it, besideList.value) },
+-            editImmediately = userId == 0L,
+-            onOpenMedia = { chatId, messageId -> navController.navigateToMediaViewer(chatId, messageId) },
+-            onOpenMessage = { chatId, messageId ->
++        val nav = PeerNavigation(
++            back = { navController.popBackStack() },
++            chat = { navController.openChatFromProfile(it, besideList.value) },
++            media = { chatId, messageId -> navController.navigateToMediaViewer(chatId, messageId) },
++            message = { chatId, messageId ->
+                 navController.navigateToChat(chatId, messageId, inPane = besideList.value)
+             },
++            contact = navController::navigateToEditContact,
++            export = navController::navigateToChatExport,
++            wallpaper = navController::navigateToChatWallpaper,
++            stories = profileStories(navController),
+         )
++        ProvideNavAnimatedVisibilityScope(this) {
++            val modifier = if (userId > 0) Modifier.avatarTransformTarget(AvatarTransformKey.profile(userId)) else Modifier
++            Box(modifier.fillMaxSize()) {
++                MainProfileCardRoute(userId.takeIf { it > 0 }, nav, editImmediately = userId == 0L)
++            }
++        }
+     }
+ }
+ 
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/ChatsExtraPane.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/ChatsExtraPane.kt
+index d6a5bd8..f235be4 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/ChatsExtraPane.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/ChatsExtraPane.kt
+@@ -26,7 +26,10 @@ import dev.kyralabs.pingogram.feature.chat.navigation.navigateToChatExport
+ import dev.kyralabs.pingogram.feature.chats.navigation.addMembersScreen
+ import dev.kyralabs.pingogram.feature.profile.navigation.chatInfoScreens
+ import dev.kyralabs.pingogram.feature.profile.navigation.popBackStackAfterGroupChange
+-import dev.kyralabs.pingogram.feature.profile.navigation.profileScreen
++import dev.kyralabs.pingogram.feature.profile.ui.PeerNavigation
++import dev.kyralabs.pingogram.navigation.MainProfileCardRoute
++import androidx.navigation.compose.composable
++import androidx.navigation.toRoute
+ import dev.kyralabs.pingogram.feature.settings.navigation.chatWallpaperScreen
+ import dev.kyralabs.pingogram.feature.settings.navigation.navigateToChatWallpaper
+ 
+@@ -105,18 +108,18 @@ private fun ExtraPaneNavHost(
+         predictivePopEnterTransition = { predictiveBackPopEnter() },
+         predictivePopExitTransition = { predictiveBackPopExit(motionScheme) },
+     ) {
+-        profileScreen(
+-            onBack = back,
+-            onOpenChat = navigation.onOpenChat,
+-            onOpenProfile = openProfile,
+-            onOpenMedia = navigation.onOpenMedia,
+-            onOpenMessage = navigation.onOpenMessage,
+-            onEditContact = navigation.onEditContact,
+-            onExportChat = { chatId -> navController.navigateToChatExport(chatId) },
+-            onChatWallpaper = { chatId -> navController.navigateToChatWallpaper(chatId) },
+-            onChatDeleted = navigation.onLeft,
+-            onOpenMiniApp = navigation.onOpenMiniApp,
+-        )
++        composable<ProfileRoute> { entry ->
++            val id = entry.toRoute<ProfileRoute>().userId
++            MainProfileCardRoute(
++                id.takeIf { it > 0 },
++                PeerNavigation(
++                    back, navigation.onOpenChat, navigation.onOpenMedia, navigation.onOpenMessage,
++                    navigation.onEditContact, navController::navigateToChatExport,
++                    navController::navigateToChatWallpaper, null,
++                ),
++                editImmediately = id == 0L,
++            )
++        }
+         chatInfoScreens(
+             onOpen = { route -> navController.navigate(route) { launchSingleTop = true } },
+             onBack = back,
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/PeerStatusTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/PeerStatusTest.kt
+new file mode 100644
+index 0000000..b31df62
+--- /dev/null
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/PeerStatusTest.kt
+@@ -0,0 +1,27 @@
++package dev.kyralabs.pingogram.navigation
++
++import dev.kyralabs.pingogram.core.tdlib.main.Person
++import org.junit.Assert.*
++import org.junit.Test
++
++class PeerStatusTest {
++    private val hidden = Person(
++        "private_login", 345, "", null, false, false, false, false,
++        lastSeen = 1234567, publicUsernames = emptyList(), canonicalUsernameHidden = true,
++    )
++
++    @Test fun hiddenIdentityDoesNotLeakInTitleOrPresence() {
++        assertEquals("Статус скрыт", peerStatus(hidden))
++        assertEquals("Пользователь #345", hidden.title)
++        assertEquals("", hidden.publicUsername)
++        assertEquals("id-345", hidden.mediaIdentifier)
++    }
++
++    @Test fun publicAliasAndStatus() {
++        val alias = hidden.copy(publicUsernames = listOf("nord"), online = true)
++        assertEquals("@nord", alias.title)
++        assertEquals("В сети", peerStatus(alias))
++        assertEquals("Не в сети", peerStatus(alias.copy(online = false, lastSeen = null)))
++        assertTrue(peerStatus(alias.copy(online = false)).startsWith("Последний визит "))
++    }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+index 637c86c..1b2a60c 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+@@ -121,7 +121,8 @@ data class Person(val username: String, val id: Int, val nickname: String, val o
+                 v.optInt("name_font").coerceIn(0, 2), v.optInt("username_font").coerceIn(0, 2),
+                 v.optInt("username_contrast").coerceIn(0, 2),
+             ),
+-            publicUsernames = v.optJSONArray("usernames").readPublicUsernames(v.getString("username")),
++            publicUsernames = v.optJSONArray("usernames").readPublicUsernames(v.getString("username"))
++                .filterNot { v.optBoolean("canonical_username_hidden") && it == v.getString("username") },
+             appearanceHint = UsernameAppearanceHint.read(v.optJSONObject("username_appearance")),
+             appearanceSources = v.optJSONArray("username_appearance_sources")?.let { values ->
+                 (0 until values.length().coerceAtMost(3)).mapNotNull { UsernameAppearanceHint.read(values.optJSONObject(it)) }
+@@ -270,6 +271,9 @@ internal data class AccountView(
+     val chatDetails: ChatDetails? = null, val chatStateAvailable: Boolean = false,
+     val folders: MainFolders = MainFolders(), val foldersAvailable: Boolean = false,
+     val drafts: Map<String, MainDraft> = emptyMap(),
++    // A profile may be muted before the first message creates a conversation.
++    val peerMuteUntil: Map<String, Long> = emptyMap(),
++    val unmutedPeers: Set<String> = emptySet(),
+ )
+ class Enrollment internal constructor(
+     internal val ticket: String,
+@@ -2030,6 +2034,9 @@ internal class MainClient(private val context: Context, slot: Int) {
+         return AccountView(me,chats,history,people,recentPeople,
+             chatDetails.takeIf { chatStateOwner == name }, chatStateAvailable && chatStateOwner == name,
+             account.optJSONObject("chat_folders")?.let { runCatching { MainFolders.read(it) }.getOrNull() } ?: MainFolders(),
+-            foldersAvailable && folderOwner == name, drafts)
++            foldersAvailable && folderOwner == name, drafts,
++            account.node("chat_mutes").let { values -> values.keys().asSequence().associateWith { values.optLong(it) } },
++            account.node("notify_overrides").let { values -> values.keys().asSequence().filter { values.optBoolean(it) }.toSet() },
++        )
+     }
+ }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+index 1a58c79..f7b577e 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+@@ -300,7 +300,8 @@ class MainRelayClient internal constructor(
+         val own = userId == null || userId == me.id.toLong()
+         val person = if (own) relay.updateSelf().me else relay.readProfile(requireNotNull(userId))
+         relay.restore()?.let { publish(it) }
+-        cardData(person, own)
++        val visible = if (own) person else snapshot?.people?.get(person.username)?.takeIf { it.id == person.id } ?: person
++        cardData(visible, own)
+     }
+ 
+     suspend fun checkPublicUsername(username: String): Boolean {
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
+index f08c562..5183042 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayModels.kt
+@@ -49,10 +49,11 @@ internal fun AccountView.chatFor(id: Long, handle: String, chat: Conversation?,
+         TdApi.ChatPhotoInfo(file, file, null, false, false)
+     }
+     notificationSettings = TdApi.ChatNotificationSettings().apply {
+-        useDefaultMuteFor = !((chat?.muteUntil ?: 0L) > System.currentTimeMillis() / 1000 || chat?.explicitlyUnmuted == true)
++        val until = chat?.muteUntil ?: peerMuteUntil[handle] ?: 0L
++        useDefaultMuteFor = !(until > System.currentTimeMillis() / 1000 || chat?.explicitlyUnmuted == true || handle in unmutedPeers)
+         useDefaultShowPreview = true
+         useDefaultSound = true
+-        muteFor = ((chat?.muteUntil ?: 0L) - System.currentTimeMillis() / 1000)
++        muteFor = (until - System.currentTimeMillis() / 1000)
+             .coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
+     }
+     permissions = TdApi.ChatPermissions().apply {
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileSections.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileSections.kt
+index 5776b47..dc87bcf 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileSections.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileSections.kt
+@@ -183,7 +183,10 @@ internal fun ProfileInfoGroup(
+ ) {
+     val rows = mutableListOf<ProfileRow>()
+     info.usernames.forEach { username ->
+-        rows += ProfileRow("username:$username") { UsernameRow(username, it, onEvent) }
++        rows += ProfileRow("username:$username") {
++            val peer = LocalPeerPresentation.current
++            UsernameRow(username, it, onEvent, if (peer != null && username == info.usernames.first()) peer.coloredName else null)
++        }
+     }
+     info.phoneNumber?.let { phone -> rows += ProfileRow("phone") { PhoneRow(phone, it, onEvent) } }
+     info.phoneHiddenBy?.let { name -> rows += ProfileRow("phone") { HiddenPhoneRow(name, it) } }
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
+index c1787bb..8759001 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
+@@ -1,5 +1,7 @@
+ package dev.kyralabs.pingogram.feature.profile.ui
+ 
++import androidx.compose.foundation.Image
++import androidx.compose.foundation.clickable
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Column
+@@ -242,13 +244,27 @@ private fun ProfileAvatar(
+     val size = MaterialTheme.sizes.avatarProfile
+     val start = header.avatarShape.rememberPolygon(size)
+     val shape = rememberMorphShape(start, MaterialShapes.Cookie9Sided, morphed = collapsing)
++    val peer = LocalPeerPresentation.current
++    val portrait = peer?.portrait
++    val avatarModifier = Modifier.size(size).clip(shape).then(
++        if (peer != null) Modifier.clickable(onClick = peer.openCard) else Modifier,
++    )
++    if (portrait != null) {
++        Image(
++            bitmap = portrait,
++            contentDescription = stringResource(R.string.profile_photo_description, name),
++            modifier = avatarModifier,
++            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
++        )
++        return
++    }
+     Avatar(
+         photo = header.photo,
+         name = name,
+         id = header.userId,
+         size = size,
+         shape = header.avatarShape,
+-        modifier = Modifier.clip(shape),
++        modifier = avatarModifier,
+         placeholderIcon = header.placeholderIcon,
+         contentDescription = stringResource(R.string.profile_photo_description, name),
+     )
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBarActions.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBarActions.kt
+index 77f5d00..4fa9c51 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBarActions.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBarActions.kt
+@@ -58,7 +58,8 @@ internal fun ProfileTopBarActions(
+             }
+         }
+     }
+-    if (actions.canStartSecretChat) MoreOptions(actions, onEvent)
++    val peer = LocalPeerPresentation.current
++    if (peer != null) PeerOptions(peer, onEvent) else if (actions.canStartSecretChat) MoreOptions(actions, onEvent)
+ }
+ 
+ /** "More options" (⋮) and its menu: "Secret chat", waiting while one is being started. */
+@@ -92,3 +93,40 @@ private fun MoreOptions(
+         }
+     }
+ }
++
++@OptIn(ExperimentalMaterial3ExpressiveApi::class)
++@Composable
++private fun PeerOptions(peer: PeerPresentation, onEvent: (ProfileEvent) -> Unit) {
++    var open by rememberSaveable { mutableStateOf(false) }
++    val username = peer.usernames.firstOrNull()
++    val count = if (username == null) 2 else 3
++    Box {
++        IconButton(onClick = { open = true }, shapes = IconButtonDefaults.shapes()) {
++            Icon(painterResource(UiR.drawable.ic_more_vert), stringResource(R.string.profile_more_options))
++        }
++        DropdownMenuPopup(expanded = open, onDismissRequest = { open = false }) {
++            DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 0, count = 1)) {
++                DropdownMenuItem(
++                    onClick = { open = false; peer.openCard() },
++                    text = { Text("Карточка профиля") },
++                    leadingIcon = { Icon(painterResource(UiR.drawable.ic_person_filled), null) },
++                    shape = MenuDefaults.itemShape(0, count).shape,
++                )
++                DropdownMenuItem(
++                    onClick = { open = false; onEvent(ProfileEvent.CopyId) },
++                    text = { Text("Скопировать ID") },
++                    leadingIcon = { Icon(painterResource(UiR.drawable.ic_content_copy), null) },
++                    shape = MenuDefaults.itemShape(1, count).shape,
++                )
++                if (username != null) {
++                    DropdownMenuItem(
++                        onClick = { open = false; onEvent(ProfileEvent.ShareUsername(username)) },
++                        text = { Text("Поделиться профилем") },
++                        leadingIcon = { Icon(painterResource(UiR.drawable.ic_share), null) },
++                        shape = MenuDefaults.itemShape(2, count).shape,
++                    )
++                }
++            }
++        }
++    }
++}
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileViewModel.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileViewModel.kt
+index 725eebb..7c2d1c7 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileViewModel.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileViewModel.kt
+@@ -316,7 +316,10 @@ class ProfileViewModel internal constructor(
+ 
+             is ProfileEvent.ShareUsername -> {
+                 effectChannel.trySend(
+-                    ProfileEffect.Share("https://t.me/${event.username}"),
++                    ProfileEffect.Share(
++                        dev.kyralabs.pingogram.core.domain.model.YeChatProfileLinks.create(userId, event.username)
++                            ?: "@${event.username}",
++                    ),
+                 )
+             }
+ 
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YeChatPeerProfile.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YeChatPeerProfile.kt
+new file mode 100644
+index 0000000..b33b4b6
+--- /dev/null
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YeChatPeerProfile.kt
+@@ -0,0 +1,132 @@
++package dev.kyralabs.pingogram.feature.profile.ui
++
++import androidx.compose.foundation.lazy.grid.rememberLazyGridState
++import androidx.compose.material3.SnackbarHostState
++import androidx.compose.runtime.*
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.ui.graphics.ImageBitmap
++import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import dev.kyralabs.pingogram.core.ui.link.rememberAppUriHandler
++import dev.kyralabs.pingogram.core.ui.text.UiText
++import dev.kyralabs.pingogram.core.ui.theme.SenderHues
++import dev.kyralabs.pingogram.feature.profile.notes.ChatNoteDialog
++import dev.kyralabs.pingogram.feature.profile.notes.ChatNoteSlot
++import dev.kyralabs.pingogram.feature.profile.notes.ChatNoteViewModel
++import kotlinx.collections.immutable.toImmutableList
++
++/** Only public fields from the authenticated profile response. Never fall back to a login handle. */
++class PeerPresentation(
++    val id: Long,
++    val name: String,
++    val status: String,
++    val online: Boolean,
++    val usernames: List<String>,
++    val portrait: ImageBitmap?,
++    val blocked: Boolean,
++    val changingBlock: Boolean,
++    val contact: Boolean,
++    val openCard: () -> Unit,
++    val coloredName: (@Composable () -> Unit)?,
++)
++
++internal val LocalPeerPresentation = staticCompositionLocalOf<PeerPresentation?> { null }
++
++class PeerNavigation(
++    val back: () -> Unit,
++    val chat: (Long) -> Unit,
++    val media: (Long, Long) -> Unit,
++    val message: (Long, Long) -> Unit,
++    val contact: (Long) -> Unit,
++    val export: (Long) -> Unit,
++    val wallpaper: (Long) -> Unit,
++    val stories: ProfileStoriesSlot?,
++)
++
++@Composable
++fun YeChatPeerRoute(
++    peer: PeerPresentation,
++    nav: PeerNavigation,
++    bar: SnackbarHostState,
++    block: (Boolean) -> Unit,
++) {
++    val model: ProfileViewModel = hiltViewModel()
++    val noteModel: ChatNoteViewModel = hiltViewModel()
++    val state by model.uiState.collectAsStateWithLifecycle()
++    val media by model.media.collectAsStateWithLifecycle()
++    val notes by noteModel.state.collectAsStateWithLifecycle()
++    val live = (state as? ProfileUiState.Content)?.takeIf { it.header.userId == peer.id }
++    LaunchedEffect(peer.id) { noteModel.open(peer.id) }
++    ProfileEffects(model.effects, bar, nav.chat, {})
++    YeChatPeerPage(
++        peer, nav, bar, media, ChatNoteSlot(notes, noteModel::onEvent),
++        live?.actions?.isMuted, live?.actions?.exportChatId == peer.id,
++        live?.actions?.contact ?: if (peer.contact) ContactAction.Edit else ContactAction.Add,
++        block, model::onEvent, model::onMediaEvent,
++    )
++    notes.editor?.let { ChatNoteDialog(it, noteModel::onEvent) }
++}
++
++/** Reuse the full profile grid, collapsing app bar, adaptive panes and the native media pager. */
++@Composable
++internal fun YeChatPeerPage(
++    peer: PeerPresentation,
++    nav: PeerNavigation,
++    bar: SnackbarHostState,
++    media: SharedMediaUiState,
++    notes: ChatNoteSlot,
++    muted: Boolean?,
++    allowExport: Boolean,
++    contactAction: ContactAction,
++    block: (Boolean) -> Unit,
++    event: (ProfileEvent) -> Unit,
++    mediaEvent: (SharedMediaEvent) -> Unit,
++) {
++    val id = peer.id
++    var confirming by rememberSaveable(id) { mutableStateOf(false) }
++    val displayName = notes.state.name.takeIf { notes.state.shown && it.isNotBlank() } ?: peer.name
++    val header = ProfileHeader(
++        userId = id,
++        name = UiText.Plain(displayName),
++        photo = null,
++        status = UiText.Plain(peer.status),
++        isOnline = peer.online,
++        profileColor = SenderHues.indexOf(-1, id),
++    )
++    val content = ProfileUiState.Content(
++        header = header,
++        info = ProfileInfo(usernames = peer.usernames.toImmutableList(), id = id),
++        actions = ProfileActions(
++            canMessage = true, isMuted = muted,
++            contact = contactAction,
++            isBlocked = peer.blocked, isChangingBlock = peer.changingBlock,
++            blockName = displayName,
++        ),
++        dialog = if (confirming) ProfileDialog.Block(header.name) else null,
++    )
++    val handler: (ProfileEvent) -> Unit = {
++        when (it) {
++            ProfileEvent.SendMessage -> nav.chat(id)
++            ProfileEvent.Block -> confirming = true
++            ProfileEvent.ConfirmBlock -> { confirming = false; block(true) }
++            ProfileEvent.Unblock -> block(false)
++            ProfileEvent.DismissDialog -> confirming = false
++            else -> event(it)
++        }
++    }
++    val grid = rememberLazyGridState()
++    val urls = rememberAppUriHandler()
++    val actions = SharedMediaActions(nav.media, nav.message) { url -> runCatching { urls.openUri(url) } }
++    val visible = media.takeIf { it.chatId == id } ?: SharedMediaUiState()
++    CompositionLocalProvider(LocalPeerPresentation provides peer) {
++        ProfileScreen(
++            state = content, media = visible, onEvent = handler, onMediaEvent = mediaEvent,
++            onBack = nav.back, mediaActions = actions,
++            onEditContact = { nav.contact(id) },
++            onExportChat = if (allowExport) ({ nav.export(id) }) else null,
++            onChatWallpaper = { nav.wallpaper(id) },
++            snackbarHostState = bar, gridState = grid, stories = nav.stories, notes = notes,
++        )
++        ProfileDialogs(content.dialog, handler)
++    }
++}
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YechatProfileSharedMedia.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YechatProfileSharedMedia.kt
+deleted file mode 100644
+index f237acc..0000000
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YechatProfileSharedMedia.kt
++++ /dev/null
+@@ -1,66 +0,0 @@
+-package dev.kyralabs.pingogram.feature.profile.ui
+-
+-import androidx.compose.foundation.layout.BoxWithConstraints
+-import androidx.compose.foundation.layout.fillMaxWidth
+-import androidx.compose.foundation.layout.heightIn
+-import androidx.compose.foundation.lazy.grid.GridCells
+-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+-import androidx.compose.material3.MaterialTheme
+-import androidx.compose.material3.Text
+-import androidx.compose.runtime.Composable
+-import androidx.compose.runtime.getValue
+-import androidx.compose.runtime.remember
+-import androidx.compose.runtime.rememberUpdatedState
+-import androidx.compose.ui.Modifier
+-import androidx.compose.ui.platform.LocalDensity
+-import androidx.compose.ui.res.stringResource
+-import androidx.compose.ui.unit.dp
+-import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+-import androidx.lifecycle.compose.collectAsStateWithLifecycle
+-import dev.kyralabs.pingogram.core.ui.component.rememberItemMotion
+-import dev.kyralabs.pingogram.core.ui.link.rememberAppUriHandler
+-import dev.kyralabs.pingogram.core.ui.theme.sizes
+-import dev.kyralabs.pingogram.feature.profile.R
+-
+-/** Uses the original profile's typed media tabs for the viewer's own private conversation. */
+-@Composable
+-fun YechatProfileSharedMedia(
+-    onOpenMedia: (chatId: Long, messageId: Long) -> Unit,
+-    onOpenMessage: (chatId: Long, messageId: Long) -> Unit,
+-) {
+-    val viewModel: ProfileViewModel = hiltViewModel()
+-    // Observing the profile starts the existing private-chat lookup that loads the shared media.
+-    val profile by viewModel.uiState.collectAsStateWithLifecycle()
+-    val media by viewModel.media.collectAsStateWithLifecycle()
+-    if (profile !is ProfileUiState.Content || media.chatId == null) return
+-
+-    val grid = rememberLazyGridState()
+-    val uriHandler = rememberAppUriHandler()
+-    val openMedia by rememberUpdatedState(onOpenMedia)
+-    val openMessage by rememberUpdatedState(onOpenMessage)
+-    val actions = remember(uriHandler) {
+-        SharedMediaActions(
+-            onOpenMedia = { id, message -> openMedia(id, message) },
+-            onOpenMessage = { id, message -> openMessage(id, message) },
+-            onOpenUrl = { url -> runCatching { uriHandler.openUri(url) } },
+-        )
+-    }
+-    val onEvent = viewModel::onMediaEvent
+-    SharedMediaLoadMoreEffect(grid, media, onEvent)
+-    Text(stringResource(R.string.profile_section_media), style = MaterialTheme.typography.titleMedium)
+-    val cell = MaterialTheme.sizes.sharedMediaCell
+-    BoxWithConstraints(Modifier.fillMaxWidth()) {
+-        val columns = (maxWidth / cell).toInt().coerceAtLeast(1)
+-        val cellSizePx = with(LocalDensity.current) { (maxWidth / columns).roundToPx() }
+-        val motion = rememberItemMotion()
+-        // The profile card is in a scrolling column, so the nested lazy grid needs a finite viewport.
+-        LazyVerticalGrid(
+-            columns = GridCells.Fixed(columns),
+-            modifier = Modifier.fillMaxWidth().heightIn(max = 460.dp),
+-            state = grid,
+-        ) {
+-            sharedMediaItems(media, onEvent, actions, cellSizePx, 0.dp, motion)
+-        }
+-    }
+-}
+diff --git a/feature/profile/src/main/res/values-ru/yechat_translation.xml b/feature/profile/src/main/res/values-ru/yechat_translation.xml
+index fcd3f6b..427c1c4 100644
+--- a/feature/profile/src/main/res/values-ru/yechat_translation.xml
++++ b/feature/profile/src/main/res/values-ru/yechat_translation.xml
+@@ -12,15 +12,15 @@
+     <string name="profile_badge_scam">обман</string>
+     <string name="profile_badge_fake">фальшивка</string>
+     <string name="profile_badge_verified">проверенный</string>
+-    <string name="profile_action_message">Послание</string>
++    <string name="profile_action_message">Написать</string>
+     <string name="profile_action_saved_messages">Избранное</string>
+     <string name="profile_action_mute">Отключить звук</string>
+     <string name="profile_action_unmute">Включить звук</string>
+     <string name="profile_action_secret_chat">Секретный чат</string>
+-    <string name="profile_more_options">Больше вариантов</string>
++    <string name="profile_more_options">Другие действия</string>
+     <string name="profile_section_photos">Фотографии</string>
+     <string name="profile_photo_position">Фото профиля %1$d из %2$d</string>
+-    <string name="profile_section_info">Инфо</string>
++    <string name="profile_section_info">Информация</string>
+     <string name="profile_bio">Био</string>
+     <string name="profile_bot_about">О нас</string>
+     <string name="profile_username">Имя пользователя</string>
+@@ -45,27 +45,27 @@
+     </plurals>
+     <string name="profile_note_cancel">Отмена</string>
+     <string name="profile_note_save">Спасти</string>
+-    <string name="profile_share_username">Ссылка на ссылку</string>
++    <string name="profile_share_username">Поделиться профилем</string>
+     <string name="profile_copy_phone">Копии номера телефона</string>
+-    <string name="profile_copy">Копия</string>
++    <string name="profile_copy">Скопировать</string>
+     <string name="profile_call">Звони.</string>
+     <string name="profile_shared_media_open">Открыть</string>
+-    <string name="profile_copy_label">Копирован из yeчат</string>
++    <string name="profile_copy_label">Скопировано из уечата</string>
+     <string name="profile_username_copied">Имя пользователя скопировано</string>
+     <string name="profile_phone_copied">Телефонный номер скопирован</string>
+     <string name="profile_id">ID</string>
+-    <string name="profile_id_copied">ID копировался</string>
++    <string name="profile_id_copied">ID скопирован</string>
+     <string name="profile_bio_copied">Копирован</string>
+     <string name="profile_no_dialer">Ни одно приложение на этом устройстве не может совершать звонки.</string>
+     <string name="profile_mini_apps_off">Мини-приложения выключены</string>
+     <string name="profile_mini_apps_settings">Настройки</string>
+     <string name="profile_mini_apps_webview_outdated">Обновление Android System WebView для открытия мини-приложений</string>
+     <string name="profile_mini_apps_update_webview">Обновление</string>
+-    <string name="profile_share_title">Ссылка на ссылку</string>
+-    <string name="profile_section_more">Больше</string>
++    <string name="profile_share_title">Поделиться профилем</string>
++    <string name="profile_section_more">Ещё</string>
+     <string name="profile_add_contact">Добавить в контакты</string>
+     <string name="profile_edit_contact">Редактировать контакт</string>
+-    <string name="profile_block_person">блокировать %1$s</string>
++    <string name="profile_block_person">Заблокировать %1$s</string>
+     <string name="profile_unblock_person">Разблокировать %1$s</string>
+     <string name="profile_block_bot">Стоп и блокировать бота</string>
+     <string name="profile_report">Доклад</string>
+@@ -78,11 +78,11 @@
+     <string name="profile_stranger_block">блокировать</string>
+     <string name="profile_stranger_add_contact">Добавить контакт</string>
+     <string name="profile_phone_hidden">Скрытый %1$sнастройки конфиденциальности</string>
+-    <string name="profile_export_chat">Экспортный чат</string>
++    <string name="profile_export_chat">Экспорт чата</string>
+     <string name="profile_chat_wallpaper">Обои для этого чата</string>
+-    <string name="profile_block_title">блокировать %1$s?</string>
+-    <string name="profile_block_text">Они не смогут отправлять вам сообщения или звонить вам, и не увидят, когда вы в последний раз были онлайн или ваши фотографии профиля.</string>
+-    <string name="profile_block_confirm">блокировать</string>
++    <string name="profile_block_title">Заблокировать %1$s?</string>
++    <string name="profile_block_text">Вы больше не сможете писать и звонить друг другу. История чата сохранится.</string>
++    <string name="profile_block_confirm">Заблокировать</string>
+     <string name="profile_dialog_dismiss">Отмена</string>
+     <string name="profile_sharing">Обмен</string>
+     <string name="profile_sharing_disabled">Сообщения в этом чате не могут быть переадресованы, скопированы или сохранены.</string>
+@@ -101,20 +101,20 @@
+     <string name="profile_report_needs_messages">Чтобы сообщить об этой учетной записи, выберите их сообщения в чате и сообщите о них.</string>
+     <string name="profile_section_media">Общие медиа</string>
+     <string name="profile_stories">Истории</string>
+-    <string name="profile_media_photos">Фотографии и видео</string>
++    <string name="profile_media_photos">Фото и видео</string>
+     <string name="profile_media_files">Файлы</string>
+     <string name="profile_media_links">Ссылки</string>
+-    <string name="profile_media_voice">Голос</string>
++    <string name="profile_media_voice">Голосовые</string>
+     <string name="profile_media_music">Музыка</string>
+     <string name="profile_media_gifs">ГИФы</string>
+     <string name="profile_media_loading">Загрузка общих медиа</string>
+-    <string name="profile_media_empty_photos">Никаких фотографий или видео</string>
++    <string name="profile_media_empty_photos">Нет фото и видео</string>
+     <string name="profile_media_empty_files">Нет файлов</string>
+-    <string name="profile_media_empty_links">Никаких ссылок</string>
++    <string name="profile_media_empty_links">Нет ссылок</string>
+     <string name="profile_media_empty_voice">Нет голосовых сообщений</string>
+     <string name="profile_media_empty_music">Нет музыки</string>
+     <string name="profile_media_empty_gifs">Никаких GIF</string>
+-    <string name="profile_media_empty_body">То, чем вы делитесь в чате с ними, показано здесь.</string>
++    <string name="profile_media_empty_body">Здесь появятся материалы из вашего чата.</string>
+     <string name="profile_media_error">Не удалось загрузить общие медиа</string>
+     <string name="profile_media_photo">Фото, %1$s</string>
+     <string name="profile_media_video">Видео, %2$s, %1$s</string>
+@@ -506,7 +506,7 @@
+     <string name="profile_action_share">Доля</string>
+     <string name="profile_action_open_app">Открытое приложение</string>
+     <string name="profile_action_open_app_description">Открытое приложение, %1$s</string>
+-    <string name="profile_action_call">Звони.</string>
++    <string name="profile_action_call">Позвонить</string>
+     <string name="profile_action_delete_chat">Удалить чат</string>
+     <string name="profile_delete_chat_title">Удалить этот чат?</string>
+     <string name="profile_delete_chat_text">Сообщения удаляются для вас. Это не может быть отменено.</string>
+@@ -734,11 +734,11 @@
+     <string name="chat_note_section">На этом телефоне</string>
+     <string name="chat_note_name">Имя на этом телефоне</string>
+     <string name="chat_note_name_add">Добавить имя</string>
+-    <string name="chat_note_note">Замечание</string>
+-    <string name="chat_note_note_add">Добавить записку</string>
+-    <string name="chat_note_edit">Редактировать имя и записку</string>
+-    <string name="chat_note_title">Название и примечание</string>
++    <string name="chat_note_note">Заметка</string>
++    <string name="chat_note_note_add">Добавить заметку</string>
++    <string name="chat_note_edit">Изменить имя и заметку</string>
++    <string name="chat_note_title">Имя и заметка</string>
+     <string name="chat_note_text">Заметки хранятся на этом телефоне и в резервных копиях.</string>
+-    <string name="chat_note_failed">Не смог спастись.Попробуй еще раз.</string>
++    <string name="chat_note_failed">Не удалось сохранить. Повторите попытку.</string>
+     <string name="chat_note_counter">%1$d / %2$d</string>
+ </resources>
+diff --git a/feature/profile/src/test/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileViewModelTest.kt b/feature/profile/src/test/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileViewModelTest.kt
+index f42f712..cf85df2 100644
+--- a/feature/profile/src/test/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileViewModelTest.kt
++++ b/feature/profile/src/test/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileViewModelTest.kt
+@@ -611,8 +611,8 @@ class ProfileViewModelTest {
+     @Test
+     fun `usernames and the phone number are copied, shared and dialed`() =
+         runTest {
+-            answerProfile()
+-            val viewModel = viewModel()
++            answerProfile(user = ada.also { it.id = 345L })
++            val viewModel = viewModel(userId = 345L)
+             val effects = effectsOf(viewModel)
+ 
+             send(
+@@ -627,7 +627,7 @@ class ProfileViewModelTest {
+             assertEquals(
+                 listOf(
+                     ProfileEffect.CopyText("@ada", CopiedText.Username),
+-                    ProfileEffect.Share("https://t.me/ada"),
++                    ProfileEffect.Share("https://ye-chat.ru/profile/345/ada"),
+                     ProfileEffect.CopyText("+447700900123", CopiedText.Phone),
+                     ProfileEffect.Dial("+447700900123"),
+                     ProfileEffect.CopyText("Mathematician", CopiedText.Bio),
