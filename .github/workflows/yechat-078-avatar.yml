@@ -245,7 +245,10 @@ jobs:
               private void geometry()throws Exception{
                   android.graphics.Rect left=new android.graphics.Rect(),right=new android.graphics.Rect(),face=new android.graphics.Rect();
                   awaitLabel("Выбрать фото сервера").getBoundsInScreen(face);
-                  awaitLabel("Продолжить").getBoundsInScreen(right);
+                  android.view.accessibility.AccessibilityNodeInfo submit=awaitLabel("Продолжить");
+                  while(submit!=null&&!submit.isClickable()&&!"android.widget.Button".equals(String.valueOf(submit.getClassName())))submit=submit.getParent();
+                  check(submit!=null);
+                  submit.getBoundsInScreen(right);
                   field(getUiAutomation().getRootInActiveWindow()).getBoundsInScreen(left);
                   trace("Control geometry "+left+" "+right+" face "+face);
                   check(Math.abs(face.centerX()-(left.left+right.right)/2)<12);
@@ -260,9 +263,10 @@ jobs:
                       boolean old=app.getPackageManager().getPackageInfo(app.getPackageName(),0).versionName.equals("0.7.7");
                       if(old){
                           trace("Baseline sample default "+new android.graphics.BitmapFactory.Options().inSampleSize);
-                          pickPhoto("Добавить фото",uri);
+                          pickPhoto(" Добавить фото",uri);
                           shot("baseline");
-                          trace("Baseline failure visible "+(awaitLabel("Не удалось открыть фото")!=null));
+                          check(awaitLabel("Не удалось открыть фото")!=null);
+                          trace("Baseline failure visible");
                           return;
                       }
                       check(awaitLabel("Продолжить")!=null);
@@ -286,6 +290,14 @@ jobs:
                       try(FileOutputStream s=new FileOutputStream(new File(dir,"fixture.jpg"))){s.write(jpeg);}
                       trace("JPEG bytes "+jpeg.length);
                       if(!large){
+                          check(press("Изменить фото сервера"));
+                          Thread.sleep(1600);
+                          shot("picker");
+                          android.view.accessibility.AccessibilityNodeInfo root=getUiAutomation().getRootInActiveWindow();
+                          if(root!=null)trace("System picker package "+root.getPackageName());
+                          getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
+                          Thread.sleep(800);
+                          check(awaitLabel("Убрать фото")!=null);
                           android.graphics.Rect f=new android.graphics.Rect();
                           field(getUiAutomation().getRootInActiveWindow()).getBoundsInScreen(f);
                           tap(f.centerX(),f.centerY());
@@ -370,7 +382,7 @@ jobs:
             adb logcat -c
             timeout 125 adb shell am instrument -w ye.qa/ye.qa.StudioProbe | tee "$1.log"
             adb logcat -d -s StudioProbe AndroidRuntime | grep -E 'StudioProbe|FATAL|Caused by:|Exception|Error:|Community|CreateServer|RoomKt|SettingsComponents' | head -55 || true
-            for pic in baseline empty selected keyboard empty-large selected-large fixture; do
+            for pic in baseline empty selected picker keyboard empty-large selected-large fixture; do
               ext=png
               if [ "$pic" = fixture ]; then ext=jpg; fi
               if adb shell run-as "$pkg" ls "cache/preview/$pic.$ext" >/dev/null 2>&1; then
