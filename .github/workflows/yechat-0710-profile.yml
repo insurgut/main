@@ -305,6 +305,7 @@ jobs:
                       runOnMainSync(()->{
                           try{
                               android.content.res.Configuration config=new android.content.res.Configuration(activity.getResources().getConfiguration());
+                              config.setLocale(java.util.Locale.forLanguageTag("ru-RU"));
                               config.fontScale=wide?1.5f:1f;
                               Context configured=activity.createConfigurationContext(config);
                               Context base=new android.content.ContextWrapper(activity) {
@@ -369,6 +370,7 @@ jobs:
           adb shell dumpsys package "$pkg" | grep 'versionName=0.7.10'
           adb shell cmd uimode night yes
           sleep 2
+          adb shell cmd locale set-app-locales "$pkg" --locales ru-RU
           run_probe normal
           adb shell cmd uimode night no
           sleep 2
