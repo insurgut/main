@@ -1,0 +1,624 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+index 46b2562..8267f91 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+@@ -40,7 +40,6 @@ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.fillMaxSize
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.height
+-import androidx.compose.foundation.layout.offset
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.layout.safeDrawingPadding
+ import androidx.compose.foundation.layout.size
+@@ -84,7 +83,6 @@ import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+ import androidx.compose.foundation.layout.heightIn
+ import androidx.compose.ui.res.painterResource
+ import androidx.compose.ui.text.style.TextOverflow
+-import androidx.compose.ui.unit.IntOffset
+ import androidx.compose.ui.unit.dp
+ import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
+ import dev.kyralabs.pingogram.core.tdlib.main.ProfileLook
+@@ -106,8 +104,9 @@ import dev.kyralabs.pingogram.feature.profile.ui.PeerNavigation
+ import dev.kyralabs.pingogram.feature.profile.ui.PeerPresentation
+ import dev.kyralabs.pingogram.feature.profile.ui.YeChatPeerRoute
+ import androidx.compose.material3.SnackbarHostState
+-import androidx.compose.runtime.saveable.rememberSaveable
+-import androidx.compose.ui.window.Dialog
++import androidx.compose.ui.platform.LocalDensity
++import androidx.compose.ui.layout.layout
++import dev.kyralabs.pingogram.feature.profile.ui.profileArtworkHeight
+ import dev.kyralabs.pingogram.core.ui.R as UiR
+ import kotlin.math.roundToInt
+ import kotlinx.coroutines.CancellationException
+@@ -172,19 +171,10 @@ private fun LoadedProfile(
+     }
+     val person = data.person
+     val id = person.id.toLong()
+-    var artwork by rememberSaveable(id) { mutableStateOf(false) }
+     var changing by remember(id) { mutableStateOf(false) }
+     val scope = rememberCoroutineScope()
+     val bar = remember(id) { SnackbarHostState() }
+-    val peer = PeerPresentation(
+-        id, person.title, peerStatus(person), person.online == true, person.publicUsernames,
+-        data.avatar?.asImageBitmap(), person.blockedByMe, changing, person.localContact,
+-        openCard = { artwork = true },
+-        coloredName = if (person.usernameColors.isEmpty() || person.publicUsername.isBlank()) null else ({
+-            OutlinedUsername(person.publicUsername, person.usernameColors, Contrast.entries[person.look.usernameContrast],
+-                cardTextStyle(person.look.usernameFont, false), Modifier.fillMaxWidth())
+-        }),
+-    )
++    val peer = peerPresentation(data, changing)
+     YeChatPeerRoute(peer, nav, bar) { blocked ->
+         if (!changing) {
+             changing = true
+@@ -201,20 +191,29 @@ private fun LoadedProfile(
+             }
+         }
+     }
+-    if (artwork) {
+-        Dialog(onDismissRequest = { artwork = false }) {
+-            Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+-                verticalArrangement = Arrangement.spacedBy(12.dp)) {
+-                ProfileArtwork(
+-                    person, data.avatar, data.background, avatarPosition(person), namePosition(person),
+-                    usernamePosition(person), person.title, person.publicUsername, person.usernameColors, person.look,
+-                    Contrast.entries[person.look.usernameContrast], Modifier.fillMaxWidth(), null,
+-                )
+-                person.portraitDetails?.let { PortraitDetailsButton(it) }
+-                FilledTonalButton(onClick = { artwork = false }, modifier = Modifier.fillMaxWidth()) { Text("Закрыть") }
+-            }
+-        }
+-    }
++}
++
++internal fun peerPresentation(data: ProfileCardData, changing: Boolean): PeerPresentation {
++    val person = data.person
++    val look = person.look
++    val contrast = Contrast.entries[look.usernameContrast]
++    return PeerPresentation(
++        person.id.toLong(), person.title, peerStatus(person), person.online == true, person.publicUsernames,
++        data.background?.let { it.height.toFloat() / it.width }, look.coverRadius,
++        person.blockedByMe, changing, person.localContact,
++        artwork = { displayName, top, bottom ->
++            ProfileArtwork(
++                person, data.avatar, data.background, avatarPosition(person), namePosition(person),
++                usernamePosition(person), displayName, person.publicUsername, person.usernameColors, look,
++                contrast, Modifier.fillMaxSize(), null, headerInsets = top to bottom,
++            )
++        },
++        photoInfo = person.portraitDetails?.let { details -> @Composable { PortraitDetailsButton(details) } },
++        coloredName = if (person.usernameColors.isEmpty() || person.publicUsername.isBlank()) null else ({
++            OutlinedUsername(person.publicUsername, person.usernameColors, contrast,
++                cardTextStyle(look.usernameFont, false), Modifier.fillMaxWidth())
++        }),
++    )
+ }
+ 
+ internal fun peerStatus(person: Person): String = when {
+@@ -325,6 +324,7 @@ private fun ProfileCardScreen(
+     var appearanceCheckFailed by remember(person.id, person.publicUsername, person.publicUsernames) { mutableStateOf(false) }
+     var menu by remember(person.id) { mutableStateOf<CardPart?>(null) }
+     var adjust by remember(person.id) { mutableStateOf<CardPart?>(null) }
++    var positioning by remember(person.id) { mutableStateOf<CardPart?>(null) }
+     val nameFocus = remember { FocusRequester() }
+     val usernameFocus = remember { FocusRequester() }
+     LaunchedEffect(relay, person.id, person.publicUsername, person.publicUsernames, data.own, inlineAppearance, appearanceRetry) {
+@@ -386,6 +386,7 @@ private fun ProfileCardScreen(
+         look = person.look
+         menu = null
+         adjust = null
++        positioning = null
+         clearImages()
+         error = null
+     }
+@@ -444,6 +445,7 @@ private fun ProfileCardScreen(
+             onSaved(updated)
+             clearImages()
+             editing = false
++            positioning = null
+         } catch (_: PublicUsernameSlotsFullException) {
+             if (person.publicUsernames.any { it != person.username }) replacingUsername = true
+             else error = "Уже три юзернейма. Открой профиль заново, чтобы увидеть список."
+@@ -563,6 +565,9 @@ private fun ProfileCardScreen(
+                             CardPart.Username -> Unit
+                         }
+                     }
++                    if (part != CardPart.Cover) {
++                        MenuAction("Расположение", UiR.drawable.ic_settings) { close(); positioning = part }
++                    }
+                     if (part == CardPart.Username && showAppearance) {
+                         MenuAction("Оформление юзернейма", UiR.drawable.ic_edit) {
+                             close()
+@@ -606,11 +611,28 @@ private fun ProfileCardScreen(
+                 }
+             }
+             if (editing) {
+-                Text(
+-                    "Нажми или удерживай обложку, аватар, имя или юзернейм, чтобы открыть меню. Имя, юзернейм и аватар можно перетащить.",
+-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+-                    style = MaterialTheme.typography.bodySmall,
+-                )
++                val current = positioning
++                FilledTonalButton(
++                    onClick = { positioning = if (current == null) CardPart.Avatar else null },
++                    enabled = !busy, modifier = Modifier.fillMaxWidth(), shapes = ButtonDefaults.shapes(),
++                ) { Text(if (current == null) "Расположение" else "Скрыть настройку расположения") }
++                if (current != null) {
++                    val point = when (current) {
++                        CardPart.Name -> name
++                        CardPart.Username -> username
++                        else -> avatar
++                    }
++                    PositionEditor(current, point, !busy, { positioning = it }) {
++                        when (current) {
++                            CardPart.Name -> name = it
++                            CardPart.Username -> username = it
++                            else -> avatar = it
++                        }
++                    }
++                } else {
++                    Text("Перетащи аватар, имя или ник. Нажми на элемент или фон, чтобы изменить его.",
++                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
++                }
+                 FieldGroup(title = "Профиль") {
+                     ProfileTextField(
+                         value = draftName, onValueChange = { draftName = it.take(32) },
+@@ -746,6 +768,7 @@ private fun ProfileArtwork(
+     contrast: Contrast,
+     modifier: Modifier,
+     collapse: Dp?,
++    headerInsets: Pair<Dp, Dp>? = null,
+     editable: Boolean = false,
+     menu: CardPart? = null,
+     onMenu: (CardPart?) -> Unit = {},
+@@ -760,85 +783,143 @@ private fun ProfileArtwork(
+             onLongClickLabel = "Открыть меню", onLongClick = { onMenu(part) }, onClick = { onMenu(part) },
+         )
+     BoxWithConstraints(modifier) {
+-        val expanded = background?.let { (maxWidth * (it.height.toFloat() / it.width)).coerceIn(260.dp, 370.dp) }
+-            ?: 310.dp
++        val expanded = profileArtworkHeight(maxWidth, background?.let { it.height.toFloat() / it.width }, LocalDensity.current.fontScale)
+         Card(
+-            Modifier.fillMaxWidth().height((expanded - (collapse ?: 0.dp)).coerceAtLeast(225.dp)),
+-            shape = RoundedCornerShape(look.coverRadius.dp),
++            if (headerInsets != null) Modifier.fillMaxSize()
++            else Modifier.fillMaxWidth().height((expanded - (collapse ?: 0.dp)).coerceAtLeast(225.dp)),
++            shape = RoundedCornerShape(if (headerInsets != null) 0.dp else look.coverRadius.dp),
+         ) {
+-            BoxWithConstraints(Modifier.fillMaxSize()) {
+-                val width = constraints.maxWidth
+-                val height = constraints.maxHeight
++            Box(Modifier.fillMaxSize()) {
+                 Box(
+                     Modifier.fillMaxSize().menuTarget(CardPart.Cover)
+                         .background(Brush.linearGradient(listOf(tint, MaterialTheme.colorScheme.tertiaryContainer))),
+                 ) {
+                     background?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(.28f), Color.Black.copy(.64f)))))
++                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(.42f), Color.Black.copy(.66f)))))
+                     CardPartMenu(CardPart.Cover, menu, onMenu, actions)
+                 }
+-                Box(
+-                    Modifier.align(Alignment.TopCenter)
+-                        .offset { IntOffset(((avatar.x - .5f) * width).roundToInt(), (avatar.y * height - 46.dp.toPx()).roundToInt()) }
+-                        .moveCardPart(editable, width, height) { dx, dy -> onMove(CardPart.Avatar, dx, dy) }
+-                        .size(92.dp),
+-                ) {
+-                    Surface(
+-                        Modifier.fillMaxSize().clip(RoundedCornerShape(look.avatarRadius.dp)).menuTarget(CardPart.Avatar),
+-                        shape = RoundedCornerShape(look.avatarRadius.dp), color = MaterialTheme.colorScheme.secondaryContainer,
++                BoxWithConstraints(Modifier.fillMaxSize().padding(
++                    top = headerInsets?.first ?: 0.dp, bottom = headerInsets?.second ?: 0.dp,
++                )) {
++                    val width = constraints.maxWidth
++                    val height = constraints.maxHeight
++                    Box(
++                        Modifier.align(Alignment.TopStart)
++                            .cardPosition(avatar, width, height)
++                            .moveCardPart(editable, width, height) { dx, dy -> onMove(CardPart.Avatar, dx, dy) }
++                            .size(92.dp),
+                     ) {
+-                        if (photo != null) Image(photo.asImageBitmap(), "Аватар", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+-                        else Box(contentAlignment = Alignment.Center) {
+-                            Text(label.removePrefix("@").take(1).uppercase(), style = MaterialTheme.typography.headlineLarge)
+-                        }
+-                    }
+-                    if (!editable && (person.online != null || person.status == "dnd" || person.status == "custom")) {
+                         Surface(
+-                            Modifier.align(Alignment.BottomEnd).size(27.dp),
+-                            shape = CircleShape, color = MaterialTheme.colorScheme.surface,
++                            Modifier.fillMaxSize().clip(RoundedCornerShape(look.avatarRadius.dp)).menuTarget(CardPart.Avatar),
++                            shape = RoundedCornerShape(look.avatarRadius.dp), color = MaterialTheme.colorScheme.secondaryContainer,
+                         ) {
+-                            Box(Modifier.padding(3.dp), contentAlignment = Alignment.Center) {
+-                                when (person.status) {
+-                                    "online" -> Box(Modifier.fillMaxSize().background(Color(0xFF35C759), CircleShape))
+-                                    "dnd" -> Icon(painterResource(UiR.drawable.ic_bedtime), "Не беспокоить", tint = Color(0xFFFF9F0A))
+-                                    "custom" -> Text(person.statusEmoji, style = MaterialTheme.typography.labelSmall)
+-                                    else -> Icon(painterResource(UiR.drawable.ic_do_not_disturb_on), "Не в сети", tint = MaterialTheme.colorScheme.outline)
++                            if (photo != null) Image(photo.asImageBitmap(), "Аватар", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
++                            else Box(contentAlignment = Alignment.Center) {
++                                Text(label.removePrefix("@").take(1).uppercase(), style = MaterialTheme.typography.headlineLarge)
++                            }
++                        }
++                        if (!editable && (person.online != null || person.status == "dnd" || person.status == "custom")) {
++                            Surface(
++                                Modifier.align(Alignment.BottomEnd).size(27.dp),
++                                shape = CircleShape, color = MaterialTheme.colorScheme.surface,
++                            ) {
++                                Box(Modifier.padding(3.dp), contentAlignment = Alignment.Center) {
++                                    when (person.status) {
++                                        "online" -> Box(Modifier.fillMaxSize().background(Color(0xFF35C759), CircleShape))
++                                        "dnd" -> Icon(painterResource(UiR.drawable.ic_bedtime), "Не беспокоить", tint = Color(0xFFFF9F0A))
++                                        "custom" -> Text(person.statusEmoji, style = MaterialTheme.typography.labelSmall)
++                                        else -> Icon(painterResource(UiR.drawable.ic_do_not_disturb_on), "Не в сети", tint = MaterialTheme.colorScheme.outline)
++                                    }
+                                 }
+                             }
+                         }
++                        CardPartMenu(CardPart.Avatar, menu, onMenu, actions)
+                     }
+-                    CardPartMenu(CardPart.Avatar, menu, onMenu, actions)
+-                }
+-                Box(
+-                    Modifier.align(Alignment.TopCenter).widthIn(max = maxWidth * .78f)
+-                        .offset { IntOffset(((name.x - .5f) * width).roundToInt(), (name.y * height - if (editable) 24.dp.toPx() else 15.dp.toPx()).roundToInt()) }
+-                        .moveCardPart(editable, width, height) { dx, dy -> onMove(CardPart.Name, dx, dy) },
+-                    contentAlignment = Alignment.Center,
+-                ) {
+                     Box(
+-                        if (editable) Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape)
+-                            .menuTarget(CardPart.Name).padding(horizontal = 6.dp) else Modifier,
++                        Modifier.align(Alignment.TopStart).widthIn(max = maxWidth * .78f)
++                            .cardPosition(name, width, height)
++                            .moveCardPart(editable, width, height) { dx, dy -> onMove(CardPart.Name, dx, dy) },
+                         contentAlignment = Alignment.Center,
+                     ) {
+-                        Text(label, style = cardTextStyle(look.nameFont, true), color = Color.White,
+-                            textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
++                        Box(
++                            if (editable) Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape)
++                                .menuTarget(CardPart.Name).padding(horizontal = 6.dp) else Modifier,
++                            contentAlignment = Alignment.Center,
++                        ) {
++                            Text(label, style = cardTextStyle(look.nameFont, true), color = Color.White,
++                                autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(maxFontSize = cardTextStyle(look.nameFont, true).fontSize),
++                                textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
++                        }
++                        CardPartMenu(CardPart.Name, menu, onMenu, actions)
++                    }
++                    Box(
++                        Modifier.align(Alignment.TopStart).widthIn(max = maxWidth * .78f)
++                            .cardPosition(username, width, height)
++                            .moveCardPart(editable, width, height) { dx, dy -> onMove(CardPart.Username, dx, dy) }
++                            .then(if (editable) Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape).menuTarget(CardPart.Username) else Modifier),
++                        contentAlignment = Alignment.Center,
++                    ) {
++                        if (handle.isEmpty() && editable) Text("Добавить ник", color = Color.White, style = MaterialTheme.typography.bodyMedium)
++                        if (handle.isNotEmpty()) OutlinedUsername(
++                            handle, colors, contrast, style = cardTextStyle(look.usernameFont, false), color = Color.White,
++                        )
++                        CardPartMenu(CardPart.Username, menu, onMenu, actions)
+                     }
+-                    CardPartMenu(CardPart.Name, menu, onMenu, actions)
+                 }
+-                Box(
+-                    Modifier.align(Alignment.TopCenter).widthIn(max = maxWidth * .78f)
+-                        .offset { IntOffset(((username.x - .5f) * width).roundToInt(), (username.y * height - if (editable) 24.dp.toPx() else 10.dp.toPx()).roundToInt()) }
+-                        .moveCardPart(editable, width, height) { dx, dy -> onMove(CardPart.Username, dx, dy) }
+-                        .then(if (editable) Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape).menuTarget(CardPart.Username) else Modifier),
+-                    contentAlignment = Alignment.Center,
+-                ) {
+-                    if (handle.isNotEmpty()) OutlinedUsername(
+-                        handle, colors, contrast, style = cardTextStyle(look.usernameFont, false), color = Color.White,
+-                    )
+-                    CardPartMenu(CardPart.Username, menu, onMenu, actions)
++            }
++        }
++    }
++}
++
++/** Position the measured content by its centre, keeping even a long name within the cover. */
++internal fun cardOrigin(fraction: Float, available: Int, item: Int): Int =
++    (fraction * available - item / 2f).roundToInt().coerceIn(0, (available - item).coerceAtLeast(0))
++
++private fun Modifier.cardPosition(point: Position, width: Int, height: Int): Modifier = layout { measurable, constraints ->
++    val child = measurable.measure(constraints)
++    layout(child.width, child.height) {
++        child.place(cardOrigin(point.x, width, child.width), cardOrigin(point.y, height, child.height))
++    }
++}
++
++@Composable
++private fun PositionEditor(
++    part: CardPart, point: Position, enabled: Boolean,
++    select: (CardPart) -> Unit, update: (Position) -> Unit,
++) {
++    val yRange = when (part) {
++        CardPart.Name -> 20..90
++        CardPart.Username -> 20..92
++        else -> 22..76
++    }
++    val xRange = 16..84
++    ChoiceRow(
++        listOf(CardPart.Avatar, CardPart.Name, CardPart.Username).toImmutableList(), part,
++        { if (it == CardPart.Username) "Ник" else it.label }, select,
++        androidx.compose.foundation.layout.PaddingValues(0.dp), enabled = enabled,
++    )
++    if (enabled) {
++        androidx.compose.runtime.key(part) {
++            SettingsGroup {
++                item { shapes ->
++                    StepSlider("По горизонтали", xRange.map { "$it%" },
++                        (point.x * 100).roundToInt().coerceIn(xRange) - xRange.first, shapes,
++                        onStep = { update(point.copy(x = (it + xRange.first) / 100f)) })
++                }
++                item { shapes ->
++                    StepSlider("По вертикали", yRange.map { "$it%" },
++                        (point.y * 100).roundToInt().coerceIn(yRange) - yRange.first, shapes,
++                        onStep = { update(point.copy(y = (it + yRange.first) / 100f)) })
+                 }
+             }
+         }
++        TextButton(onClick = {
++            update(Position(.5f, when (part) {
++                CardPart.Name -> .66f
++                CardPart.Username -> .78f
++                else -> .34f
++            }))
++        }) { Text("Вернуть исходное положение") }
+     }
+ }
+ 
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/PeerStatusTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/PeerStatusTest.kt
+index b31df62..befed40 100644
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/PeerStatusTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/PeerStatusTest.kt
+@@ -24,4 +24,13 @@ class PeerStatusTest {
+         assertEquals("Не в сети", peerStatus(alias.copy(online = false, lastSeen = null)))
+         assertTrue(peerStatus(alias.copy(online = false)).startsWith("Последний визит "))
+     }
++
++    @Test fun artworkAnchorsUseCentreAndClampAtBothEdges() {
++        assertEquals(154, cardOrigin(.50f, 400, 92))
++        assertEquals(54, cardOrigin(.25f, 400, 92))
++        assertEquals(0, cardOrigin(.16f, 400, 300))
++        assertEquals(100, cardOrigin(.84f, 400, 300))
++        assertEquals(0, cardOrigin(.66f, 180, 240))
++        assertEquals(223, cardOrigin(.78f, 310, 38))
++    }
+ }
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileScreen.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileScreen.kt
+index 0352bf3..31fac99 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileScreen.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileScreen.kt
+@@ -337,7 +337,10 @@ private fun LazyGridScope.profileItems(
+     }
+     if (!state.info.isEmpty) {
+         fullWidth(key = INFO, inset = inset, motion = motion) {
+-            ProfileInfoGroup(state.info, page.onEvent, Modifier.padding(top = MaterialTheme.spacing.extraLarge))
++            Column {
++                ProfileInfoGroup(state.info, page.onEvent, Modifier.padding(top = MaterialTheme.spacing.extraLarge))
++                LocalPeerPresentation.current?.photoInfo?.invoke()
++            }
+         }
+     }
+     val actions = state.actions
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
+index 8759001..5c35997 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
+@@ -1,7 +1,14 @@
+ package dev.kyralabs.pingogram.feature.profile.ui
+ 
+-import androidx.compose.foundation.Image
+-import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.BoxWithConstraints
++import androidx.compose.foundation.layout.asPaddingValues
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.wrapContentHeight
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.ui.graphics.graphicsLayer
++import androidx.compose.ui.unit.dp
++import androidx.compose.material3.FilledTonalIconButton
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Column
+@@ -85,6 +92,11 @@ internal fun ProfileTopBar(
+     actions: @Composable RowScope.(collapsed: Boolean) -> Unit = {},
+ ) {
+     val collapsing by remember(scrollBehavior) { derivedStateOf { scrollBehavior.state.collapsedFraction > HALF } }
++    val peer = LocalPeerPresentation.current
++    if (peer != null && header != null) {
++        PeerCoverBar(peer, header, scrollBehavior, onBack, modifier, actions)
++        return
++    }
+     val tint = profileTint(header?.profileColor)
+     // Each row's title and the status only while that row can show (docs/PERFORMANCE.md, "Overdraw"): the hidden
+     // copy held an emoji status that kept playing.
+@@ -130,6 +142,68 @@ internal fun ProfileTopBar(
+     )
+ }
+ 
++/**
++ * TwoRowsTopAppBar still owns scrolling, insets and navigation. The artwork is a full-width
++ * layer behind it, measured at its expanded size even during a drag so the crop never jumps.
++ */
++@Composable
++private fun PeerCoverBar(
++    peer: PeerPresentation,
++    header: ProfileHeader,
++    behavior: TopAppBarScrollBehavior,
++    onBack: (() -> Unit)?,
++    modifier: Modifier,
++    actions: @Composable RowScope.(Boolean) -> Unit,
++) {
++    val name = header.name.resolve()
++    val density = LocalDensity.current
++    val insets = TopAppBarDefaults.windowInsets
++    val top = insets.asPaddingValues().calculateTopPadding()
++    val statusHeight = with(density) { MaterialTheme.typography.bodyMedium.lineHeight.toDp() } + 16.dp
++    val collapsed by remember(behavior) { derivedStateOf { behavior.state.collapsedFraction > .75f } }
++    val edge = peer.coverRadius.dp
++    BoxWithConstraints(
++        modifier.fillMaxWidth().clip(RoundedCornerShape(bottomStart = edge, bottomEnd = edge))
++            .background(MaterialTheme.colorScheme.surfaceContainer),
++    ) {
++        val expanded = profileArtworkHeight(maxWidth, peer.coverAspect, density.fontScale) + statusHeight
++        if (!collapsed) {
++            androidx.compose.foundation.layout.Box(
++                Modifier.matchParentSize().wrapContentHeight(Alignment.Bottom, unbounded = true)
++                    .height(expanded + top).graphicsLayer {
++                        alpha = (3f - behavior.state.collapsedFraction * 4f).coerceIn(0f, 1f)
++                    },
++            ) {
++                peer.artwork(name, top, statusHeight)
++                Text(
++                    peer.status, style = MaterialTheme.typography.bodyMedium, color = Color.White,
++                    maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
++                    modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp, vertical = 10.dp),
++                )
++            }
++        }
++        TwoRowsTopAppBar(
++            title = { large -> if (!large && collapsed) ProfileTitle(header, false, true) },
++            navigationIcon = {
++                if (onBack != null) {
++                    FilledTonalIconButton(onClick = onBack) {
++                        Icon(painterResource(UiR.drawable.ic_arrow_back), stringResource(R.string.profile_back))
++                    }
++                }
++            },
++            actions = { actions(collapsed) },
++            titleHorizontalAlignment = Alignment.CenterHorizontally,
++            collapsedHeight = TopAppBarDefaults.LargeAppBarCollapsedHeight,
++            expandedHeight = expanded,
++            windowInsets = insets,
++            colors = TopAppBarDefaults.topAppBarColors(
++                containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent,
++            ),
++            scrollBehavior = behavior,
++        )
++    }
++}
++
+ /**
+  * The header's tint for profile color [profileColor] (td_api.tl `profile_accent_color_id`): the tinted fill of one of
+  * the theme's sender hues, the id picking it (§13.12); transparent without a profile color.
+@@ -244,27 +318,13 @@ private fun ProfileAvatar(
+     val size = MaterialTheme.sizes.avatarProfile
+     val start = header.avatarShape.rememberPolygon(size)
+     val shape = rememberMorphShape(start, MaterialShapes.Cookie9Sided, morphed = collapsing)
+-    val peer = LocalPeerPresentation.current
+-    val portrait = peer?.portrait
+-    val avatarModifier = Modifier.size(size).clip(shape).then(
+-        if (peer != null) Modifier.clickable(onClick = peer.openCard) else Modifier,
+-    )
+-    if (portrait != null) {
+-        Image(
+-            bitmap = portrait,
+-            contentDescription = stringResource(R.string.profile_photo_description, name),
+-            modifier = avatarModifier,
+-            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+-        )
+-        return
+-    }
+     Avatar(
+         photo = header.photo,
+         name = name,
+         id = header.userId,
+         size = size,
+         shape = header.avatarShape,
+-        modifier = avatarModifier,
++        modifier = Modifier.size(size).clip(shape),
+         placeholderIcon = header.placeholderIcon,
+         contentDescription = stringResource(R.string.profile_photo_description, name),
+     )
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBarActions.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBarActions.kt
+index 4fa9c51..f205312 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBarActions.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBarActions.kt
+@@ -9,6 +9,7 @@ import androidx.compose.material3.DropdownMenuItem
+ import androidx.compose.material3.DropdownMenuPopup
+ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+ import androidx.compose.material3.Icon
++import androidx.compose.material3.FilledTonalIconButton
+ import androidx.compose.material3.IconButton
+ import androidx.compose.material3.IconButtonDefaults
+ import androidx.compose.material3.MaterialTheme
+@@ -99,31 +100,25 @@ private fun MoreOptions(
+ private fun PeerOptions(peer: PeerPresentation, onEvent: (ProfileEvent) -> Unit) {
+     var open by rememberSaveable { mutableStateOf(false) }
+     val username = peer.usernames.firstOrNull()
+-    val count = if (username == null) 2 else 3
++    val count = if (username == null) 1 else 2
+     Box {
+-        IconButton(onClick = { open = true }, shapes = IconButtonDefaults.shapes()) {
++        FilledTonalIconButton(onClick = { open = true }) {
+             Icon(painterResource(UiR.drawable.ic_more_vert), stringResource(R.string.profile_more_options))
+         }
+         DropdownMenuPopup(expanded = open, onDismissRequest = { open = false }) {
+             DropdownMenuGroup(shapes = MenuDefaults.groupShape(index = 0, count = 1)) {
+-                DropdownMenuItem(
+-                    onClick = { open = false; peer.openCard() },
+-                    text = { Text("Карточка профиля") },
+-                    leadingIcon = { Icon(painterResource(UiR.drawable.ic_person_filled), null) },
+-                    shape = MenuDefaults.itemShape(0, count).shape,
+-                )
+                 DropdownMenuItem(
+                     onClick = { open = false; onEvent(ProfileEvent.CopyId) },
+                     text = { Text("Скопировать ID") },
+                     leadingIcon = { Icon(painterResource(UiR.drawable.ic_content_copy), null) },
+-                    shape = MenuDefaults.itemShape(1, count).shape,
++                    shape = MenuDefaults.itemShape(0, count).shape,
+                 )
+                 if (username != null) {
+                     DropdownMenuItem(
+                         onClick = { open = false; onEvent(ProfileEvent.ShareUsername(username)) },
+                         text = { Text("Поделиться профилем") },
+                         leadingIcon = { Icon(painterResource(UiR.drawable.ic_share), null) },
+-                        shape = MenuDefaults.itemShape(2, count).shape,
++                        shape = MenuDefaults.itemShape(1, count).shape,
+                     )
+                 }
+             }
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YeChatPeerProfile.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YeChatPeerProfile.kt
+index b33b4b6..602324b 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YeChatPeerProfile.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YeChatPeerProfile.kt
+@@ -4,7 +4,8 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+ import androidx.compose.material3.SnackbarHostState
+ import androidx.compose.runtime.*
+ import androidx.compose.runtime.saveable.rememberSaveable
+-import androidx.compose.ui.graphics.ImageBitmap
++import androidx.compose.ui.unit.Dp
++import androidx.compose.ui.unit.dp
+ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import dev.kyralabs.pingogram.core.ui.link.rememberAppUriHandler
+@@ -22,14 +23,22 @@ class PeerPresentation(
+     val status: String,
+     val online: Boolean,
+     val usernames: List<String>,
+-    val portrait: ImageBitmap?,
++    val coverAspect: Float?,
++    val coverRadius: Int,
+     val blocked: Boolean,
+     val changingBlock: Boolean,
+     val contact: Boolean,
+-    val openCard: () -> Unit,
++    val artwork: @Composable (String, Dp, Dp) -> Unit,
++    val photoInfo: (@Composable () -> Unit)?,
+     val coloredName: (@Composable () -> Unit)?,
+ )
+ 
++/** Same coordinate space for the editor, palette preview and expanded profile. */
++fun profileArtworkHeight(width: Dp, ratio: Float?, scale: Float): Dp {
++    val base = ratio?.let { (width * it).coerceIn(260.dp, 370.dp) } ?: 310.dp
++    return base * scale.coerceIn(1f, 1.45f)
++}
++
+ internal val LocalPeerPresentation = staticCompositionLocalOf<PeerPresentation?> { null }
+ 
+ class PeerNavigation(
