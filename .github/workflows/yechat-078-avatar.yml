@@ -273,7 +273,27 @@ jobs:
                       shot("empty"+suffix);
                       geometry();
                       filter("Северное сияние");
-                      pickPhoto("Выбрать фото сервера",uri);
+                      if(!large){
+                          check(press("Выбрать фото сервера"));
+                          Thread.sleep(2400);
+                          android.view.accessibility.AccessibilityNodeInfo picker=getUiAutomation().getRootInActiveWindow();
+                          check(picker!=null && "com.android.providers.media.module".equals(String.valueOf(picker.getPackageName())));
+                          shot("gallery");
+                          // Isolated API 37 emulator, exactly one item. Locate the thumbnail by its fixture color.
+                          android.graphics.Bitmap screen=getUiAutomation().takeScreenshot();
+                          int x0=screen.getWidth(),y0=screen.getHeight(),x1=0,y1=0;
+                          for(int y=screen.getHeight()/7;y<screen.getHeight();y+=4)for(int x=0;x<screen.getWidth();x+=4){
+                              int px=screen.getPixel(x,y);
+                              if(android.graphics.Color.red(px)>235 && Math.abs(android.graphics.Color.green(px)-185)<18 && Math.abs(android.graphics.Color.blue(px)-118)<18){
+                                x0=Math.min(x,x0);x1=Math.max(x,x1);y0=Math.min(y,y0);y1=Math.max(y,y1);
+                              }
+                          }
+                          screen.recycle();
+                          check(x1-x0>25 && y1-y0>25);
+                          tap((x1+x0)/2,(y1+y0)/2);
+                          check(awaitLabel("Убрать фото")!=null);
+                          trace("Selected the actual system media picker item");
+                      }else pickPhoto("Выбрать фото сервера",uri);
                       check(awaitLabel("Убрать фото")!=null);
                       shot("selected"+suffix);
                       pickPhoto("Загрузить фото",null);
@@ -382,7 +402,7 @@ jobs:
             adb logcat -c
             timeout 125 adb shell am instrument -w ye.qa/ye.qa.StudioProbe | tee "$1.log"
             adb logcat -d -s StudioProbe AndroidRuntime | grep -E 'StudioProbe|FATAL|Caused by:|Exception|Error:|Community|CreateServer|RoomKt|SettingsComponents' | head -55 || true
-            for pic in baseline empty selected picker keyboard empty-large selected-large fixture; do
+            for pic in baseline empty selected gallery picker keyboard empty-large selected-large fixture; do
               ext=png
               if [ "$pic" = fixture ]; then ext=jpg; fi
               if adb shell run-as "$pkg" ls "cache/preview/$pic.$ext" >/dev/null 2>&1; then
