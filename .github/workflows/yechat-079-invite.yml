@@ -1,0 +1,384 @@
+name: yeчат 0.7.9 Android 17 invitation controls
+on:
+  push:
+    branches: [main-fork-build]
+    paths: ['.github/workflows/yechat-079-invite.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Set up Android 17 x86_64
+        run: |
+          set -eu
+          test -c /dev/kvm
+          sudo chown "$(id -un)" /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          sdkmanager 'platform-tools' 'emulator' 'system-images;android-37.0;default;x86_64'
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --force -n ye17 -p "$ANDROID_AVD_HOME/ye17.avd" -k 'system-images;android-37.0;default;x86_64'
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends -y ffmpeg libpulse0 libgl1 libx11-6 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libnss3 libxcomposite1
+          emulator -version | head
+          emulator -accel-check
+          sed -i '/^disk.dataPartition.size/d; /^hw.ramSize/d; /^hw.lcd./d' "$ANDROID_AVD_HOME/ye17.avd/config.ini"
+          printf '%s\n' hw.lcd.width=1080 hw.lcd.height=2340 hw.lcd.density=420 >> "$ANDROID_AVD_HOME/ye17.avd/config.ini"
+          echo 'disk.dataPartition.size=3G' >> "$ANDROID_AVD_HOME/ye17.avd/config.ini"
+          echo 'hw.ramSize=3072' >> "$ANDROID_AVD_HOME/ye17.avd/config.ini"
+          emulator -avd ye17 -verbose -camera-back none -camera-front none -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -accel on -no-metrics > /tmp/emu.log 2>&1 &
+          pid=$!
+          adb start-server
+          for i in $(seq 1 100); do
+            if ! kill -0 "$pid"; then tail -100 /tmp/emu.log; exit 1; fi
+            if adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then break; fi
+            sleep 3
+          done
+          adb shell getprop sys.boot_completed | grep -q 1 || { tail -100 /tmp/emu.log; exit 1; }
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell input keyevent 82
+          adb shell getprop ro.build.version.sdk | grep 37
+      - name: Require completed Android build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 66); do
+            result=$(gh run view 50452019067 --repo "$GITHUB_REPOSITORY" --json conclusion -q '.conclusion // ""')
+            if [ "$result" = "success" ]; then exit 0; fi
+            if [ -n "$result" ]; then exit 1; fi
+            sleep 15
+          done
+          exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50448650372
+          name: yechat-0.7.8-x86_64-test
+          path: old
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50452019067
+          name: yechat-0.7.9-x86_64-test
+          path: new
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50452019067
+          name: yechat-0.7.9-android-source
+          path: source
+      - name: Upgrade and check the invitation form in two themes
+        run: |
+          cat >StudioProbe.java <<'JAVA'
+          package ye.qa;
+          
+          import android.app.Instrumentation;
+          import android.content.Context;
+          import android.os.Bundle;
+          import java.io.*;
+          import java.util.*;
+          
+          import java.lang.reflect.*;
+          
+          public final class StudioProbe extends Instrumentation {
+              private static final String BASE = "dev.kyralabs.pingogram.";
+              private static final String LIB = BASE+"core.tdlib.main.";
+              private Context app;
+              private File dir;
+          
+              @Override public void onCreate(Bundle args) { super.onCreate(args); start(); }
+              @Override public void onStart() {
+                  Bundle result = new Bundle();
+                  try {
+                      app = getTargetContext();
+                      dir = new File(app.getCacheDir(), "preview");
+                      dir.mkdirs();
+                      visual();
+                      result.putString("result", "PASS_INVITE_079");
+                      finish(-1, result);
+                  } catch(Throwable t) {
+                      result.putString("result","FAIL_INVITE_079");
+                      android.util.Log.e("StudioProbe","Server UI test failed",t);
+                      finish(0, result);
+                  }
+              }
+          
+              private Class<?> type(String name) throws Exception { return app.getClassLoader().loadClass(name); }
+              private Object singleton(String name) throws Exception { return type(name).getField("INSTANCE").get(null); }
+              private Object newLib(String name,Object... args) throws Exception {
+                  for(Constructor<?> c:type(LIB+name).getConstructors()) if(c.getParameterCount()==args.length) return c.newInstance(args);
+                  throw new AssertionError(name);
+              }
+              private Object call(Object receiver,String method,Object... args) throws Exception {
+                  Class<?> t = receiver instanceof Class ? (Class<?>)receiver : receiver.getClass();
+                  for(Method m:t.getMethods()) if(m.getName().equals(method) && m.getParameterCount()==args.length)
+                      { m.setAccessible(true);
+                      return m.invoke(receiver instanceof Class ? null : receiver,args); }
+                  throw new AssertionError(method);
+              }
+              private void check(boolean value) {
+                  if(!value) throw new AssertionError();
+              }
+              private Object function(int arity,InvocationHandler h)throws Exception{
+                  return java.lang.reflect.Proxy.newProxyInstance(app.getClassLoader(),new Class[]{type("kotlin.jvm.functions.Function"+arity)},(p,m,a)->{
+                      if(m.getName().equals("hashCode"))return System.identityHashCode(p);
+                      if(m.getName().equals("equals"))return p==a[0];
+                      if(m.getName().equals("toString"))return "Preview";
+                      if(m.getName().equals("getArity"))return arity;
+                      return h.invoke(p,m,a);
+                  });
+              }
+              private Object make(String name,Object... args) throws Exception {
+                  for(Constructor<?> c:type(BASE+name).getConstructors()) if(c.getParameterCount()==args.length) return c.newInstance(args);
+                  throw new AssertionError(name);
+              }
+              private void shot(String name) throws Exception {
+                  Thread.sleep(950);
+                  android.graphics.Bitmap screenshot=getUiAutomation().takeScreenshot();
+                  try(FileOutputStream s=new FileOutputStream(new File(dir,name+".png"))){
+                      screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG,100,s);
+                  }
+                  screenshot.recycle();
+              }
+              private void tap(float x,float y) throws Exception {
+                  long now=android.os.SystemClock.uptimeMillis();
+                  for(int act:new int[]{0,1}){
+                      android.view.MotionEvent e=android.view.MotionEvent.obtain(now,android.os.SystemClock.uptimeMillis(),act,x,y,0);
+                      e.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                      getUiAutomation().injectInputEvent(e,true);
+                      e.recycle();
+                      Thread.sleep(80);
+                  }
+                  Thread.sleep(550);
+              }
+              private android.view.accessibility.AccessibilityNodeInfo node(android.view.accessibility.AccessibilityNodeInfo n,String label){
+                  if(n==null)return null;
+                  if(label.contentEquals(String.valueOf(n.getText()))||label.contentEquals(String.valueOf(n.getContentDescription())))return n;
+                  for(int i=0;i<n.getChildCount();i++){
+                      android.view.accessibility.AccessibilityNodeInfo c=node(n.getChild(i),label);
+                      if(c!=null)return c;
+                  }
+                  return null;
+              }
+              private android.view.accessibility.AccessibilityNodeInfo awaitLabel(String label)throws Exception{
+                  for(int i=0;i<20;i++){
+                      getUiAutomation().clearCache();
+                      android.view.accessibility.AccessibilityNodeInfo hit=node(getUiAutomation().getRootInActiveWindow(),label);
+                      if(hit!=null && hit.isVisibleToUser())return hit;
+                      Thread.sleep(200);
+                  }
+                  return null;
+              }
+              private boolean press(String label)throws Exception{
+                  android.view.accessibility.AccessibilityNodeInfo n=awaitLabel(label);
+                  if(n==null){android.util.Log.i("StudioProbe","missing "+label);return false;}
+                  android.graphics.Rect r=new android.graphics.Rect();n.getBoundsInScreen(r);
+                  tap(r.centerX(),r.centerY());
+                  return true;
+              }
+              private android.view.accessibility.AccessibilityNodeInfo field(android.view.accessibility.AccessibilityNodeInfo n) {
+                  if(n==null || n.isEditable())return n;
+                  for(int i=0;i<n.getChildCount();i++){
+                      android.view.accessibility.AccessibilityNodeInfo c=field(n.getChild(i));
+                      if(c!=null)return c;
+                  }
+                  return null;
+              }
+              private void filter(String query)throws Exception{
+                  android.view.accessibility.AccessibilityNodeInfo n=field(getUiAutomation().getRootInActiveWindow());
+                  check(n!=null);
+                  Bundle data=new Bundle();
+                  data.putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,query);
+                  check(n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT,data));
+                  Thread.sleep(800);
+              }
+              private static void trace(String s){ android.util.Log.i("StudioProbe",s); }
+              private volatile int exits;
+              private android.graphics.Rect bounds(String label)throws Exception {
+                  android.graphics.Rect r=new android.graphics.Rect();
+                  android.view.accessibility.AccessibilityNodeInfo n=awaitLabel(label);
+                  if(n==null)throw new AssertionError("Not visible "+label);
+                  n.getBoundsInScreen(r);
+                  return r;
+              }
+              private String dateLabel(int days){
+                  return "До "+java.time.LocalDate.now().plusDays(days).format(
+                      java.time.format.DateTimeFormatter.ofPattern("d MMMM",Locale.forLanguageTag("ru")));
+              }
+              private void verifyRow(String a,String b)throws Exception{
+                  android.graphics.Rect l=bounds(a), r=bounds(b);
+                  trace("Connected "+a+" "+l+" "+b+" "+r);
+                  check(Math.abs(l.centerY()-r.centerY())<18 && l.right<r.left);
+              }
+              private void exercise(boolean large,boolean old)throws Exception{
+                  String suffix=large?"-large":"";
+                  if(old){
+                      shot("before");
+                      check(bounds("Пропустить").centerY()>bounds("Приглашения").centerY());
+                      check(awaitLabel("Один вход")!=null);
+                      trace("Baseline uses chips with Skip under title");
+                      return;
+                  }
+                  shot("default"+suffix);
+                  android.graphics.Rect skip=bounds("Пропустить");
+                  trace("Skip "+skip);
+                  check(skip.centerX()>740 && skip.bottom<bounds("Приглашения").top);
+                  verifyRow(dateLabel(30),"30 дней");
+                  android.graphics.Rect quota=new android.graphics.Rect();
+                  field(getUiAutomation().getRootInActiveWindow()).getBoundsInScreen(quota);
+                  android.graphics.Rect free=bounds("Без лимита");
+                  trace("No limit "+free+" field "+quota);
+                  check(quota.width()>300&&quota.left>free.right&&Math.abs(quota.centerY()-free.centerY())<20);
+                  filter("17");
+                  shot("quota"+suffix);
+                  check(press("Без лимита"));
+                  check(!"17".contentEquals(String.valueOf(field(getUiAutomation().getRootInActiveWindow()).getText())));
+                  if(!large){
+                      filter("101");
+                      shot("invalid");
+                      check(awaitLabel("Введите от 1 до 100 или выберите «Без лимита»")!=null);
+                      check(press("Без лимита"));
+                      check(press("30 дней"));
+                      shot("duration");
+                      check(press("7 дней"));
+                      check(press("Готово"));
+                      verifyRow(dateLabel(7),"7 дней");
+                      check(press(dateLabel(7)));
+                      shot("calendar");
+                      check(press("Выбрать"));
+                      verifyRow(dateLabel(7),"7 дней");
+                      filter("7");
+                      shot("chosen");
+                      check(press(dateLabel(7)));
+                      check(press("Отмена"));
+                      verifyRow(dateLabel(7),"7 дней");
+                      field(getUiAutomation().getRootInActiveWindow()).getBoundsInScreen(quota);
+                      tap(quota.centerX(),quota.centerY());
+                      shot("keyboard");
+                      getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
+                      Thread.sleep(800);
+                  }
+                  check(press("Пропустить"));
+                  check(exits==1);
+                  trace("Skip click, calendar and quota checks complete");
+              }
+              private void visual() throws Exception {
+                  android.content.Intent intent=app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
+                  intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                  android.app.Activity activity=startActivitySync(intent);
+                  waitForIdleSync();
+                  Thread.sleep(800);
+                  boolean wide=(activity.getResources().getConfiguration().uiMode & 48)==32;
+                  Object none=function(0,(p,m,a)->singleton("kotlin.Unit"));
+                  Object action=function(1,(p,m,a)->singleton("kotlin.Unit"));
+                  Object blank=function(2,(p,m,a)->singleton("kotlin.Unit"));
+                  Object keep=function(0,(p,m,a)->true);
+                  Object relay=newLib("MainRelayClient",app,23,keep);
+                  boolean old=app.getPackageManager().getPackageInfo(app.getPackageName(),0).versionName.equals("0.7.8");
+                  int variant=3;
+                  Object leave=function(0,(p,m,a)->{exits++;return singleton("kotlin.Unit");});
+                  Object hub=make("navigation.Community",relay,1L,singleton("kotlinx.coroutines.GlobalScope"),none,Enum.valueOf((Class)type(BASE+"navigation.HubPage"),"Invites"),leave);
+                  org.json.JSONObject used=new org.json.JSONObject().put("id",1L).put("used",1).put("quota",1);
+                  call(hub,"setData",new org.json.JSONObject().put("space",new org.json.JSONObject().put("title","Вечерний клуб").put("is_owner",true)).put("invites",new org.json.JSONArray().put(used)));
+                  {
+                      Object stage=function(2,(p,m,a)->{
+                        if(old){
+                            Object body=function(3,(b,z,c)->{
+                                call(type(BASE+"navigation.CommunityInvitesKt"),"Invitations",hub,c[1],0);
+                                return singleton("kotlin.Unit");
+                            });
+                            call(type(BASE+"feature.settings.ui.SettingsComponentsKt"),"SettingsPageScaffold","Приглашения",none,null,null,null,null,body,a[0],0,60);
+                        }else call(type(BASE+"navigation.CommunityInvitesKt"),"InvitationPage",hub,a[0],0);
+                        return singleton("kotlin.Unit");
+                      });
+                      Object content=function(2,(p,m,a)->{
+                          call(type(BASE+"core.ui.theme.ThemeKt"),"PingogramTheme",null,true,null,null,false,null,null,stage,a[0],0,127);
+                          return singleton("kotlin.Unit");
+                      });
+                      android.widget.FrameLayout[] box=new android.widget.FrameLayout[1];
+                      runOnMainSync(()->{
+                          try{
+                              android.content.res.Configuration config=new android.content.res.Configuration(activity.getResources().getConfiguration());
+                              config.fontScale=wide?1.5f:(variant==1?1.2f:1f);
+                              Context configured=activity.createConfigurationContext(config);
+                              Context base=new android.content.ContextWrapper(activity) {
+                                  @Override public android.content.res.Resources getResources(){ return configured.getResources(); }
+                              };
+                              android.view.View v=(android.view.View)type("androidx.compose.ui.platform.ComposeView").getConstructor(Context.class,android.util.AttributeSet.class,int.class).newInstance(base,null,0);
+                              android.widget.FrameLayout layout=new android.widget.FrameLayout(activity);
+                              box[0]=layout;
+                              layout.setBackgroundColor(wide?0xff15151d:0xfffaf8ff);
+                              layout.addView(v,new android.widget.FrameLayout.LayoutParams(-1,-1));
+                              // Replace the underlying login UI so its input focus and Back handlers cannot consume events.
+                              activity.setContentView(layout,new android.view.ViewGroup.LayoutParams(-1,-1));
+                              call(v,"setContent",content);
+                          }catch(Exception e){throw new IllegalStateException(e);}
+                      });
+                      Thread.sleep(1450);
+                      exercise(wide,old);
+                      runOnMainSync(()->((android.view.ViewGroup)box[0].getParent()).removeView(box[0]));
+                  }
+              }
+          }
+          JAVA
+          set -eu
+          pkg=dev.lisurgut.yechat.debug
+          tar xOzf source/*.tar.gz ./app/debug.keystore > qa.jks
+          BT=$(dirname "$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -1)")
+          TARGET=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
+          mkdir -p assets tests
+          cat >AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ye.qa">
+            <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/>
+            <application android:hasCode="true" android:testOnly="true"/>
+            <instrumentation android:name="ye.qa.StudioProbe" android:targetPackage="dev.lisurgut.yechat.debug"/>
+          </manifest>
+          XML
+          javac -source 8 -target 8 -cp "$TARGET" -d tests StudioProbe.java
+          "$BT/d8" --min-api 26 --lib "$TARGET" tests/ye/qa/*.class
+          "$BT/aapt2" link -I "$TARGET" --manifest AndroidManifest.xml -A assets -o probe-raw.apk
+          zip -q probe-raw.apk classes.dex
+          "$BT/zipalign" -f 4 probe-raw.apk probe.apk
+          "$BT/apksigner" sign --ks qa.jks --ks-pass pass:android --key-pass pass:android probe.apk
+          rm -f qa.jks
+          mkdir -p screens
+          run_probe() {
+            adb logcat -c
+            timeout 125 adb shell am instrument -w ye.qa/ye.qa.StudioProbe | tee "$1.log"
+            adb logcat -d -s StudioProbe AndroidRuntime | grep -E 'StudioProbe|FATAL|Caused by:|Exception|Error:|Community|CreateServer|RoomKt|SettingsComponents' | head -55 || true
+            for pic in before default quota default-large quota-large invalid duration calendar chosen keyboard; do
+              ext=png
+              if adb shell run-as "$pkg" ls "cache/preview/$pic.$ext" >/dev/null 2>&1; then
+                adb exec-out run-as "$pkg" cat "cache/preview/$pic.$ext" > "screens/$pic.$ext"
+              fi
+            done
+            adb shell am force-stop "$pkg"
+          }
+          adb shell cmd uimode night no
+          adb install old/*.apk
+          adb install -t probe.apk
+          adb shell run-as "$pkg" touch marker
+          run_probe old
+          adb install -r new/*.apk
+          adb shell run-as "$pkg" ls marker
+          adb shell dumpsys package "$pkg" | grep 'versionName=0.7.9'
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          run_probe normal
+          adb shell cmd uimode night yes
+          adb shell wm density 470
+          sleep 3
+          run_probe large
+          grep -q PASS_INVITE_079 old.log
+          grep -q PASS_INVITE_079 normal.log
+          grep -q PASS_INVITE_079 large.log
+          test -s screens/chosen.png
+          test -s screens/quota-large.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens
+          path: screens
