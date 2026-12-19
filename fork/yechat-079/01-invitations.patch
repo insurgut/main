@@ -1,0 +1,454 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
+index 3eb70a4..1e59c7a 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
+@@ -135,6 +135,7 @@ internal fun SettingsGroupScope.toggle(label:String,value:Boolean,enabled:Boolea
+         return
+     }
+     if(h.page==HubPage.Roles){RoleWorkshop(h);return}
++    if(h.page==HubPage.Invites){InvitationPage(h);return}
+     key(h.page) {
+         SettingsPageScaffold(h.page.label,h::back,Modifier.imePadding(),h.bar){
+             Feedback(h)
+@@ -142,7 +143,6 @@ internal fun SettingsGroupScope.toggle(label:String,value:Boolean,enabled:Boolea
+                 HubPage.Home -> CommunityMenu(h)
+                 HubPage.Overview -> Overview(h)
+                 HubPage.Channels,HubPage.NewChannel,HubPage.Thread -> Channels(h,parent,onChannel)
+-                HubPage.Invites -> Invitations(h)
+                 HubPage.Auto -> AutoMod(h)
+                 HubPage.Limits -> Limits(h)
+                 HubPage.Audit -> Audit(h)
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt
+index bc855d4..092d096 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt
+@@ -2,6 +2,8 @@
+ package dev.kyralabs.pingogram.navigation
+ 
+ import androidx.activity.compose.BackHandler
++import androidx.compose.foundation.relocation.BringIntoViewRequester
++import androidx.compose.foundation.relocation.bringIntoViewRequester
+ import androidx.compose.foundation.layout.*
+ import androidx.compose.material3.*
+ import androidx.compose.runtime.*
+@@ -18,7 +20,6 @@ import org.json.JSONObject
+ import org.json.JSONArray
+ 
+ import android.content.Intent
+-import android.graphics.Bitmap
+ import android.graphics.BitmapFactory
+ import android.util.Base64
+ import androidx.activity.compose.rememberLauncherForActivityResult
+@@ -233,39 +234,80 @@ internal fun CreateServer(api: MainRelayClient, onBack: () -> Unit, joined: (Lon
+     }
+ }
+ 
+-@Composable internal fun Invitations(h:Community){
++@Composable
++internal fun InvitationPage(h: Community) {
++    SettingsPageScaffold(
++        title = HubPage.Invites.label,
++        onBack = h::back,
++        modifier = Modifier.imePadding(),
++        snackbarHostState = h.bar,
++        actions = if (h.start == HubPage.Invites) ({
++            TextButton(onClick = h::back, enabled = !h.busy, shapes = ButtonDefaults.shapes()) {
++                Text("Пропустить")
++            }
++        }) else null,
++    ) {
++        Feedback(h)
++        if (h.data.has("space")) Invitations(h)
++    }
++}
++
++@Composable private fun Invitations(h:Community){
+     val context=LocalContext.current
+     val scope=rememberCoroutineScope()
+-    var days by remember{mutableIntStateOf(30)}
+-    var quota by remember{mutableIntStateOf(0)}
++    var now by remember { mutableStateOf(java.time.ZonedDateTime.now()) }
++    LaunchedEffect(Unit) {
++        while (true) {
++            delay(15000)
++            now = java.time.ZonedDateTime.now()
++        }
++    }
+     var link by remember{mutableStateOf<JSONObject?>(null)}
+     var confirm by remember{mutableStateOf<JSONObject?>(null)}
+     var choose by remember{mutableStateOf<Pair<Long,String>?>(null)}
+     var contacts by remember{mutableStateOf(emptyList<Pair<Long,String>>())}
+-    var queued by remember(link){mutableStateOf(setOf<Long>())}
+     var sending by remember{mutableStateOf(false)}
+-    val first=h.start==HubPage.Invites
+-    fun generate(){
+-        h.save(action("invite_create").put("seconds",days*86400).put("quota",quota)){link=it}
++    LaunchedEffect(h) {
++        if (h.can("create_invites") || h.can("list_invites")) contacts = h.api.communityContacts()
+     }
+-    LaunchedEffect(h){
+-        if(first&&h.can("create_invites")&&h.data.cards("invites").isEmpty()&&!h.busy)generate()
+-        if(h.can("create_invites")||h.can("list_invites"))contacts=h.api.communityContacts()
++    val rows = h.data.cards("invites")
++    val active = rows.filter { r ->
++        r.optLong("expires") > now.toEpochSecond() &&
++            (r.optInt("quota") == 0 || r.optInt("used") < r.optInt("quota"))
++    }
++    val selected = link?.optString("invite")
++    val current = active.firstOrNull { selected != null && it.optString("invite") == selected }
++        ?: link?.takeIf { !h.can("list_invites") && it.optLong("expires") > now.toEpochSecond() }
++        ?: active.firstOrNull { it.has("invite") }
++    ServerMark(h.data.optString("icon"), h.info.optString("title"))
++    if (h.can("create_invites")) {
++        InviteOptions(!h.busy && !sending && active.size < 32, now) { seconds, quota ->
++            h.save(action("invite_create").put("seconds", seconds).put("quota", quota)) {
++                link = it.put("quota", quota)
++                choose = null
++            }
++        }
++        if (active.size >= 32) Text("Отзовите одну из 32 действующих ссылок, чтобы создать новую.")
+     }
+-    val active=h.data.cards("invites").filter{it.optInt("quota")==0||it.optInt("used")<it.optInt("quota")}
+-    val current=link?:active.firstOrNull{it.has("invite")}
+-    if(first)TextButton(onClick=h::back,enabled=!h.busy){Text("Пропустить")}
+     current?.let { row ->
+         val url=YeChatServerLinks.privateUrl(row.getString("invite"))
+-        Text("Добавить участников",style=MaterialTheme.typography.headlineSmall)
+-        SettingsGroup(footer="Действует до "+stamp(row.getLong("expires"))){
+-            entry(url,UiR.drawable.ic_link,"Скопировать"){
+-                context.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(android.content.ClipData.newPlainText("Приглашение",url))
+-                h.note("Ссылка скопирована")
+-            }
++        var queued by remember(url) { mutableStateOf(setOf<Long>()) }
++        val preview = remember { BringIntoViewRequester() }
++        LaunchedEffect(url, h.busy, selected) {
++            if (!h.busy && selected == row.optString("invite")) preview.bringIntoView()
+         }
+-        Primary("Поделиться ссылкой",!h.busy){
+-            context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,url),null))
++        val limit = row.optInt("quota")
++        val uses = if (limit == 0) "Без лимита" else "Вошли ${row.optInt("used")} из $limit"
++        Column(Modifier.fillMaxWidth().bringIntoViewRequester(preview), verticalArrangement = Arrangement.spacedBy(8.dp)) {
++            SettingsGroup(title="Пригласить по ссылке", footer="До "+stamp(row.getLong("expires"))+" · "+uses){
++                entry(url,UiR.drawable.ic_content_copy,"Скопировать"){
++                    context.getSystemService(android.content.ClipboardManager::class.java)?.setPrimaryClip(android.content.ClipData.newPlainText("Приглашение",url))
++                    h.note("Ссылка скопирована")
++                }
++            }
++            Primary("Поделиться ссылкой",!h.busy){
++                context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,url),null))
++            }
+         }
+         if(contacts.isNotEmpty())SettingsGroup(title="Недавние чаты"){
+             contacts.forEach{p->item(p.first){shapes->
+@@ -276,6 +318,7 @@ internal fun CreateServer(api: MainRelayClient, onBack: () -> Unit, joined: (Lon
+                 }){Text(p.second)}
+             }}
+         }
++        key(url) { DisposableEffect(Unit) { onDispose { choose = null } } }
+         choose?.let { p -> ConfirmationDialog(title="Отправить приглашение?",text=p.second,confirm="Отправить",onDismiss={choose=null},onConfirm={
+             sending=true
+             choose=null
+@@ -287,20 +330,10 @@ internal fun CreateServer(api: MainRelayClient, onBack: () -> Unit, joined: (Lon
+             }
+         }) }
+     }
+-    if(h.can("create_invites")){
+-        Text("Новая ссылка",style=MaterialTheme.typography.titleMedium)
+-        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+-            for(d in listOf(1,7,30))FilterChip(days==d,{days=d},{Text(if(d==1)"Сутки" else "$d дней")})
+-        }
+-        FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+-            for(q in listOf(0,1,10,100))FilterChip(quota==q,{quota=q},{Text(if(q==0)"Без лимита" else if(q==1)"Один вход" else "$q входов")})
+-        }
+-        Primary("Создать ссылку",!h.busy){generate()}
+-    }
+     if(active.isNotEmpty())SettingsGroup(title="Действующие ссылки"){
+         active.forEach { r ->item(r.getLong("id")){ shapes ->
+-            SettingsListItem(onClick={if(r.has("invite"))link=r},shapes=shapes,enabled=!h.busy,
+-                supportingContent={Text("До "+stamp(r.getLong("expires"))+" · Вошли "+r.optInt("used"))},
++            SettingsListItem(onClick={if(r.has("invite")){link=r;choose=null}},shapes=shapes,enabled=!h.busy && !sending,
++                supportingContent={Text("До "+stamp(r.getLong("expires"))+" · Вошли "+r.optInt("used") + if(r.optInt("quota")>0) " из "+r.optInt("quota") else "")},
+                 trailingContent={if(h.can("revoke_invites")) TextButton(onClick={confirm=action("invite_revoke").put("link",r.getLong("id"))}){Text("Отозвать")}}){
+                 Text(if(r.has("invite"))"…"+r.getString("invite").takeLast(6) else "№"+r.getLong("id"))
+             }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/InviteOptions.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/InviteOptions.kt
+new file mode 100644
+index 0000000..8b386dc
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/InviteOptions.kt
+@@ -0,0 +1,223 @@
++@file:OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class, androidx.compose.material3.ExperimentalMaterial3Api::class)
++package dev.kyralabs.pingogram.navigation
++
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.selection.selectableGroup
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.text.KeyboardActions
++import androidx.compose.foundation.text.KeyboardOptions
++import androidx.compose.foundation.text.TextAutoSize
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.platform.LocalFocusManager
++import androidx.compose.ui.semantics.*
++import androidx.compose.ui.text.input.ImeAction
++import androidx.compose.ui.text.input.KeyboardType
++import androidx.compose.ui.text.style.TextAlign
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.unit.sp
++import java.time.*
++import java.time.format.DateTimeFormatter
++import java.util.Locale
++
++private const val dayMillis = 86400000L
++private val calendarFormat = DateTimeFormatter.ofPattern("d MMMM", Locale.forLanguageTag("ru"))
++internal fun inviteDayText(days: Int) = when (days) {
++    1, 21 -> "$days день"
++    2, 3, 4, 22, 23, 24 -> "$days дня"
++    else -> "$days дней"
++}
++
++internal fun inviteLimit(text: String): Int? =
++    if (text.isEmpty()) 0 else text.toIntOrNull()?.takeIf { it in 1..100 }
++
++internal data class InviteTerm(val date: LocalDate, val days: Int, val seconds: Int)
++
++// DatePicker stores calendar dates at UTC midnight. Send a TTL, never that UTC timestamp.
++internal fun inviteTerm(now: ZonedDateTime, fixedDay: Long?, duration: Int): InviteTerm? {
++    if (fixedDay == null) {
++        if (duration !in 1..30) return null
++        return InviteTerm(now.plusSeconds(duration * 86400L).toLocalDate(), duration, duration * 86400)
++    }
++    val delta = fixedDay - now.toLocalDate().toEpochDay()
++    if (delta !in 1L..30L) return null
++    val end = now.plusDays(delta)
++    val seconds = Duration.between(now, end).seconds.coerceAtMost(30L * 86400)
++    if (seconds < 60 || now.plusSeconds(seconds).toLocalDate() != end.toLocalDate()) return null
++    return InviteTerm(end.toLocalDate(), delta.toInt(), seconds.toInt())
++}
++
++@Composable
++private fun InviteCalendar(now: ZonedDateTime, date: LocalDate, dismiss: () -> Unit, pick: (Long) -> Unit) {
++    val first = now.toLocalDate().plusDays(1)
++    val last = now.plusSeconds(30L * 86400).toLocalDate()
++    val allowed = remember(first, last) {
++        object : SelectableDates {
++            override fun isSelectableDate(utcTimeMillis: Long) =
++                utcTimeMillis / dayMillis in first.toEpochDay()..minOf(first.plusDays(29),last).toEpochDay()
++            override fun isSelectableYear(year: Int) = year in first.year..last.year
++        }
++    }
++    val state = rememberDatePickerState(
++        initialSelectedDateMillis = date.coerceIn(first, last).toEpochDay() * dayMillis,
++        yearRange = first.year..last.year,
++        selectableDates = allowed,
++    )
++    DatePickerDialog(
++        onDismissRequest = dismiss,
++        confirmButton = {
++            TextButton(
++                enabled = state.selectedDateMillis?.let(allowed::isSelectableDate) == true,
++                onClick = { state.selectedDateMillis?.let { pick(it / dayMillis) } },
++            ) { Text("Выбрать") }
++        },
++        dismissButton = { TextButton(onClick = dismiss) { Text("Отмена") } },
++    ) { DatePicker(state = state, title = null, showModeToggle = false) }
++}
++
++@Composable
++private fun DurationDialog(days: Int, dismiss: () -> Unit, pick: (Int) -> Unit) {
++    var value by rememberSaveable { mutableStateOf(days.toString()) }
++    val valid = value.toIntOrNull()?.takeIf { it in 1..30 }
++    AlertDialog(
++        onDismissRequest = dismiss,
++        title = { Text("Срок в днях") },
++        text = {
++            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
++                OutlinedTextField(
++                    value = value, onValueChange = { if (it.all(Char::isDigit)) value = it.take(6) },
++                    label = { Text("От 1 до 30") }, singleLine = true,
++                    isError = valid == null && value.isNotEmpty(),
++                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
++                    keyboardActions = KeyboardActions(onDone = { valid?.let(pick) }),
++                )
++                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
++                    for (n in listOf(1,7,30)) {
++                        FilterChip(valid == n, { value = n.toString() }, { Text(inviteDayText(n)) })
++                    }
++                }
++            }
++        },
++        confirmButton = { TextButton(enabled = valid != null, onClick = { valid?.let(pick) }) { Text("Готово") } },
++        dismissButton = { TextButton(onClick = dismiss) { Text("Отмена") } },
++    )
++}
++
++@Composable
++private fun RowScope.InviteOption(label: String, leading: Boolean, active: Boolean, enabled: Boolean, click: () -> Unit) {
++    val palette = MaterialTheme.colorScheme
++    ToggleButton(
++        checked = active, onCheckedChange = { click() }, enabled = enabled,
++        modifier = Modifier.weight(1f).fillMaxHeight().semantics { role = Role.RadioButton },
++        shapes = if (leading) ButtonGroupDefaults.connectedLeadingButtonShapes()
++                 else ButtonGroupDefaults.connectedTrailingButtonShapes(),
++        colors = ToggleButtonDefaults.colors(
++            containerColor = palette.surfaceContainer, contentColor = palette.onSurfaceVariant,
++            checkedContainerColor = palette.primary, checkedContentColor = palette.onPrimary,
++        ),
++        contentPadding = PaddingValues(horizontal = 8.dp),
++    ) {
++        Text(label, maxLines = 1, style = MaterialTheme.typography.labelLarge,
++            autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 15.sp))
++    }
++}
++
++@Composable
++private fun InvitePair(label: String, content: @Composable RowScope.() -> Unit) {
++    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
++        Text(label, Modifier.padding(start = 12.dp), style = MaterialTheme.typography.titleSmall,
++            color = MaterialTheme.colorScheme.primary)
++        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).height(IntrinsicSize.Min).selectableGroup(),
++            horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
++            content = content)
++    }
++}
++
++@Composable
++internal fun InviteOptions(enabled: Boolean, now: ZonedDateTime, create: (Int, Int) -> Unit) {
++    val focus = LocalFocusManager.current
++    var fixed by rememberSaveable { mutableStateOf<Long?>(null) }
++    var duration by rememberSaveable { mutableIntStateOf(30) }
++    var number by rememberSaveable { mutableStateOf("") }
++    var dialog by rememberSaveable { mutableIntStateOf(0) }
++    val term = inviteTerm(now, fixed, duration)
++    val quota = inviteLimit(number)
++    val custom = number.isNotEmpty()
++    val palette = MaterialTheme.colorScheme
++    val fill = when {
++        quota == null -> palette.errorContainer
++        custom -> palette.primary
++        else -> palette.surfaceContainer
++    }
++    val ink = when {
++        quota == null -> palette.onErrorContainer
++        custom -> palette.onPrimary
++        else -> palette.onSurfaceVariant
++    }
++    InvitePair("Срок действия") {
++        InviteOption(term?.let { "До " + it.date.format(calendarFormat) } ?: "Выбрать дату", true, fixed != null, enabled) {
++            focus.clearFocus()
++            dialog = 1
++        }
++        InviteOption(inviteDayText(term?.days ?: duration), false, fixed == null, enabled) {
++            focus.clearFocus()
++            dialog = 2
++        }
++    }
++    if (term == null) Text("Выберите новую дату", color = palette.error)
++    InvitePair("Лимит входов") {
++        InviteOption("Без лимита", true, !custom, enabled) {
++            focus.clearFocus()
++            number = ""
++        }
++        TextField(
++            value = number, onValueChange = { if (it.all(Char::isDigit)) number = it.take(8) },
++            modifier = Modifier.weight(1f).fillMaxHeight().semantics {
++                contentDescription = "Количество входов"
++                selected = custom
++            },
++            enabled = enabled, singleLine = true,
++            shape = if (custom) CircleShape else RoundedCornerShape(16, 50, 50, 16),
++            textStyle = MaterialTheme.typography.labelLarge.copy(textAlign = TextAlign.Center),
++            placeholder = { Text("От 1 до 100", Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
++                style = MaterialTheme.typography.labelLarge, maxLines = 1,
++                autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 15.sp)) },
++            colors = TextFieldDefaults.colors(
++                focusedContainerColor = fill, unfocusedContainerColor = fill,
++                focusedTextColor = ink, unfocusedTextColor = ink, cursorColor = ink,
++                focusedPlaceholderColor = ink, unfocusedPlaceholderColor = ink,
++                focusedIndicatorColor = Color.Transparent, unfocusedIndicatorColor = Color.Transparent,
++                disabledIndicatorColor = Color.Transparent,
++            ),
++            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
++            keyboardActions = KeyboardActions(onDone = { focus.clearFocus() }),
++        )
++    }
++    if (quota == null) Text("Введите от 1 до 100 или выберите «Без лимита»", color = palette.error)
++    Button(
++        onClick = {
++            focus.clearFocus()
++            val fresh = inviteTerm(ZonedDateTime.now(), fixed, duration)
++            if (fresh != null && quota != null) create(fresh.seconds, quota)
++        },
++        enabled = enabled && term != null && quota != null,
++        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp), shapes = ButtonDefaults.shapes(),
++    ) {
++        Icon(androidx.compose.ui.res.painterResource(dev.kyralabs.pingogram.core.ui.R.drawable.ic_link), null)
++        Spacer(Modifier.width(8.dp))
++        Text("Создать ссылку")
++    }
++    if (dialog == 1) InviteCalendar(now, term?.date ?: now.toLocalDate().plusDays(1), { dialog = 0 }) {
++        fixed = it
++        dialog = 0
++    }
++    if (dialog == 2) DurationDialog(term?.days ?: duration, { dialog = 0 }) {
++        duration = it
++        fixed = null
++        dialog = 0
++    }
++}
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/InviteOptionsTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/InviteOptionsTest.kt
+new file mode 100644
+index 0000000..6b8a2ba
+--- /dev/null
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/InviteOptionsTest.kt
+@@ -0,0 +1,45 @@
++package dev.kyralabs.pingogram.navigation
++
++import java.time.ZonedDateTime
++import org.junit.Assert.*
++import org.junit.Test
++
++class InviteOptionsTest {
++    private val now = ZonedDateTime.parse("2026-12-19T23:42+03:00[Europe/Moscow]")
++
++    @Test fun noLimitIsExplicit() {
++        assertEquals(0, inviteLimit(""))
++        for (n in 1..100) assertEquals(n, inviteLimit(n.toString()))
++        for (s in listOf("0","00","101","-2","a","999999999999")) assertNull(inviteLimit(s))
++    }
++
++    @Test fun calendarUsesLocalDateAcrossNewYear() {
++        val today = now.toLocalDate().toEpochDay()
++        for (n in 1..30) {
++            val term = inviteTerm(now, null, n)!!
++            assertEquals(now.toLocalDate().plusDays(n.toLong()), term.date)
++            assertEquals(term, inviteTerm(now, today + n, 30))
++            assertEquals(n * 86400, term.seconds)
++        }
++        for (n in listOf(-1,0,31)) {
++            assertNull(inviteTerm(now, null, n))
++            assertNull(inviteTerm(now, today + n, 30))
++        }
++    }
++
++    @Test fun calendarAndDurationHaveDifferentSemanticsOverDst() {
++        val spring = ZonedDateTime.parse("2026-03-28T15:00+01:00[Europe/Berlin]")
++        assertEquals(23 * 3600, inviteTerm(spring, spring.toLocalDate().toEpochDay()+1, 30)!!.seconds)
++        assertEquals(24 * 3600, inviteTerm(spring, null, 1)!!.seconds)
++        val autumn = ZonedDateTime.parse("2026-10-10T12:00+02:00[Europe/Berlin]")
++        assertEquals(30 * 86400, inviteTerm(autumn, autumn.toLocalDate().toEpochDay()+30, 30)!!.seconds)
++    }
++
++    @Test fun words() {
++        assertEquals("1 день", inviteDayText(1))
++        assertEquals("11 дней", inviteDayText(11))
++        assertEquals("21 день", inviteDayText(21))
++        assertEquals("24 дня", inviteDayText(24))
++        assertEquals("30 дней", inviteDayText(30))
++    }
++}
