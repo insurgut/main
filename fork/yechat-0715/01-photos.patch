@@ -1,0 +1,343 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+index 406c30c..523b731 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+@@ -149,6 +149,7 @@ internal fun MainProfileCardRoute(
+                         if (before === data) {
+                             data = before.copy(person = before.person.copy(
+                                 online = fresh.online, lastSeen = fresh.lastSeen, status = fresh.status,
++                                statusPhoto = fresh.statusPhoto, statusCards = fresh.statusCards, statusMode = fresh.statusMode,
+                                 statusText = fresh.statusText, statusIcon = fresh.statusIcon, statusEmoji = fresh.statusEmoji,
+                             ))
+                         }
+@@ -580,37 +581,13 @@ private fun ProfileCardScreen(
+     }
+     var statusOpen by rememberSaveable(person.id) { mutableStateOf(false) }
+     if (statusOpen) {
+-        var line by rememberSaveable { mutableStateOf(person.statusText) }
+-        var mode by rememberSaveable { mutableStateOf(if (person.status == "dnd") "dnd" else person.statusIcon) }
+-        AlertDialog(
+-            onDismissRequest = { if (!busy) statusOpen = false },
+-            title = { Text("Статус") },
+-            text = {
+-                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+-                    ProfileTextField(value = line, label = "Свой текст", enabled = !busy,
+-                        onValueChange = { line = it.filterNot { c -> c.isISOControl() }.take(64) })
+-                    Text("Оставь поле пустым для стандартной подписи.", style = MaterialTheme.typography.bodySmall)
+-                    for ((key, label) in listOf("auto" to "Автоматически", "online" to "В сети",
+-                        "offline" to "Не в сети", "dnd" to "Не беспокоить")) {
+-                        TextButton(onClick = { mode = key }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
+-                            androidx.compose.material3.RadioButton(selected = mode == key, onClick = null)
+-                            Text(label, Modifier.weight(1f).padding(start = 12.dp))
+-                        }
+-                    }
+-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+-                }
+-            },
+-            confirmButton = {
+-                Button(enabled = !busy, onClick = {
+-                    run {
+-                        val updated = relay.saveCardStatus(line.trim(), mode)
+-                        onSaved(data.copy(person = updated))
+-                        statusOpen = false
+-                    }
+-                }) { Text("Сохранить") }
+-            },
+-            dismissButton = { TextButton(enabled = !busy, onClick = { statusOpen = false }) { Text("Отмена") } },
+-        )
++        StatusPhotoSheet(person, busy, error, { statusOpen = false }) { cards, mode ->
++            run {
++                val updated = relay.saveCardStatus(cards, mode)
++                onSaved(data.copy(person = updated))
++                statusOpen = false
++            }
++        }
+     }
+     OwnProfilePage(
+         onStatus = { if (!busy) { error = null; statusOpen = true } },
+@@ -976,7 +953,9 @@ private fun ProfileArtwork(
+                             }
+                         }
+                         if (person.online != null || person.statusIcon != "auto" || person.status in listOf("custom", "dnd")) {
+-                            CardPresence(person, Modifier.align(Alignment.BottomEnd).size(34.dp))
++                            if (person.statusPhoto.isNotBlank()) {
++                                StatusPicture(person.statusPhoto, person.statusIcon, Modifier.align(Alignment.BottomEnd).size(42.dp))
++                            } else CardPresence(person, Modifier.align(Alignment.BottomEnd).size(34.dp))
+                         }
+                         CardPartMenu(CardPart.Avatar, menu, onMenu, actions)
+                     }
+@@ -1070,7 +1049,7 @@ private fun Modifier.moveCardPart(enabled: Boolean, width: Int, height: Int, mov
+         }
+     }
+ 
+-private suspend fun readPreview(context: Context, uri: Uri): Bitmap = withContext(Dispatchers.IO) {
++internal suspend fun readPreview(context: Context, uri: Uri): Bitmap = withContext(Dispatchers.IO) {
+     val resolver = context.contentResolver
+     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+     resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/StatusPhotoSheet.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/StatusPhotoSheet.kt
+new file mode 100644
+index 0000000..a9e58a3
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/StatusPhotoSheet.kt
+@@ -0,0 +1,202 @@
++package dev.kyralabs.pingogram.navigation
++
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.util.Base64
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.foundation.*
++import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.foundation.text.BasicTextField
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.SolidColor
++import androidx.compose.ui.graphics.StrokeCap
++import androidx.compose.ui.graphics.asImageBitmap
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.semantics.contentDescription
++import androidx.compose.ui.semantics.semantics
++import androidx.compose.ui.unit.dp
++import dev.kyralabs.pingogram.core.tdlib.main.Person
++import dev.kyralabs.pingogram.core.ui.R as UiR
++import dev.kyralabs.pingogram.core.ui.component.PingogramBottomSheet
++import kotlinx.coroutines.*
++import org.json.JSONObject
++import java.io.ByteArrayOutputStream
++
++private val states = listOf("online", "offline", "dnd")
++private val titles = listOf("В сети", "Не в сети", "Не беспокоить")
++
++@Composable
++internal fun StatusPicture(photo: String, key: String, modifier: Modifier) {
++    val picture = remember(photo) {
++        if (photo.isEmpty()) null else runCatching {
++            val bytes = Base64.decode(photo, Base64.NO_WRAP)
++            BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
++        }.getOrNull()
++    }
++    val edge = MaterialTheme.colorScheme.surfaceContainerLow
++    Box(modifier, contentAlignment = Alignment.Center) {
++        if (picture != null) {
++            Image(picture, null, Modifier.fillMaxSize().clip(CircleShape))
++        }
++        Canvas(Modifier.fillMaxSize()) {
++            val r = size.width * if (picture == null) .32f else .185f
++            val c = if (picture == null) center else Offset(size.width * .82f, size.height * .82f)
++            drawCircle(edge, r + 2.dp.toPx(), c)
++            drawCircle(when (key) {
++                "online" -> Color(0xFF21B978)
++                "dnd" -> Color(0xFFEB4850)
++                else -> Color(0xFF828996)
++            }, r, c)
++            if (key != "online") {
++                val d = Offset(.53f * r, if (key == "offline") -.53f * r else 0f)
++                drawLine(Color.White, c - d, c + d, .27f * r, StrokeCap.Round)
++            }
++        }
++    }
++}
++
++@OptIn(ExperimentalMaterial3Api::class)
++@Composable
++internal fun StatusPhotoSheet(
++    person: Person, busy: Boolean, failure: String?, dismiss: () -> Unit,
++    save: (String, String) -> Unit,
++) {
++    val ctx = LocalContext.current
++    val scope = rememberCoroutineScope()
++    val scheme = MaterialTheme.colorScheme
++    val surface = scheme.surfaceContainerLow
++    var mode by rememberSaveable { mutableStateOf(person.statusMode.ifBlank {
++        if (person.status == "dnd") "dnd" else person.statusIcon
++    }) }
++    var draft by rememberSaveable {
++        val saved = JSONObject(person.statusCards.ifBlank { "{}" })
++        val legacy = if (mode == "auto") "online" else mode
++        for (k in states) if (!saved.has(k)) {
++            saved.put(k, JSONObject().put("text", if (k == legacy || (mode == "auto" && k == "offline")) person.statusText else ""))
++        }
++        mutableStateOf(saved.toString())
++    }
++    fun change(key: String, field: String, value: String) {
++        val cards = JSONObject(draft)
++        cards.getJSONObject(key).put(field, value)
++        draft = cards.toString()
++    }
++    var picking by rememberSaveable { mutableStateOf("") }
++    var loading by remember { mutableStateOf(false) }
++    var problem by remember { mutableStateOf<String?>(null) }
++    val enabled = !busy && !loading
++    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
++        val key = picking
++        if (uri != null && key in states) {
++            loading = true
++            problem = null
++            scope.launch {
++                try {
++                    val photo = withContext(Dispatchers.IO) {
++                        val src = readPreview(ctx, uri)
++                        val side = minOf(src.width, src.height)
++                        val square = Bitmap.createBitmap(src, (src.width-side)/2, (src.height-side)/2, side, side)
++                        val thumb = Bitmap.createScaledBitmap(square, 80, 80, true)
++                        val bytes = ByteArrayOutputStream()
++                        check(thumb.compress(Bitmap.CompressFormat.JPEG, 85, bytes))
++                        Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP)
++                    }
++                    change(key, "photo", photo)
++                } catch (cancelled: CancellationException) {
++                    throw cancelled
++                } catch (_: Exception) {
++                    problem = "Не удалось открыть фото. Выбери другое."
++                } finally {
++                    loading = false
++                }
++            }
++        }
++    }
++    PingogramBottomSheet(
++        onDismissRequest = { if (!busy) dismiss() },
++        sheetState = rememberBottomSheetState(SheetValue.Hidden, enabledValues = setOf(SheetValue.Hidden, SheetValue.Expanded)),
++    ) {
++        Column(
++            Modifier.fillMaxWidth().fillMaxHeight(.40f).verticalScroll(rememberScrollState())
++                .padding(start = 16.dp, end = 16.dp, bottom = 12.dp),
++            verticalArrangement = Arrangement.spacedBy(8.dp),
++        ) {
++            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
++                Text("Статус", Modifier.weight(1f), style = MaterialTheme.typography.titleLarge)
++                FilterChip(selected = mode == "auto", enabled = enabled, onClick = { mode = "auto" }, label = { Text("Авто") })
++                Spacer(Modifier.width(8.dp))
++                Button(enabled = enabled, onClick = { save(draft, mode) }) { Text("Готово") }
++            }
++            val cards = remember(draft) { JSONObject(draft) }
++            states.forEachIndexed { index, key ->
++                val item = cards.getJSONObject(key)
++                val title = titles[index]
++                val photo = item.optString("photo")
++                val line = item.optString("text")
++                val active = mode == key
++                val shape = RoundedCornerShape(28.dp)
++                Box(Modifier.fillMaxWidth().heightIn(min = 70.dp)) {
++                    Row(
++                        Modifier.padding(top = 5.dp, end = 4.dp).fillMaxWidth().heightIn(min = 64.dp)
++                            .background(if (active) scheme.secondaryContainer else scheme.surfaceContainerHigh, shape)
++                            .then(if (active) Modifier.border(1.5.dp, scheme.primary, shape) else Modifier)
++                            .padding(start = 6.dp, end = 50.dp, top = 5.dp, bottom = 5.dp),
++                        verticalAlignment = Alignment.CenterVertically,
++                    ) {
++                        Box(Modifier.size(50.dp).clip(CircleShape).clickable(enabled = enabled, onClickLabel = title) { mode = key },
++                            contentAlignment = Alignment.Center) {
++                            StatusPicture(photo, key, Modifier.size(40.dp))
++                        }
++                        Spacer(Modifier.width(8.dp))
++                        Column(Modifier.weight(1f)) {
++                            Text(title, style = MaterialTheme.typography.labelMedium,
++                                color = if (active) scheme.primary else scheme.onSurfaceVariant)
++                            BasicTextField(
++                                value = line, enabled = enabled, singleLine = true,
++                                onValueChange = { value -> change(key, "text", value.filterNot { it.isISOControl() }.take(64)) },
++                                modifier = Modifier.fillMaxWidth().semantics { contentDescription = title },
++                                textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
++                                cursorBrush = SolidColor(scheme.primary),
++                                decorationBox = { input ->
++                                    Box(Modifier.fillMaxWidth().heightIn(min = 30.dp), contentAlignment = Alignment.CenterStart) {
++                                        if (line.isEmpty()) Text("Свой текст", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
++                                        input()
++                                    }
++                                },
++                            )
++                        }
++                    }
++                    var menu by remember { mutableStateOf(false) }
++                    fun upload() {
++                        picking = key
++                        picker.launch("image/*")
++                    }
++                    Box(Modifier.align(Alignment.TopEnd).size(48.dp).background(surface, CircleShape).padding(4.dp)) {
++                        FilledTonalIconButton(enabled = enabled, onClick = { if (photo.isBlank()) upload() else menu = true }) {
++                            if (loading && picking == key) CircularProgressIndicator(Modifier.size(20.dp))
++                            else Icon(painterResource(UiR.drawable.ic_yechat_upload), "Фото «$title»", Modifier.size(20.dp))
++                        }
++                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
++                            DropdownMenuItem(text = { Text("Заменить фото") }, onClick = { menu = false; upload() })
++                            DropdownMenuItem(text = { Text("Убрать фото") }, onClick = { menu = false; change(key, "photo", "") })
++                        }
++                    }
++                }
++            }
++            Text(problem ?: failure ?: "Нажми на значок слева, чтобы выбрать статус.",
++                color = if (problem != null || failure != null) scheme.error else scheme.onSurfaceVariant,
++                style = MaterialTheme.typography.bodySmall)
++        }
++    }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+index 4d702f9..f04b024 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+@@ -101,7 +101,7 @@ data class ProfileLook(
+     )
+ }
+ 
+-data class Person(val username: String, val id: Int, val nickname: String, val online: Boolean?, val chat: Boolean, val showOnline: Boolean, val hasPassword: Boolean, val avatar: Boolean, val background: Boolean = false, val status: String = "offline", val statusEmoji: String = "", val avatarX: Float = .5f, val avatarY: Float = .34f, val nameX: Float = .5f, val nameY: Float = .66f, val usernameX: Float = .5f, val usernameY: Float = .78f, val lastSeen: Int? = null, val about: String = "", val localContact: Boolean = false, val localContactHidden: Boolean = false, val localName: String = "", val localNote: String = "", val blockedByMe: Boolean = false, val usernameColors: List<String> = emptyList(), val styledPortrait: Boolean = false, val portraitDetails: PortraitDetails? = null, val look: ProfileLook = ProfileLook(), val publicUsernames: List<String> = listOf(username), val appearanceHint: UsernameAppearanceHint? = null, val appearanceSources: List<UsernameAppearanceHint>? = null, val savedAppearanceSource: String? = null, val canonicalUsernameHidden: Boolean = false, val statusText: String = "", val statusIcon: String = "auto") {
++data class Person(val username: String, val id: Int, val nickname: String, val online: Boolean?, val chat: Boolean, val showOnline: Boolean, val hasPassword: Boolean, val avatar: Boolean, val background: Boolean = false, val status: String = "offline", val statusEmoji: String = "", val avatarX: Float = .5f, val avatarY: Float = .34f, val nameX: Float = .5f, val nameY: Float = .66f, val usernameX: Float = .5f, val usernameY: Float = .78f, val lastSeen: Int? = null, val about: String = "", val localContact: Boolean = false, val localContactHidden: Boolean = false, val localName: String = "", val localNote: String = "", val blockedByMe: Boolean = false, val usernameColors: List<String> = emptyList(), val styledPortrait: Boolean = false, val portraitDetails: PortraitDetails? = null, val look: ProfileLook = ProfileLook(), val publicUsernames: List<String> = listOf(username), val appearanceHint: UsernameAppearanceHint? = null, val appearanceSources: List<UsernameAppearanceHint>? = null, val savedAppearanceSource: String? = null, val canonicalUsernameHidden: Boolean = false, val statusText: String = "", val statusIcon: String = "auto", val statusPhoto: String = "", val statusCards: String = "", val statusMode: String = "") {
+     val mediaIdentifier get() = if (canonicalUsernameHidden) "id-$id" else username
+     val publicUsername get() = publicUsernames.firstOrNull().orEmpty()
+     val title get() = localName.ifBlank {
+@@ -130,6 +130,9 @@ data class Person(val username: String, val id: Int, val nickname: String, val o
+             savedAppearanceSource = v.optString("username_appearance_source").takeIf(handlePattern::matches),
+             statusText = v.optString("status_text").take(64),
+             statusIcon = v.optString("status_icon", "auto"),
++            statusPhoto = v.optString("status_photo"),
++            statusCards = v.optJSONObject("status_cards")?.toString().orEmpty(),
++            statusMode = v.optString("status_mode"),
+             canonicalUsernameHidden = v.optBoolean("canonical_username_hidden"),
+         )
+     }
+@@ -1219,8 +1222,8 @@ internal class MainClient(private val context: Context, slot: Int) {
+         return updateSelf()
+     }
+ 
+-    @Synchronized fun saveCardStatus(text: String, icon: String): AccountView {
+-        authorized("PUT", "/v1/me/status", json("mode" to "card", "text" to text, "icon" to icon))
++    @Synchronized fun saveCardStatus(cards: String, icon: String): AccountView {
++        authorized("PUT", "/v1/me/status", json("mode" to "cards", "cards" to JSONObject(cards), "icon" to icon))
+         return updateSelf()
+     }
+ 
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+index 97e081f..b2fd7f1 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+@@ -273,7 +273,7 @@ class MainRelayClient internal constructor(
+         val known = current.people.values.firstOrNull { it.id.toLong() == userId }
+         val person = changePersonBlock(userId, blocked) ?: checkNotNull(known).copy(
+             avatar = false, background = false, online = null, lastSeen = null, about = "",
+-            status = "offline", statusEmoji = "", statusIcon = "auto", statusText = "", blockedByMe = blocked,
++            status = "offline", statusEmoji = "", statusIcon = "auto", statusText = "", statusPhoto = "", statusCards = "", statusMode = "", blockedByMe = blocked,
+         )
+         cardData(person, false)
+     }
+@@ -295,8 +295,8 @@ class MainRelayClient internal constructor(
+         bio = null
+     }
+ 
+-    suspend fun saveCardStatus(text: String, icon: String): Person = onRelay {
+-        val updated = relay.saveCardStatus(text, icon)
++    suspend fun saveCardStatus(cards: String, icon: String): Person = onRelay {
++        val updated = relay.saveCardStatus(cards, icon)
+         publish(updated)
+         updated.me
+     }
