@@ -1,0 +1,772 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+index 8267f91..bd98855 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+@@ -1,6 +1,9 @@
+ package dev.kyralabs.pingogram.navigation
+ 
+-import dev.kyralabs.pingogram.feature.auth.ui.components.AuthPrimaryButton
++import dev.kyralabs.pingogram.feature.profile.ui.ActionPill
++import dev.kyralabs.pingogram.feature.profile.ui.OwnProfilePage
++import dev.kyralabs.pingogram.core.ui.theme.spacing
++import androidx.compose.runtime.saveable.rememberSaveable
+ import dev.kyralabs.pingogram.core.ui.text.userContent
+ import androidx.compose.material3.SegmentedListItem
+ import dev.kyralabs.pingogram.feature.settings.ui.ProfileTextField
+@@ -20,8 +23,6 @@ import android.net.Uri
+ import androidx.activity.compose.BackHandler
+ import androidx.activity.compose.rememberLauncherForActivityResult
+ import androidx.activity.result.contract.ActivityResultContracts
+-import androidx.compose.animation.core.Animatable
+-import androidx.compose.animation.core.spring
+ import androidx.compose.foundation.Image
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.combinedClickable
+@@ -75,12 +76,9 @@ import androidx.compose.ui.draw.clip
+ import androidx.compose.ui.graphics.Brush
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.graphics.asImageBitmap
+-import androidx.compose.ui.graphics.graphicsLayer
+ import androidx.compose.ui.input.pointer.pointerInput
+ import androidx.compose.ui.layout.ContentScale
+ import androidx.compose.ui.platform.LocalContext
+-import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+-import androidx.compose.foundation.layout.heightIn
+ import androidx.compose.ui.res.painterResource
+ import androidx.compose.ui.text.style.TextOverflow
+ import androidx.compose.ui.unit.dp
+@@ -90,7 +88,6 @@ import dev.kyralabs.pingogram.core.tdlib.main.UsernameAppearanceEligibility
+ import dev.kyralabs.pingogram.core.tdlib.main.UsernameAppearanceOptions
+ import dev.kyralabs.pingogram.core.domain.model.Contrast
+ import dev.kyralabs.pingogram.core.ui.theme.pingogramExperimentalTypography
+-import dev.kyralabs.pingogram.feature.settings.ui.FieldGroup
+ import dev.kyralabs.pingogram.feature.settings.ui.ChoiceRow
+ import dev.kyralabs.pingogram.feature.settings.ui.SettingsGroup
+ import dev.kyralabs.pingogram.feature.settings.ui.StepSlider
+@@ -205,7 +202,7 @@ internal fun peerPresentation(data: ProfileCardData, changing: Boolean): PeerPre
+             ProfileArtwork(
+                 person, data.avatar, data.background, avatarPosition(person), namePosition(person),
+                 usernamePosition(person), displayName, person.publicUsername, person.usernameColors, look,
+-                contrast, Modifier.fillMaxSize(), null, headerInsets = top to bottom,
++                contrast, Modifier.fillMaxSize(), headerInsets = top to bottom,
+             )
+         },
+         photoInfo = person.portraitDetails?.let { details -> @Composable { PortraitDetailsButton(details) } },
+@@ -250,22 +247,54 @@ private fun cardTextStyle(font: Int, name: Boolean): androidx.compose.ui.text.Te
+     }
+ }
+ 
++private fun ownerRow(
++    key: String, title: String, detail: String?, icon: Int, enabled: Boolean, click: () -> Unit,
++) = ProfileRow(key) { shapes ->
++    SegmentedListItem(
++        onClick = click, enabled = enabled, shapes = shapes, colors = profileRowColors(),
++        leadingContent = { Icon(painterResource(icon), null) },
++        trailingContent = { Icon(painterResource(UiR.drawable.ic_chevron_right), null) },
++        supportingContent = detail?.let { label -> @Composable { Text(label) } },
++    ) { Text(title, style = MaterialTheme.typography.bodyLarge.userContent) }
++}
++
++internal fun validProfileHandle(value: String, allowEmpty: Boolean): Boolean {
++    val normalized = normalizedYeChatUsername(value)
++    return (normalized.isEmpty() && allowEmpty) || normalized.matches(Regex("[a-z0-9_]{3,32}"))
++}
++
+ @Composable
+-private fun ProfileButton(
+-    label: String,
+-    enabled: Boolean,
+-    primary: Boolean = false,
+-    onClick: () -> Unit,
++private fun ProfileValueDialog(
++    name: Boolean, initial: String, allowEmpty: Boolean, onDismiss: () -> Unit, apply: (String) -> Unit,
+ ) {
+-    if (primary) {
+-        AuthPrimaryButton(label, onClick, enabled = enabled, inProgress = false, modifier = Modifier.fillMaxWidth(), hero = true)
+-    } else {
+-        val height = ButtonDefaults.MediumContainerHeight
+-        FilledTonalButton(
+-            onClick = onClick, modifier = Modifier.fillMaxWidth().heightIn(min = height), enabled = enabled,
+-            shapes = ButtonDefaults.shapesFor(height), contentPadding = ButtonDefaults.contentPaddingFor(height),
+-        ) { Text(label) }
+-    }
++    var value by rememberSaveable { mutableStateOf(initial) }
++    val focus = remember { FocusRequester() }
++    val valid = name || validProfileHandle(value, allowEmpty)
++    val title = if (name) "Имя в профиле" else "Имя пользователя"
++    AlertDialog(
++        onDismissRequest = onDismiss,
++        title = { Text(title) },
++        text = {
++            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
++                ProfileTextField(
++                    value = value, label = if (name) "Имя" else "Публичный ник", enabled = true,
++                    prefix = if (name) null else "@",
++                    onValueChange = { value = (if (name) it else it.removePrefix("@")).take(32) },
++                    modifier = Modifier.focusRequester(focus),
++                )
++                if (!valid) {
++                    Text("От 3 до 32 символов. Латинские буквы, цифры и знак _.",
++                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
++                }
++            }
++            LaunchedEffect(Unit) { focus.requestFocus() }
++        },
++        confirmButton = {
++            Button(onClick = { apply(if (name) value.trim() else normalizedYeChatUsername(value)) },
++                enabled = valid, shapes = ButtonDefaults.shapes()) { Text("Готово") }
++        },
++        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
++    )
+ }
+ 
+ 
+@@ -279,9 +308,7 @@ private fun ProfileCardScreen(
+ ) {
+     val person = data.person
+     val context = LocalContext.current
+-    val keyboard = LocalSoftwareKeyboardController.current
+     val scope = rememberCoroutineScope()
+-    val scroll = rememberScrollState()
+     var editing by remember(person.id) { mutableStateOf(editImmediately && data.own) }
+     var busy by remember(person.id) { mutableStateOf(false) }
+     var draftName by remember(person.id, person.nickname) { mutableStateOf(person.nickname) }
+@@ -325,8 +352,7 @@ private fun ProfileCardScreen(
+     var menu by remember(person.id) { mutableStateOf<CardPart?>(null) }
+     var adjust by remember(person.id) { mutableStateOf<CardPart?>(null) }
+     var positioning by remember(person.id) { mutableStateOf<CardPart?>(null) }
+-    val nameFocus = remember { FocusRequester() }
+-    val usernameFocus = remember { FocusRequester() }
++    var textPart by remember(person.id) { mutableStateOf<CardPart?>(null) }
+     LaunchedEffect(relay, person.id, person.publicUsername, person.publicUsernames, data.own, inlineAppearance, appearanceRetry) {
+         appearanceCheckFailed = false
+         // Known city colors are already in the owner's profile response. Requests
+@@ -362,11 +388,6 @@ private fun ProfileCardScreen(
+         }
+         appearanceCheckFailed = true
+     }
+-    val entrance = remember(person.id) { Animatable(0f) }
+-    LaunchedEffect(person.id) {
+-        entrance.animateTo(1f, spring(dampingRatio = .8f, stiffness = 230f))
+-    }
+-
+     fun clearImages() {
+         avatarChanged = false
+         avatarUri = null
+@@ -385,6 +406,7 @@ private fun ProfileCardScreen(
+         username = usernamePosition(person)
+         look = person.look
+         menu = null
++        textPart = null
+         adjust = null
+         positioning = null
+         clearImages()
+@@ -425,8 +447,8 @@ private fun ProfileCardScreen(
+     val background = if (editing && backgroundChanged) backgroundPreview else data.background
+     val photo = if (editing && avatarChanged) avatarPreview else data.avatar
+     val normalized = normalizedYeChatUsername(draftUsername)
+-    val canSave = normalized.matches(Regex("[a-z0-9_]{3,32}")) ||
+-        normalized.isEmpty() && person.publicUsername.isEmpty()
++    val canSave = validProfileHandle(draftUsername, person.publicUsername.isEmpty())
++    val snackbar = remember(person.id) { SnackbarHostState() }
+     val allowedAppearanceTarget = data.own && (!editing || normalized == person.publicUsername)
+     val showAppearance = showUsernameAppearance(
+         own = data.own, savedUsername = person.publicUsername,
+@@ -446,6 +468,7 @@ private fun ProfileCardScreen(
+             clearImages()
+             editing = false
+             positioning = null
++            scope.launch { snackbar.showSnackbar("Профиль сохранён") }
+         } catch (_: PublicUsernameSlotsFullException) {
+             if (person.publicUsernames.any { it != person.username }) replacingUsername = true
+             else error = "Уже три юзернейма. Открой профиль заново, чтобы увидеть список."
+@@ -477,12 +500,17 @@ private fun ProfileCardScreen(
+                 ProfileArtwork(
+                     person, data.avatar, data.background, avatarPosition(person), namePosition(person),
+                     usernamePosition(person), person.title, person.publicUsername, colors, person.look, contrast,
+-                    Modifier.fillMaxWidth(), null,
++                    Modifier.fillMaxWidth(),
+                 )
+             },
+         )
+         return
+     }
++    fun share(username: String) {
++        val link = YeChatProfileLinks.create(person.id.toLong(), username) ?: "@$username"
++        val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
++        context.startActivity(Intent.createChooser(intent, null))
++    }
+     @Composable
+     fun ProfileUsernameRow(username: String, shapes: androidx.compose.material3.ListItemShapes) {
+         UsernameRow(
+@@ -492,11 +520,7 @@ private fun ProfileCardScreen(
+                 when (event) {
+                     is ProfileEvent.CopyUsername -> context.getSystemService(ClipboardManager::class.java)
+                         ?.setPrimaryClip(ClipData.newPlainText("Юзернейм", "@$username"))
+-                    is ProfileEvent.ShareUsername -> {
+-                        val link = YeChatProfileLinks.create(person.id.toLong(), username) ?: "@$username"
+-                        val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link)
+-                        context.startActivity(Intent.createChooser(intent, null))
+-                    }
++                    is ProfileEvent.ShareUsername -> share(username)
+                     else -> Unit
+                 }
+             },
+@@ -506,24 +530,52 @@ private fun ProfileCardScreen(
+             }) else null,
+         )
+     }
+-    BackHandler(enabled = editing) { if (!busy) cancel() }
+-    Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(scroll).padding(12.dp)) {
+-        Box {
+-            val activeLook = if (editing) look else person.look
++    val activeLook = if (editing) look else person.look
++    val current = positioning
++    val displayName = if (editing) draftName.trim().ifBlank {
++        normalized.takeIf(String::isNotEmpty)?.let { "@$it" } ?: "Пользователь #${person.id}"
++    } else person.title
++    LaunchedEffect(error) { error?.let { snackbar.showSnackbar(it) } }
++    fun beginEdit() {
++        error = null
++        editing = true
++    }
++    fun openPositions(part: CardPart) {
++        beginEdit()
++        positioning = part
++    }
++    BackHandler(enabled = editing) {
++        if (!busy) {
++            if (positioning != null) positioning = null else cancel()
++        }
++    }
++    OwnProfilePage(
++        id = person.id.toLong(), name = displayName, status = peerStatus(person),
++        coverAspect = background?.let { it.height.toFloat() / it.width }, coverRadius = activeLook.coverRadius,
++        editing = editing, positioning = current != null, snackbar = snackbar,
++        navigation = {
++            FilledTonalIconButton(onClick = { if (editing) cancel() else onBack() }, enabled = !busy) {
++                Icon(painterResource(if (editing) UiR.drawable.ic_close else UiR.drawable.ic_arrow_back),
++                    if (editing) "Отменить" else "Назад")
++            }
++        },
++        action = {
++            FilledTonalIconButton(
++                onClick = { if (editing) saveCard() else beginEdit() },
++                enabled = !busy && (!editing || canSave),
++            ) {
++                if (busy) CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
++                else Icon(painterResource(if (editing) UiR.drawable.ic_check else UiR.drawable.ic_edit),
++                    if (editing) "Сохранить" else "Редактировать")
++            }
++        },
++        artwork = { title, top, bottom ->
+             ProfileArtwork(
+-                person, photo, background, avatar, name, username,
+-                if (editing) draftName.ifBlank { normalized.takeIf(String::isNotEmpty)?.let { "@$it" } ?: person.title } else person.title,
++                person, photo, background, avatar, name, username, title,
+                 if (editing) normalized else person.publicUsername,
+                 person.usernameColors.takeIf { !editing || normalized == person.publicUsername }.orEmpty(),
+                 activeLook, Contrast.entries[activeLook.usernameContrast],
+-                Modifier.fillMaxWidth().graphicsLayer {
+-                    val progress = entrance.value.coerceIn(0f, 1f)
+-                    alpha = progress
+-                    translationY = -48.dp.toPx() * (1f - progress)
+-                    scaleX = .85f + .15f * progress
+-                    scaleY = .85f + .15f * progress
+-                },
+-                collapse = if (editing) null else (scroll.value / 8f).dp,
++                Modifier.fillMaxSize(), headerInsets = top to bottom,
+                 editable = editing && !busy,
+                 menu = menu,
+                 onMenu = { menu = it },
+@@ -542,8 +594,7 @@ private fun ProfileCardScreen(
+                         when (part) {
+                             CardPart.Cover -> pickBackground.launch("image/*")
+                             CardPart.Avatar -> pickAvatar.launch("image/*")
+-                            CardPart.Name -> { nameFocus.requestFocus(); keyboard?.show() }
+-                            CardPart.Username -> { usernameFocus.requestFocus(); keyboard?.show() }
++                            CardPart.Name, CardPart.Username -> textPart = part
+                         }
+                     }
+                     if (part == CardPart.Cover && background != null || part == CardPart.Avatar && photo != null ||
+@@ -581,86 +632,111 @@ private fun ProfileCardScreen(
+                     ) { close(); adjust = part }
+                 },
+             )
+-            FilledTonalIconButton(
+-                onClick = { if (editing) cancel() else onBack() },
+-                modifier = Modifier.align(Alignment.TopStart).padding(8.dp),
+-                enabled = !busy,
+-            ) {
+-                Icon(painterResource(if (editing) UiR.drawable.ic_close else UiR.drawable.ic_arrow_back), if (editing) "Отменить" else "Назад")
+-            }
+-            if (data.own) {
+-                FilledTonalIconButton(
+-                    onClick = {
+-                        if (editing) saveCard() else editing = true
+-                    },
+-                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+-                    enabled = !busy && (!editing || canSave),
+-                ) {
+-                    Icon(painterResource(if (editing) UiR.drawable.ic_check else UiR.drawable.ic_edit), if (editing) "Сохранить" else "Редактировать")
++        },
++        pills = {
++            if (current != null) {
++                ActionPill(UiR.drawable.ic_check, "Готово", { positioning = null }, primary = true, enabled = !busy)
++                ActionPill(UiR.drawable.ic_settings_backup_restore, "Сбросить", {
++                    when (current) {
++                        CardPart.Name -> name = Position(.5f, .66f)
++                        CardPart.Username -> username = Position(.5f, .78f)
++                        else -> avatar = Position(.5f, .34f)
++                    }
++                }, enabled = !busy)
++            } else if (editing) {
++                ActionPill(UiR.drawable.ic_photo_camera_filled, "Фото", {
++                    pickAvatar.launch("image/*")
++                }, primary = true, enabled = !busy)
++                ActionPill(UiR.drawable.ic_image_filled, "Обложка", {
++                    pickBackground.launch("image/*")
++                }, enabled = !busy)
++            } else {
++                ActionPill(UiR.drawable.ic_edit_filled, "Изменить", ::beginEdit, primary = true, enabled = !busy)
++                if (person.publicUsername.isNotBlank()) {
++                    ActionPill(UiR.drawable.ic_share, "Поделиться", { share(person.publicUsername) }, enabled = !busy)
++                } else {
++                    ActionPill(UiR.drawable.ic_alternate_email, "Юзернеймы", { usernamesOpen = true }, enabled = !busy)
+                 }
+             }
+-        }
+-        Column(Modifier.fillMaxWidth().padding(8.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+-            error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+-            if (showAppearance) {
+-                ProfileButton("Оформление юзернейма", !busy, primary = true) { appearanceOpen = true }
+-            } else if (allowedAppearanceTarget && appearanceCheckFailed) {
+-                ProfileButton("Загрузить оформление ещё раз", !busy) {
+-                    appearanceCheckFailed = false
+-                    appearanceRetry++
++        },
++    ) {
++        if (current != null) {
++            val point = when (current) {
++                CardPart.Name -> name
++                CardPart.Username -> username
++                else -> avatar
++            }
++            PositionEditor(current, point, !busy, { positioning = it }) {
++                when (current) {
++                    CardPart.Name -> name = it
++                    CardPart.Username -> username = it
++                    else -> avatar = it
+                 }
+             }
+-            if (editing) {
+-                val current = positioning
+-                FilledTonalButton(
+-                    onClick = { positioning = if (current == null) CardPart.Avatar else null },
+-                    enabled = !busy, modifier = Modifier.fillMaxWidth(), shapes = ButtonDefaults.shapes(),
+-                ) { Text(if (current == null) "Расположение" else "Скрыть настройку расположения") }
+-                if (current != null) {
+-                    val point = when (current) {
+-                        CardPart.Name -> name
+-                        CardPart.Username -> username
+-                        else -> avatar
+-                    }
+-                    PositionEditor(current, point, !busy, { positioning = it }) {
+-                        when (current) {
+-                            CardPart.Name -> name = it
+-                            CardPart.Username -> username = it
+-                            else -> avatar = it
+-                        }
+-                    }
++        } else {
++            ProfileGroup(title = "Информация", rows = buildList {
++                if (editing) {
++                    add(ownerRow("name", draftName.ifBlank { "Добавить имя" }, "Имя в профиле",
++                        UiR.drawable.ic_edit, !busy) { textPart = CardPart.Name })
++                    add(ownerRow("username", normalized.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "Добавить ник",
++                        "Имя пользователя", UiR.drawable.ic_edit, !busy) { textPart = CardPart.Username })
+                 } else {
+-                    Text("Перетащи аватар, имя или ник. Нажми на элемент или фон, чтобы изменить его.",
+-                        color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
++                    person.publicUsernames.forEach { alias ->
++                        add(ProfileRow("username:$alias") { shapes -> ProfileUsernameRow(alias, shapes) })
++                    }
+                 }
+-                FieldGroup(title = "Профиль") {
+-                    ProfileTextField(
+-                        value = draftName, onValueChange = { draftName = it.take(32) },
+-                        label = "Имя в профиле", singleLine = true, enabled = !busy, modifier = Modifier.focusRequester(nameFocus),
+-                    )
+-                    ProfileTextField(
+-                        value = draftUsername, onValueChange = { draftUsername = it.take(33) },
+-                        label = "Публичный юзернейм", singleLine = true, enabled = !busy,
+-                        modifier = Modifier.focusRequester(usernameFocus),
+-                    )
++                add(profileIdRow(person.id.toLong()))
++            })
++            val section = Modifier.padding(top = MaterialTheme.spacing.extraLarge)
++            ProfileGroup(title = "Оформление", modifier = section, rows = buildList {
++                add(ownerRow("position", "Расположение", null, UiR.drawable.ic_tune, !busy) {
++                    openPositions(CardPart.Avatar)
++                })
++                if (showAppearance) {
++                    add(ownerRow("palette", "Цвета юзернейма", null, UiR.drawable.ic_palette, !busy) {
++                        appearanceOpen = true
++                    })
++                } else if (allowedAppearanceTarget && appearanceCheckFailed) {
++                    add(ownerRow("palette-retry", "Загрузить оформление ещё раз", null, UiR.drawable.ic_palette, !busy) {
++                        appearanceCheckFailed = false
++                        appearanceRetry++
++                    })
+                 }
+-            } else {
+-                ProfileGroup(title = "Информация", rows = buildList {
+-                    add(profileIdRow(person.id.toLong()))
+-                    person.publicUsernames.forEach { username ->
+-                        add(ProfileRow("username:$username") { shapes -> ProfileUsernameRow(username, shapes) })
+-                    }
+-                    add(ProfileRow("manage_usernames") { shapes ->
+-                        SegmentedListItem(
+-                            onClick = { usernamesOpen = true }, enabled = !busy, shapes = shapes, colors = profileRowColors(),
+-                            supportingContent = { Text("${person.publicUsernames.size} из 3") },
+-                        ) { Text("Управление юзернеймами") }
++                if (editing) {
++                    add(ownerRow("avatar", "Скругление аватара", "${look.avatarRadius} dp", UiR.drawable.ic_person_filled, !busy) {
++                        adjust = CardPart.Avatar
+                     })
+-                })
++                    add(ownerRow("cover", "Скругление обложки", "${look.coverRadius} dp", UiR.drawable.ic_image, !busy) {
++                        adjust = CardPart.Cover
++                    })
++                    add(ownerRow("name-font", "Шрифт имени", fontLabel(look.nameFont), UiR.drawable.ic_format_bold, !busy) {
++                        adjust = CardPart.Name
++                    })
++                    add(ownerRow("nick-font", "Шрифт юзернейма", fontLabel(look.usernameFont), UiR.drawable.ic_alternate_email, !busy) {
++                        adjust = CardPart.Username
++                    })
++                }
++            })
++            if (!editing) {
++                ProfileGroup(title = "Ещё", modifier = section, rows = listOf(
++                    ownerRow("manage_usernames", "Управление юзернеймами", "${person.publicUsernames.size} из 3",
++                        UiR.drawable.ic_alternate_email, !busy) { usernamesOpen = true },
++                ))
+                 person.portraitDetails?.let { PortraitDetailsButton(it) }
+             }
+         }
+     }
++    textPart?.let { part ->
++        val isName = part == CardPart.Name
++        ProfileValueDialog(
++            isName, if (isName) draftName else draftUsername,
++            allowEmpty = isName || person.publicUsername.isEmpty(),
++            onDismiss = { textPart = null },
++        ) { value ->
++            if (isName) draftName = value else draftUsername = value
++            textPart = null
++        }
++    }
+     if (replacingUsername) {
+         AlertDialog(
+             onDismissRequest = { replacingUsername = false },
+@@ -767,7 +843,6 @@ private fun ProfileArtwork(
+     look: ProfileLook,
+     contrast: Contrast,
+     modifier: Modifier,
+-    collapse: Dp?,
+     headerInsets: Pair<Dp, Dp>? = null,
+     editable: Boolean = false,
+     menu: CardPart? = null,
+@@ -786,7 +861,7 @@ private fun ProfileArtwork(
+         val expanded = profileArtworkHeight(maxWidth, background?.let { it.height.toFloat() / it.width }, LocalDensity.current.fontScale)
+         Card(
+             if (headerInsets != null) Modifier.fillMaxSize()
+-            else Modifier.fillMaxWidth().height((expanded - (collapse ?: 0.dp)).coerceAtLeast(225.dp)),
++            else Modifier.fillMaxWidth().height(expanded),
+             shape = RoundedCornerShape(if (headerInsets != null) 0.dp else look.coverRadius.dp),
+         ) {
+             Box(Modifier.fillMaxSize()) {
+@@ -818,7 +893,7 @@ private fun ProfileArtwork(
+                                 Text(label.removePrefix("@").take(1).uppercase(), style = MaterialTheme.typography.headlineLarge)
+                             }
+                         }
+-                        if (!editable && (person.online != null || person.status == "dnd" || person.status == "custom")) {
++                        if (person.online != null || person.status == "dnd" || person.status == "custom") {
+                             Surface(
+                                 Modifier.align(Alignment.BottomEnd).size(27.dp),
+                                 shape = CircleShape, color = MaterialTheme.colorScheme.surface,
+@@ -913,13 +988,6 @@ private fun PositionEditor(
+                 }
+             }
+         }
+-        TextButton(onClick = {
+-            update(Position(.5f, when (part) {
+-                CardPart.Name -> .66f
+-                CardPart.Username -> .78f
+-                else -> .34f
+-            }))
+-        }) { Text("Вернуть исходное положение") }
+     }
+ }
+ 
+@@ -952,6 +1020,6 @@ private fun profileIdRow(id: Long) = ProfileRow("id") { shapes ->
+                 ClipData.newPlainText("ID пользователя", id.toString()),
+             )
+         },
+-        supportingContent = { Text("ID пользователя") },
++        supportingContent = { Text("ID") },
+     ) { Text(id.toString()) }
+ }
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/PeerStatusTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/PeerStatusTest.kt
+index befed40..0e9c52f 100644
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/PeerStatusTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/PeerStatusTest.kt
+@@ -33,4 +33,14 @@ class PeerStatusTest {
+         assertEquals(0, cardOrigin(.66f, 180, 240))
+         assertEquals(223, cardOrigin(.78f, 310, 38))
+     }
++
++    @Test fun editorValidatesNewHandlesWithoutPublishingHiddenOnes() {
++        assertTrue(validProfileHandle("", allowEmpty = true))
++        assertFalse(validProfileHandle("", allowEmpty = false))
++        assertTrue(validProfileHandle("@NoRd", allowEmpty = false))
++        assertFalse(validProfileHandle("абв", allowEmpty = false))
++        assertFalse(validProfileHandle("ab", allowEmpty = true))
++        assertTrue(validProfileHandle("x".repeat(32), allowEmpty = false))
++        assertFalse(validProfileHandle("x".repeat(33), allowEmpty = false))
++    }
+ }
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ActionPillRow.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ActionPillRow.kt
+index d75b728..2359fac 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ActionPillRow.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ActionPillRow.kt
+@@ -18,7 +18,7 @@ import kotlin.math.sign
+  * one-line width (its maximum intrinsic width), so nothing is measured twice and nothing changes after the first frame.
+  */
+ @Composable
+-internal fun ActionPillRow(
++fun ActionPillRow(
+     modifier: Modifier = Modifier,
+     content: @Composable () -> Unit,
+ ) {
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/OwnProfilePage.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/OwnProfilePage.kt
+new file mode 100644
+index 0000000..248f70f
+--- /dev/null
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/OwnProfilePage.kt
+@@ -0,0 +1,76 @@
++package dev.kyralabs.pingogram.feature.profile.ui
++
++import androidx.compose.foundation.layout.BoxWithConstraints
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.ColumnScope
++import androidx.compose.foundation.layout.consumeWindowInsets
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.imePadding
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Scaffold
++import androidx.compose.material3.SnackbarHost
++import androidx.compose.material3.SnackbarHostState
++import androidx.compose.material3.TopAppBarDefaults
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.input.nestedscroll.nestedScroll
++import androidx.compose.ui.unit.Dp
++import androidx.compose.ui.unit.max
++import dev.kyralabs.pingogram.core.ui.component.windowMargin
++import dev.kyralabs.pingogram.core.ui.text.UiText
++import dev.kyralabs.pingogram.core.ui.theme.sizes
++import dev.kyralabs.pingogram.core.ui.theme.spacing
++
++/** The owner's display and edit modes share the peer cover, the action row and the profile grid's insets. */
++@Composable
++fun OwnProfilePage(
++    id: Long,
++    name: String,
++    status: String,
++    coverAspect: Float?,
++    coverRadius: Int,
++    editing: Boolean,
++    positioning: Boolean,
++    snackbar: SnackbarHostState,
++    navigation: @Composable () -> Unit,
++    action: @Composable () -> Unit,
++    artwork: @Composable (String, Dp, Dp) -> Unit,
++    pills: @Composable () -> Unit,
++    content: @Composable ColumnScope.() -> Unit,
++) {
++    val scroll = rememberScrollState()
++    val behavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
++    val margin = windowMargin()
++    val spacing = MaterialTheme.spacing
++    val maxContent = MaterialTheme.sizes.contentMaxWidth
++    LaunchedEffect(editing, positioning) {
++        scroll.scrollTo(0)
++        behavior.state.heightOffset = 0f
++        behavior.state.contentOffset = 0f
++    }
++    Scaffold(
++        modifier = Modifier.nestedScroll(behavior.nestedScrollConnection),
++        containerColor = profilePageColor(),
++        snackbarHost = { SnackbarHost(snackbar) },
++        topBar = {
++            ProfileCoverBar(
++                ProfileHeader(userId = id, name = UiText.Plain(name), photo = null),
++                status, coverAspect, coverRadius, behavior,
++                editing = editing, artwork = artwork, navigation = navigation,
++                actions = { action() },
++            )
++        },
++    ) { padding ->
++        BoxWithConstraints(Modifier.fillMaxSize().padding(padding).consumeWindowInsets(padding).imePadding()) {
++            val inset = max(margin, (maxWidth - maxContent) / 2)
++            Column(Modifier.fillMaxSize().verticalScroll(scroll).padding(horizontal = inset)) {
++                ActionPillRow(Modifier.padding(top = spacing.small)) { pills() }
++                Column(Modifier.padding(vertical = spacing.extraLarge), content = content)
++            }
++        }
++    }
++}
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
+index 5c35997..07b403d 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
+@@ -31,12 +31,14 @@ import androidx.compose.material3.Text
+ import androidx.compose.material3.TopAppBarDefaults
+ import androidx.compose.material3.TopAppBarScrollBehavior
+ import androidx.compose.material3.TwoRowsTopAppBar
++import androidx.compose.material3.TopAppBar
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.derivedStateOf
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.remember
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.zIndex
+ import androidx.compose.ui.draw.clip
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.platform.LocalDensity
+@@ -94,7 +96,18 @@ internal fun ProfileTopBar(
+     val collapsing by remember(scrollBehavior) { derivedStateOf { scrollBehavior.state.collapsedFraction > HALF } }
+     val peer = LocalPeerPresentation.current
+     if (peer != null && header != null) {
+-        PeerCoverBar(peer, header, scrollBehavior, onBack, modifier, actions)
++        ProfileCoverBar(
++            header, peer.status, peer.coverAspect, peer.coverRadius, scrollBehavior, modifier,
++            artwork = peer.artwork,
++            navigation = {
++                if (onBack != null) {
++                    FilledTonalIconButton(onClick = onBack) {
++                        Icon(painterResource(UiR.drawable.ic_arrow_back), stringResource(R.string.profile_back))
++                    }
++                }
++            },
++            actions = actions,
++        )
+         return
+     }
+     val tint = profileTint(header?.profileColor)
+@@ -147,12 +160,16 @@ internal fun ProfileTopBar(
+  * layer behind it, measured at its expanded size even during a drag so the crop never jumps.
+  */
+ @Composable
+-private fun PeerCoverBar(
+-    peer: PeerPresentation,
++internal fun ProfileCoverBar(
+     header: ProfileHeader,
++    status: String,
++    coverAspect: Float?,
++    coverRadius: Int,
+     behavior: TopAppBarScrollBehavior,
+-    onBack: (() -> Unit)?,
+-    modifier: Modifier,
++    modifier: Modifier = Modifier,
++    editing: Boolean = false,
++    artwork: @Composable (String, Dp, Dp) -> Unit,
++    navigation: @Composable () -> Unit,
+     actions: @Composable RowScope.(Boolean) -> Unit,
+ ) {
+     val name = header.name.resolve()
+@@ -161,12 +178,30 @@ private fun PeerCoverBar(
+     val top = insets.asPaddingValues().calculateTopPadding()
+     val statusHeight = with(density) { MaterialTheme.typography.bodyMedium.lineHeight.toDp() } + 16.dp
+     val collapsed by remember(behavior) { derivedStateOf { behavior.state.collapsedFraction > .75f } }
+-    val edge = peer.coverRadius.dp
++    val edge = coverRadius.dp
+     BoxWithConstraints(
+         modifier.fillMaxWidth().clip(RoundedCornerShape(bottomStart = edge, bottomEnd = edge))
+             .background(MaterialTheme.colorScheme.surfaceContainer),
+     ) {
+-        val expanded = profileArtworkHeight(maxWidth, peer.coverAspect, density.fontScale) + statusHeight
++        val expanded = profileArtworkHeight(maxWidth, coverAspect, density.fontScale) + statusHeight
++        val transparent = TopAppBarDefaults.topAppBarColors(
++            containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent,
++        )
++        // While editing, place the draggable artwork above Material's drag surface.
++        // The small toolbar leaves the rest of the cover available for touch targets.
++        val interactive = editing && !collapsed
++        TwoRowsTopAppBar(
++            title = { large -> if (!large && collapsed) ProfileTitle(header, false, true) },
++            navigationIcon = { if (!interactive) navigation() },
++            actions = { if (!interactive) actions(collapsed) },
++            titleHorizontalAlignment = Alignment.CenterHorizontally,
++            collapsedHeight = TopAppBarDefaults.LargeAppBarCollapsedHeight,
++            expandedHeight = expanded,
++            windowInsets = insets,
++            colors = transparent,
++            scrollBehavior = behavior,
++            modifier = Modifier.zIndex(if (interactive) 0f else 1f),
++        )
+         if (!collapsed) {
+             androidx.compose.foundation.layout.Box(
+                 Modifier.matchParentSize().wrapContentHeight(Alignment.Bottom, unbounded = true)
+@@ -174,33 +209,24 @@ private fun PeerCoverBar(
+                         alpha = (3f - behavior.state.collapsedFraction * 4f).coerceIn(0f, 1f)
+                     },
+             ) {
+-                peer.artwork(name, top, statusHeight)
++                artwork(name, top, statusHeight)
+                 Text(
+-                    peer.status, style = MaterialTheme.typography.bodyMedium, color = Color.White,
++                    status, style = MaterialTheme.typography.bodyMedium, color = Color.White,
+                     maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+                     modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp, vertical = 10.dp),
+                 )
+             }
+         }
+-        TwoRowsTopAppBar(
+-            title = { large -> if (!large && collapsed) ProfileTitle(header, false, true) },
+-            navigationIcon = {
+-                if (onBack != null) {
+-                    FilledTonalIconButton(onClick = onBack) {
+-                        Icon(painterResource(UiR.drawable.ic_arrow_back), stringResource(R.string.profile_back))
+-                    }
+-                }
+-            },
+-            actions = { actions(collapsed) },
+-            titleHorizontalAlignment = Alignment.CenterHorizontally,
+-            collapsedHeight = TopAppBarDefaults.LargeAppBarCollapsedHeight,
+-            expandedHeight = expanded,
+-            windowInsets = insets,
+-            colors = TopAppBarDefaults.topAppBarColors(
+-                containerColor = Color.Transparent, scrolledContainerColor = Color.Transparent,
+-            ),
+-            scrollBehavior = behavior,
+-        )
++        if (interactive) {
++            TopAppBar(
++                title = {},
++                navigationIcon = navigation,
++                actions = { actions(false) },
++                expandedHeight = TopAppBarDefaults.LargeAppBarCollapsedHeight,
++                windowInsets = insets,
++                colors = transparent,
++            )
++        }
+     }
+ }
+ 
