@@ -47,7 +47,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           for i in $(seq 1 66); do
-            result=$(gh run view 50645170215 --repo "$GITHUB_REPOSITORY" --json conclusion -q '.conclusion // ""')
+            result=$(gh run view 50646218788 --repo "$GITHUB_REPOSITORY" --json conclusion -q '.conclusion // ""')
             if [ "$result" = "success" ]; then exit 0; fi
             if [ -n "$result" ]; then exit 1; fi
             sleep 15
@@ -62,13 +62,13 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 50645170215
+          run-id: 50646218788
           name: yechat-0.7.12-x86_64-test
           path: new
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
-          run-id: 50645170215
+          run-id: 50646218788
           name: yechat-0.7.12-android-source
           path: source
       - name: Upgrade and check the profile and owner editor with local data
@@ -523,6 +523,20 @@ jobs:
           test -s screens/media.png
           test -s screens/editor.png
           test -s screens/owner.png
+          # Exclude the device clock and different toolbar actions. Compare every RGB pixel
+          # from the start of the avatar area through the status, including 150% font scale.
+          compare_cover() {
+            local first="$1" second="$2" rect="$3" frame
+            for frame in "$first" "$second"; do
+              ffmpeg -y -v error -i "screens/$frame.png" -vf "crop=$rect" -pix_fmt rgb24 -threads 1 -f rawvideo "$frame.rgb"
+              test -s "$frame.rgb"
+            done
+            cmp "$first.rgb" "$second.rgb"
+            echo "Identical cover: $first and $second"
+          }
+          compare_cover profile editor 1080:884:0:246
+          compare_cover owner editor 1080:884:0:246
+          compare_cover large editLarge 1080:1460:0:260
       - uses: actions/upload-artifact@v4
         if: always()
         with:
