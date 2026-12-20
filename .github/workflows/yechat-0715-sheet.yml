@@ -338,8 +338,9 @@ jobs:
                   check(press("Отменить"));
                   shot("owner");
                   check(press("В сети"));
-                  shot("sheet");
                   check(awaitLabel("Авто")!=null);
+                  Thread.sleep(2500);
+                  shot("sheet");
               }
               private void editFields()throws Exception{
                   check(press("Имя в профиле"));
