@@ -1,0 +1,25 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+index bd98855..767a67f 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+@@ -917,8 +917,9 @@ private fun ProfileArtwork(
+                         contentAlignment = Alignment.Center,
+                     ) {
+                         Box(
+-                            if (editable) Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape)
+-                                .menuTarget(CardPart.Name).padding(horizontal = 6.dp) else Modifier,
++                            // Reserve the same touch target in both modes. Edit-only padding changed
++                            // the auto-sized font for long names and moved odd-height text by a pixel.
++                            Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).menuTarget(CardPart.Name),
+                             contentAlignment = Alignment.Center,
+                         ) {
+                             Text(label, style = cardTextStyle(look.nameFont, true), color = Color.White,
+@@ -931,7 +932,7 @@ private fun ProfileArtwork(
+                         Modifier.align(Alignment.TopStart).widthIn(max = maxWidth * .78f)
+                             .cardPosition(username, width, height)
+                             .moveCardPart(editable, width, height) { dx, dy -> onMove(CardPart.Username, dx, dy) }
+-                            .then(if (editable) Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).clip(CircleShape).menuTarget(CardPart.Username) else Modifier),
++                            .sizeIn(minWidth = 48.dp, minHeight = 48.dp).menuTarget(CardPart.Username),
+                         contentAlignment = Alignment.Center,
+                     ) {
+                         if (handle.isEmpty() && editable) Text("Добавить ник", color = Color.White, style = MaterialTheme.typography.bodyMedium)
