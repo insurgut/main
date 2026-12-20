@@ -380,10 +380,10 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 					matches[username] = len(options.Palettes)
 				}
 			}
-			write(w, 200, map[string]any{"status": "ok", "version": "0.7.14", "city_palettes": matches})
+			write(w, 200, map[string]any{"status": "ok", "version": "0.7.15", "city_palettes": matches})
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.7.14"})
+		write(w, 200, map[string]string{"status": "ok", "version": "0.7.15"})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -2293,6 +2293,9 @@ type profileInfo struct {
 	UsernameX                 *float64                `json:"username_x,omitempty"`
 	UsernameY                 *float64                `json:"username_y,omitempty"`
 	Status                    string                  `json:"status,omitempty"`
+	StatusPhoto string `json:"status_photo,omitempty"`
+	StatusCards map[string]statusCard `json:"status_cards,omitempty"`
+	StatusMode string `json:"status_mode,omitempty"`
 	StatusText string `json:"status_text,omitempty"`
 	StatusIcon string `json:"status_icon,omitempty"`
 	StatusEmoji               string                  `json:"status_emoji,omitempty"`
@@ -2430,7 +2433,31 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		reply.UsernameX = &usernameX
 		reply.UsernameY = &usernameY
 	}
-	if statusPresent && allowed[prefs.Status] && strings.HasPrefix(mode, "card:") {
+	if statusPresent && strings.HasPrefix(mode, "cards:") {
+		raw := reply.StatusEmoji
+		reply.StatusEmoji = ""
+		if allowed[prefs.Status] || reply.Username == owner {
+			var cards map[string]statusCard
+			if json.Unmarshal([]byte(raw), &cards) == nil {
+				key := strings.TrimPrefix(mode,"cards:")
+				if reply.Username == owner {
+					reply.StatusMode,reply.StatusCards = key,cards
+				}
+				if key=="auto" {
+					key=""
+					if reply.Online!=nil {
+						key="offline"
+						if *reply.Online { key="online" }
+					}
+				}
+				if card,ok:=cards[key];ok {
+					reply.StatusIcon,reply.StatusText,reply.StatusPhoto=key,card.Text,card.Photo
+					if key=="dnd" {reply.Status="dnd"}
+				}
+			}
+		}
+		if reply.Status!="dnd" && reply.Online!=nil && *reply.Online {reply.Status="online"}
+	} else if statusPresent && allowed[prefs.Status] && strings.HasPrefix(mode, "card:") {
 		reply.StatusText = reply.StatusEmoji
 		reply.StatusEmoji = ""
 		reply.StatusIcon = strings.TrimPrefix(mode, "card:")
@@ -2994,12 +3021,18 @@ func (s *service) setProfileStatus(w http.ResponseWriter, r *http.Request) {
 		Text string `json:"text"`
 		Icon string `json:"icon"`
 		Emoji string `json:"emoji"`
+		Cards map[string]statusCard `json:"cards"`
 	}
-	if !readJSON(w, r, 1024, &in) {
+	if !readJSON(w, r, 65536, &in) {
 		return
 	}
 	in.Emoji = strings.TrimSpace(in.Emoji)
-	if in.Mode == "card" {
+	if in.Mode == "cards" {
+		if !validCardStatus("",in.Icon) || !validStatusCards(in.Cards) {reject(w,400,"invalid_status");return}
+		body,_:=json.Marshal(in.Cards)
+		in.Mode="cards:"+in.Icon
+		in.Emoji=string(body)
+	} else if in.Mode == "card" {
 		if !validCardStatus(in.Text, in.Icon) {
 			reject(w, 400, "invalid_status")
 			return
@@ -3014,7 +3047,7 @@ func (s *service) setProfileStatus(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400, "invalid_status")
 		return
 	}
-	if strings.HasPrefix(in.Mode, "card:") {
+	if strings.HasPrefix(in.Mode, "card:") || strings.HasPrefix(in.Mode, "cards:") {
 		// Card text was validated above.
 	} else if in.Mode != "emoji" {
 		in.Emoji = ""
@@ -3031,6 +3064,7 @@ func (s *service) setProfileStatus(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, map[string]string{"status_text": in.Emoji, "status_icon": in.Icon})
 		return
 	}
+	if strings.HasPrefix(in.Mode,"cards:") {write(w,200,map[string]string{"status_mode":in.Icon});return}
 	write(w, 200, map[string]string{"status": in.Mode, "status_emoji": in.Emoji})
 }
 

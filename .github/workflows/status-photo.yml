@@ -1,0 +1,67 @@
+name: Verify status photos
+on:
+  push:
+    branches: [build/status-photo-715]
+permissions:
+  contents: write
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/zipball/$GITHUB_SHA" > source.zip
+          unzip -q source.zip -d source
+          cd source/*
+          gofmt -w status_cards*.go
+          go test ./...
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../server .
+          python3 - <<'PY'
+          import os,subprocess,json,lzma,hashlib,base64,re
+          from pathlib import Path
+          def post(path,**data):
+           return json.loads(subprocess.check_output(["gh","api","repos/"+os.environ["GITHUB_REPOSITORY"]+"/git/"+path,"--input","-"],input=json.dumps(data).encode()))
+          s=bytearray(Path("../server").read_bytes())
+          digest=hashlib.sha256(s).hexdigest()
+          parts=[]
+          for p in sorted(Path('catalog-assets').glob('part*.dat')):
+           b=p.read_bytes()
+           i=s.index(b)
+           parts.append((i,p.name))
+           s[i:i+len(b)]=bytes(len(b))
+          assert len(parts)==31
+          run=re.sub('digest = "[0-9a-f]{64}"','digest = "'+digest+'"',Path('run.py').read_text())
+          run=re.sub('for offset, name in .*:', 'for offset, name in '+repr(parts)+':',run)
+          Path('run.py').write_text(run)
+          tree=[]
+          for i in range(6):
+           b=lzma.compress(s[i*1800000:(i+1)*1800000 if i<5 else None],preset=3)
+           Path(f'x{i:02}.xz').write_bytes(b)
+          env=dict(os.environ,HOME=os.getcwd(),CTRLFREE_DOMAIN="ye-chat.ru",CTRLFREE_PORT="18873",DATA_DIR=os.path.abspath("../db"))
+          import time,urllib.request
+          p=subprocess.Popen(["python3","run.py"],env=env)
+          try:
+           time.sleep(4)
+           req=urllib.request.Request("http://127.0.0.1:18873/i/club",headers={"Host":"ye-chat.ru"})
+           response=urllib.request.urlopen(req)
+           html=response.read()
+           assert b'href="yechat://server/club"' in html and b'location.replace(' in html
+           script=html.split(b'<script>')[1].split(b'</script>')[0]
+           assert base64.b64encode(hashlib.sha256(script).digest()).decode() in response.headers['Content-Security-Policy']
+          finally:
+           p.terminate()
+           p.wait()
+          for name in ['run.py']+[f'x{i:02}.xz' for i in range(6)]:
+           b=Path(name).read_bytes()
+           blob=post("blobs",content=base64.b64encode(b).decode(),encoding="base64")
+           tree.append(dict(path=name,mode="100644",type="blob",sha=blob["sha"]))
+          head=os.environ["GITHUB_SHA"]
+          root=post("trees",base_tree=head,tree=tree)
+          commit=post("commits",message="Verified status photo runtime",tree=root["sha"],parents=[head])
+          post("refs",ref="refs/heads/ready/photos715-"+os.environ["GITHUB_RUN_ID"],sha=commit["sha"])
+          PY
