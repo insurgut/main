@@ -1,0 +1,530 @@
+name: yeчат 0.7.12 Android 17 unified profile editor
+on:
+  push:
+    branches: [main-fork-build]
+    paths: ['.github/workflows/yechat-0712-profile.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Set up Android 17 x86_64
+        run: |
+          set -eu
+          test -c /dev/kvm
+          sudo chown "$(id -un)" /dev/kvm
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          sdkmanager 'platform-tools' 'emulator' 'system-images;android-37.0;default;x86_64'
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          echo no | avdmanager create avd --force -n ye17 -p "$ANDROID_AVD_HOME/ye17.avd" -k 'system-images;android-37.0;default;x86_64'
+          sudo apt-get -qq update
+          sudo apt-get -qq install --no-install-recommends -y ffmpeg libpulse0 libgl1 libx11-6 libxkbcommon0 libxkbcommon-x11-0 libxcb-cursor0 libnss3 libxcomposite1
+          emulator -version | head
+          emulator -accel-check
+          sed -i '/^disk.dataPartition.size/d; /^hw.ramSize/d; /^hw.lcd./d' "$ANDROID_AVD_HOME/ye17.avd/config.ini"
+          printf '%s\n' hw.lcd.width=1080 hw.lcd.height=2340 hw.lcd.density=420 >> "$ANDROID_AVD_HOME/ye17.avd/config.ini"
+          echo 'disk.dataPartition.size=3G' >> "$ANDROID_AVD_HOME/ye17.avd/config.ini"
+          echo 'hw.ramSize=3072' >> "$ANDROID_AVD_HOME/ye17.avd/config.ini"
+          emulator -avd ye17 -verbose -camera-back none -camera-front none -no-window -no-snapshot -no-boot-anim -no-audio -gpu swiftshader -accel on -no-metrics > /tmp/emu.log 2>&1 &
+          pid=$!
+          adb start-server
+          for i in $(seq 1 100); do
+            if ! kill -0 "$pid"; then tail -100 /tmp/emu.log; exit 1; fi
+            if adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then break; fi
+            sleep 3
+          done
+          adb shell getprop sys.boot_completed | grep -q 1 || { tail -100 /tmp/emu.log; exit 1; }
+          adb shell settings put system screen_off_timeout 1800000
+          adb shell input keyevent 82
+          adb shell getprop ro.build.version.sdk | grep 37
+      - name: Require completed Android build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for i in $(seq 1 66); do
+            result=$(gh run view 50645170215 --repo "$GITHUB_REPOSITORY" --json conclusion -q '.conclusion // ""')
+            if [ "$result" = "success" ]; then exit 0; fi
+            if [ -n "$result" ]; then exit 1; fi
+            sleep 15
+          done
+          exit 1
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50488834307
+          name: yechat-0.7.11-x86_64-test
+          path: old
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50645170215
+          name: yechat-0.7.12-x86_64-test
+          path: new
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: 50645170215
+          name: yechat-0.7.12-android-source
+          path: source
+      - name: Upgrade and check the profile and owner editor with local data
+        run: |
+          cat >StudioProbe.java <<'JAVA'
+          package ye.qa;
+          
+          import android.app.Instrumentation;
+          import android.content.Context;
+          import android.os.Bundle;
+          import java.io.*;
+          import java.util.*;
+          
+          import java.lang.reflect.*;
+          
+          public final class StudioProbe extends Instrumentation {
+              private static final String BASE = "dev.kyralabs.pingogram.";
+              private static final String LIB = BASE+"core.tdlib.main.";
+              private String mode;
+              private Context app;
+              private File dir;
+          
+              @Override public void onCreate(Bundle args) { super.onCreate(args); mode=args.getString("mode","normal"); start(); }
+              @Override public void onStart() {
+                  Bundle result = new Bundle();
+                  try {
+                      app = getTargetContext();
+                      dir = new File(app.getCacheDir(), "preview");
+                      dir.mkdirs();
+                      visual();
+                      result.putString("result", "PASS_PEER_0712");
+                      finish(-1, result);
+                  } catch(Throwable t) {
+                      result.putString("result","FAIL_PEER_0712");
+                      android.util.Log.e("StudioProbe","Profile UI test failed",t);
+                      finish(0, result);
+                  }
+              }
+          
+              private Class<?> type(String name) throws Exception { return app.getClassLoader().loadClass(name); }
+              private Object singleton(String name) throws Exception { return type(name).getField("INSTANCE").get(null); }
+              private Object newLib(String name,Object... args) throws Exception {
+                  for(Constructor<?> c:type(LIB+name).getConstructors()) if(c.getParameterCount()==args.length) return c.newInstance(args);
+                  throw new AssertionError(name);
+              }
+              private Object call(Object receiver,String method,Object... args) throws Exception {
+                  Class<?> t = receiver instanceof Class ? (Class<?>)receiver : receiver.getClass();
+                  for(Method m:t.getMethods()) if(m.getName().equals(method) && m.getParameterCount()==args.length)
+                      { m.setAccessible(true);
+                      return m.invoke(receiver instanceof Class ? null : receiver,args); }
+                  throw new AssertionError(method);
+              }
+              private void check(boolean value) {
+                  if(!value) throw new AssertionError();
+              }
+              private Object function(int arity,InvocationHandler h)throws Exception{
+                  return java.lang.reflect.Proxy.newProxyInstance(app.getClassLoader(),new Class[]{type("kotlin.jvm.functions.Function"+arity)},(p,m,a)->{
+                      if(m.getName().equals("hashCode"))return System.identityHashCode(p);
+                      if(m.getName().equals("equals"))return p==a[0];
+                      if(m.getName().equals("toString"))return "Preview";
+                      if(m.getName().equals("getArity"))return arity;
+                      return h.invoke(p,m,a);
+                  });
+              }
+              private Object make(String name,Object... args) throws Exception {
+                  for(Constructor<?> c:type(BASE+name).getConstructors()) if(c.getParameterCount()==args.length) return c.newInstance(args);
+                  throw new AssertionError(name);
+              }
+              private void shot(String name) throws Exception {
+                  Thread.sleep(950);
+                  android.graphics.Bitmap screenshot=getUiAutomation().takeScreenshot();
+                  try(FileOutputStream s=new FileOutputStream(new File(dir,name+".png"))){
+                      screenshot.compress(android.graphics.Bitmap.CompressFormat.PNG,100,s);
+                  }
+                  screenshot.recycle();
+              }
+              private void tap(float x,float y) throws Exception {
+                  long now=android.os.SystemClock.uptimeMillis();
+                  for(int act:new int[]{0,1}){
+                      android.view.MotionEvent e=android.view.MotionEvent.obtain(now,android.os.SystemClock.uptimeMillis(),act,x,y,0);
+                      e.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                      getUiAutomation().injectInputEvent(e,true);
+                      e.recycle();
+                      Thread.sleep(80);
+                  }
+                  Thread.sleep(550);
+              }
+              private android.view.accessibility.AccessibilityNodeInfo node(android.view.accessibility.AccessibilityNodeInfo n,String label){
+                  if(n==null)return null;
+                  if(label.contentEquals(String.valueOf(n.getText()))||label.contentEquals(String.valueOf(n.getContentDescription())))return n;
+                  for(int i=0;i<n.getChildCount();i++){
+                      android.view.accessibility.AccessibilityNodeInfo c=node(n.getChild(i),label);
+                      if(c!=null)return c;
+                  }
+                  return null;
+              }
+              private android.view.accessibility.AccessibilityNodeInfo awaitLabel(String label)throws Exception{
+                  for(int i=0;i<20;i++){
+                      getUiAutomation().clearCache();
+                      android.view.accessibility.AccessibilityNodeInfo hit=node(getUiAutomation().getRootInActiveWindow(),label);
+                      if(hit!=null && hit.isVisibleToUser())return hit;
+                      Thread.sleep(200);
+                  }
+                  return null;
+              }
+              private boolean press(String label)throws Exception{
+                  android.view.accessibility.AccessibilityNodeInfo n=awaitLabel(label);
+                  if(n==null){android.util.Log.i("StudioProbe","missing "+label);return false;}
+                  android.graphics.Rect r=new android.graphics.Rect();n.getBoundsInScreen(r);
+                  tap(r.centerX(),r.centerY());
+                  return true;
+              }
+              private android.view.accessibility.AccessibilityNodeInfo field(android.view.accessibility.AccessibilityNodeInfo n) {
+                  if(n==null || n.isEditable())return n;
+                  for(int i=0;i<n.getChildCount();i++){
+                      android.view.accessibility.AccessibilityNodeInfo c=field(n.getChild(i));
+                      if(c!=null)return c;
+                  }
+                  return null;
+              }
+              private void filter(String query)throws Exception{
+                  android.view.accessibility.AccessibilityNodeInfo n=field(getUiAutomation().getRootInActiveWindow());
+                  check(n!=null);
+                  Bundle data=new Bundle();
+                  data.putCharSequence(android.view.accessibility.AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,query);
+                  check(n.performAction(android.view.accessibility.AccessibilityNodeInfo.ACTION_SET_TEXT,data));
+                  Thread.sleep(800);
+              }
+              private static void trace(String s){ android.util.Log.i("StudioProbe",s); }
+              private static final String UI="feature.profile.ui.";
+              private volatile int exits,chats,cards,notes,contacts,exports,walls;
+              private volatile String last="",tab="";
+              private Object fixture()throws Exception{
+                  android.graphics.Bitmap image=android.graphics.Bitmap.createBitmap(320,320,android.graphics.Bitmap.Config.ARGB_8888);
+                  android.graphics.Canvas c=new android.graphics.Canvas(image);
+                  android.graphics.Paint p=new android.graphics.Paint(1);
+                  p.setShader(new android.graphics.LinearGradient(0,0,0,300,new int[]{0xff334380,0xff857ba3,0xfff9bd8f,0xff3f4372},new float[]{0f,.45f,.68f,1f},android.graphics.Shader.TileMode.CLAMP));
+                  c.drawRect(0,0,320,320,p);
+                  p.setShader(null);
+                  p.setColor(0xfffbe0ad);c.drawCircle(195,153,42,p);
+                  p.setColor(0xff514970);c.drawCircle(65,449,277,p);
+                  p.setColor(0xff202748);c.drawCircle(321,497,302,p);
+                  p.setColor(0xff151833);c.drawCircle(23,516,286,p);
+                  return image;
+              }
+              private Object counter(int n,java.lang.Runnable record)throws Exception{
+                  return function(n,(p,m,a)->{record.run();return singleton("kotlin.Unit");});
+              }
+              private Object createPage(boolean large,boolean hidden)throws Exception{
+                  boolean edit=mode.startsWith("edit");
+                  org.json.JSONObject fields=new org.json.JSONObject()
+                      .put("id",345).put("username",hidden?"private_login":"nord")
+                      .put("nickname",large?"Северное сияние над городом":"Алиса")
+                      .put("usernames",hidden?new org.json.JSONArray():new org.json.JSONArray().put("nord"))
+                      .put("canonical_username_hidden",hidden)
+                      .put("avatar_radius",22).put("cover_radius",32)
+                      .put("avatar_x",large||hidden?.50:.27).put("avatar_y",.35)
+                      .put("name_x",large||hidden?.50:.36).put("name_y",.64)
+                      .put("username_x",large?.50:.36).put("username_y",.80)
+                      .put("username_colors",new org.json.JSONArray().put("#B5DCFF").put("#FFC8A1"))
+                      .put("name_font",1).put("username_font",2).put("username_contrast",1);
+                  if(edit)fields.put("username_appearance",new org.json.JSONObject().put("username","nord").put("custom",true));
+                  if(!hidden)fields.put("status","online").put("online",true);
+                  Object companion=type(LIB+"Person").getField("Companion").get(null);
+                  Object who=call(companion,"read",fields);
+                  Object photo=null;
+                  if(!hidden){
+                      android.graphics.Bitmap avatar=android.graphics.Bitmap.createBitmap(260,260,android.graphics.Bitmap.Config.ARGB_8888);
+                      android.graphics.Canvas c=new android.graphics.Canvas(avatar);
+                      c.drawColor(0xff362856);
+                      android.graphics.Paint p=new android.graphics.Paint(1);
+                      p.setColor(0xffffd6a5);c.drawCircle(130,105,73,p);
+                      p.setColor(0xff362856);c.drawCircle(160,84,66,p);
+                      p.setColor(0xffb5cafa);c.drawCircle(110,369,187,p);
+                      p.setColor(0xff8275c0);c.drawCircle(250,385,209,p);
+                      p.setColor(0xffd5ecff);c.drawCircle(183,112,7,p);c.drawCircle(137,54,4,p);
+                      photo=avatar;
+                  }
+                  Object data=newLib("ProfileCardData",who,edit,photo,hidden?null:fixture());
+                  Class<?> kt=type(BASE+"navigation.MainProfileCardKt");
+                  if(edit){
+                      Object relay=newLib("MainRelayClient",app);
+                      Object exit=counter(0,()->exits++);
+                      Object saved=counter(1,()->{});
+                      for(Method f:kt.getDeclaredMethods())if(f.getName().equals("ProfileCardScreen")&&f.getParameterCount()==7){
+                          f.setAccessible(true);
+                          return function(2,(p,m,a)->{
+                              f.invoke(null,data,relay,exit,true,saved,a[0],0);
+                              return singleton("kotlin.Unit");
+                          });
+                      }
+                      throw new AssertionError("ProfileCardScreen");
+                  }
+                  Object peer=call(kt,"peerPresentation",data,false);
+                  Object sink=counter(2,()->{});
+                  Object items=counter(3,()->{});
+                  Object stories=function(4,(p,m,a)->items);
+                  Object nav=make(UI+"PeerNavigation",counter(0,()->exits++),counter(1,()->chats++),sink,sink,
+                     counter(1,()->contacts++),counter(1,()->exports++),counter(1,()->walls++),stories);
+                  Object bar=type("androidx.compose.material3.SnackbarHostState").getConstructor().newInstance();
+                  Object selected=Enum.valueOf((Class)type(BASE+"core.domain.model.SharedMediaKind"),"PhotosAndVideos");
+                  Object media=make(UI+"SharedMediaUiState",selected,345L,singleton(BASE+UI+"SharedMediaContent$Empty"));
+                  Object note=make("feature.profile.notes.ChatNoteUiState",true,"","",null);
+                  Object slot=make("feature.profile.notes.ChatNoteSlot",note,counter(1,()->notes++));
+                  Object add=Enum.valueOf((Class)type(BASE+UI+"ContactAction"),"Add");
+                  Object event=function(1,(p,m,a)->{last=a[0].getClass().getSimpleName();trace("Event "+last);return singleton("kotlin.Unit");});
+                  Object mediaEvent=function(1,(p,m,a)->{tab=a[0].getClass().getSimpleName();trace("Media "+tab);return singleton("kotlin.Unit");});
+                  Object block=counter(1,()->{});
+                  return function(2,(p,m,a)->{
+                      call(type(BASE+UI+"YeChatPeerProfileKt"),"YeChatPeerPage",peer,nav,bar,media,slot,true,true,add,block,event,mediaEvent,a[0],0,0);
+                      return singleton("kotlin.Unit");
+                  });
+              }
+              private void scroll(int pixels)throws Exception{
+                  long now=android.os.SystemClock.uptimeMillis();
+                  for(int i=0;i<26;i++){
+                      int action=i==0?0:i==25?1:2;
+                      android.view.MotionEvent e=android.view.MotionEvent.obtain(now,android.os.SystemClock.uptimeMillis(),action,530,2010-pixels*Math.min(22,i)/22f,0);
+                      e.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                      getUiAutomation().injectInputEvent(e,true);e.recycle();
+                      Thread.sleep(22);
+                  }
+                  Thread.sleep(650);
+              }
+              private void back()throws Exception{
+                  getUiAutomation().performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_BACK);
+                  Thread.sleep(700);
+              }
+              private android.graphics.Rect bounds(String label)throws Exception{
+                  android.graphics.Rect rect=new android.graphics.Rect();
+                  android.view.accessibility.AccessibilityNodeInfo n=awaitLabel(label);
+                  // A painted, outlined nickname is also present in the information list.
+                  // Measure the bright glyphs on the dark test cover below the name.
+                  if(label.equals("@nord")){
+                      android.graphics.Bitmap screen=getUiAutomation().takeScreenshot();
+                      int left=screen.getWidth(),right=0,top=screen.getHeight(),bottom=0;
+                      for(int y=760;y<925;y++)for(int x=0;x<screen.getWidth();x++){
+                          int c=screen.getPixel(x,y);
+                          if(android.graphics.Color.red(c)>150 && android.graphics.Color.green(c)>150 && android.graphics.Color.blue(c)>130){
+                              left=Math.min(x,left);right=Math.max(x,right);top=Math.min(y,top);bottom=Math.max(y,bottom);
+                          }
+                      }
+                      screen.recycle();
+                      rect.set(left,top,right,bottom);
+                      trace("header nickname "+rect);
+                      check(rect.width()>50 && rect.height()>12);
+                      return rect;
+                  }
+                  if(n==null)throw new AssertionError("missing "+label);
+                  n.getBoundsInScreen(rect);
+                  trace("bounds "+label+" "+rect);return rect;
+              }
+              private void editor()throws Exception{
+                  shot("editor");
+                  android.graphics.Rect start=bounds("Аватар");
+                  check(Math.abs(start.centerX()-292)<8 && Math.abs(start.centerY()-403)<8);
+                  check(awaitLabel("Фото")!=null && awaitLabel("Обложка")!=null);
+                  check(awaitLabel("Имя в профиле")!=null);
+                  check(awaitLabel("Имя пользователя")!=null);
+                  long now=android.os.SystemClock.uptimeMillis();
+                  for(int i=0;i<24;i++){
+                      int action=i==0?0:i==23?1:2;
+                      android.view.MotionEvent e=android.view.MotionEvent.obtain(now,android.os.SystemClock.uptimeMillis(),action,start.centerX()+14*i,start.centerY(),0);
+                      e.setSource(android.view.InputDevice.SOURCE_TOUCHSCREEN);
+                      getUiAutomation().injectInputEvent(e,true);e.recycle();
+                      Thread.sleep(22);
+                  }
+                  Thread.sleep(800);
+                  shot("drag");
+                  check(bounds("Аватар").centerX()>start.centerX()+150);
+                  scroll(1050);
+                  shot("appearance");
+                  check(press("Расположение"));
+                  shot("position");
+                  check(awaitLabel("По горизонтали")!=null);
+                  check(press("Ник"));
+                  check(press("Имя"));
+                  shot("name");
+                  check(press("Готово"));
+                  check(press("Отменить"));
+                  shot("owner");
+                  check(Math.abs(bounds("Аватар").centerX()-start.centerX())<10);
+                  check(awaitLabel("Поделиться")!=null);
+                  check(press("Изменить"));
+                  check(awaitLabel("Сохранить")!=null);
+                  trace("Editor drag, selection, cancel and reentry OK");
+              }
+              private void editFields()throws Exception{
+                  check(press("Имя в профиле"));
+                  Thread.sleep(500);
+                  shot("dialog");
+                  filter("Ника");
+                  check(press("Готово"));
+                  Thread.sleep(850);
+                  shot("draft");
+                  check(awaitLabel("Ника")!=null);
+                  check(press("Имя пользователя"));
+                  Thread.sleep(500);
+                  filter("ab");shot("invalid");
+                  check(awaitLabel("От 3 до 32 символов. Латинские буквы, цифры и знак _.")!=null);
+                  filter("Sever");
+                  check(press("Готово"));
+                  Thread.sleep(800);
+                  check(awaitLabel("@sever")!=null);
+                  check(press("Отменить"));
+                  check(awaitLabel("Алиса")!=null);
+                  check(awaitLabel("@nord")!=null);
+                  trace("Draft editing, validation and cancel OK");
+              }
+              private void exercise(boolean large,boolean hidden)throws Exception{
+                  if(mode.equals("editFields")){editFields();return;}
+                  if(mode.equals("editLarge")){
+                      shot("editLarge");
+                      check(awaitLabel("Фото")!=null);
+                      check(awaitLabel("Обложка")!=null);
+                      scroll(1450);shot("editLargeScrolled");
+                      check(awaitLabel("Сохранить")!=null);
+                      return;
+                  }
+                  if(mode.equals("editor")){editor();return;}
+                  String name=large?"large":hidden?"hidden":"profile";
+                  shot(name);
+                  check(awaitLabel("Написать")!=null);
+                  check(awaitLabel("Включить звук")!=null);
+                  if(large)return;
+                  if(hidden){
+                      check(awaitLabel("Статус скрыт")!=null);
+                      check(node(getUiAutomation().getRootInActiveWindow(),"@nord")==null);
+                      check(node(getUiAutomation().getRootInActiveWindow(),"@private_login")==null);
+                      check(press("Другие действия"));shot("private-menu");
+                      check(node(getUiAutomation().getRootInActiveWindow(),"Поделиться профилем")==null);
+                      check(node(getUiAutomation().getRootInActiveWindow(),"Карточка профиля")==null);
+                      return;
+                  }
+                  android.graphics.Rect avatar=bounds("Аватар"),title=bounds("Алиса"),nick=bounds("@nord");
+                  check(Math.abs(avatar.centerX()-292)<10);
+                  check(Math.abs(title.centerX()-389)<10);
+                  check(Math.abs(nick.centerX()-389)<10 && Math.abs(nick.centerY()-840)<10);
+                  check(avatar.bottom<title.top && title.bottom<nick.top);
+                  check(press("Написать")&&chats==1);
+                  check(press("Включить звук")&&"ToggleMute".equals(last));
+                  check(press("Другие действия"));shot("menu");
+                  check(node(getUiAutomation().getRootInActiveWindow(),"Карточка профиля")==null);
+                  check(press("Поделиться профилем")&&"ShareUsername".equals(last));
+                  scroll(1050);shot("more");
+                  check(press("345")&&"CopyId".equals(last));
+                  check(press("Добавить заметку")&&notes==1);
+                  check(press("Добавить в контакты")&&contacts==1);
+                  check(press("Экспорт чата")&&exports==1);
+                  check(press("Обои для этого чата")&&walls==1);
+                  scroll(1150);shot("media");
+                  check(press("Файлы")&&"Select".equals(tab));
+                  check(press("Назад")&&exits==1);
+                  trace("All peer callbacks OK");
+              }
+              private void visual() throws Exception {
+                  android.content.Intent intent=app.getPackageManager().getLaunchIntentForPackage(app.getPackageName());
+                  intent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                  android.app.Activity activity=startActivitySync(intent);
+                  waitForIdleSync();
+                  Thread.sleep(800);
+                  boolean wide=mode.equals("large") || mode.equals("editLarge");
+                  boolean hidden=mode.equals("hidden");
+                  {
+                      Object stage=createPage(wide,hidden);
+                      Object content=function(2,(p,m,a)->{
+                          call(type(BASE+"core.ui.theme.ThemeKt"),"PingogramTheme",null,true,null,null,false,null,null,stage,a[0],0,127);
+                          return singleton("kotlin.Unit");
+                      });
+                      android.widget.FrameLayout[] box=new android.widget.FrameLayout[1];
+                      runOnMainSync(()->{
+                          try{
+                              android.content.res.Configuration config=new android.content.res.Configuration(activity.getResources().getConfiguration());
+                              config.setLocale(java.util.Locale.forLanguageTag("ru-RU"));
+                              config.fontScale=wide?1.5f:1f;
+                              Context configured=activity.createConfigurationContext(config);
+                              Context base=new android.content.ContextWrapper(activity) {
+                                  @Override public android.content.res.Resources getResources(){ return configured.getResources(); }
+                              };
+                              android.view.View v=(android.view.View)type("androidx.compose.ui.platform.ComposeView").getConstructor(Context.class,android.util.AttributeSet.class,int.class).newInstance(base,null,0);
+                              android.widget.FrameLayout layout=new android.widget.FrameLayout(activity);
+                              box[0]=layout;
+                              layout.setBackgroundColor(mode.equals("editor")?0xff1d212a:0xfffaf8ff);
+                              layout.addView(v,new android.widget.FrameLayout.LayoutParams(-1,-1));
+                              // Replace the underlying login UI so its input focus and Back handlers cannot consume events.
+                              activity.setContentView(layout,new android.view.ViewGroup.LayoutParams(-1,-1));
+                              call(v,"setContent",content);
+                          }catch(Exception e){throw new IllegalStateException(e);}
+                      });
+                      Thread.sleep(1450);
+                      exercise(wide,hidden);
+                      runOnMainSync(()->((android.view.ViewGroup)box[0].getParent()).removeView(box[0]));
+                  }
+              }
+          }
+          JAVA
+          set -eu
+          pkg=dev.lisurgut.yechat.debug
+          tar xOzf source/*.tar.gz ./app/debug.keystore > qa.jks
+          BT=$(dirname "$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -1)")
+          TARGET=$(find "$ANDROID_HOME/platforms" -name android.jar | sort -V | tail -1)
+          mkdir -p assets tests
+          cat >AndroidManifest.xml <<'XML'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="ye.qa">
+            <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="36"/>
+            <application android:hasCode="true" android:testOnly="true"/>
+            <instrumentation android:name="ye.qa.StudioProbe" android:targetPackage="dev.lisurgut.yechat.debug"/>
+          </manifest>
+          XML
+          javac -source 8 -target 8 -cp "$TARGET" -d tests StudioProbe.java
+          "$BT/d8" --min-api 26 --lib "$TARGET" tests/ye/qa/*.class
+          "$BT/aapt2" link -I "$TARGET" --manifest AndroidManifest.xml -A assets -o probe-raw.apk
+          zip -q probe-raw.apk classes.dex
+          "$BT/zipalign" -f 4 probe-raw.apk probe.apk
+          "$BT/apksigner" sign --ks qa.jks --ks-pass pass:android --key-pass pass:android probe.apk
+          rm -f qa.jks
+          mkdir -p screens
+          run_probe() {
+            adb logcat -c
+            timeout 125 adb shell am instrument -w -e mode "$1" ye.qa/ye.qa.StudioProbe | tee "$1.log"
+            adb logcat -d -s StudioProbe AndroidRuntime | grep -E 'StudioProbe|FATAL|Caused by:|Exception|Error:|YeChatPeer|Profile|ClassNotFound|Caused by:|ViewModel' | head -55 || true
+            for pic in profile hidden large menu private-menu more media editor drag position name owner appearance dialog draft invalid editLarge editLargeScrolled; do
+              ext=png
+              if adb shell run-as "$pkg" ls "cache/preview/$pic.$ext" >/dev/null 2>&1; then
+                adb exec-out run-as "$pkg" cat "cache/preview/$pic.$ext" > "screens/$pic.$ext"
+              fi
+            done
+            adb shell am force-stop "$pkg"
+          }
+          adb shell cmd uimode night no
+          adb install old/*.apk
+          adb install -t probe.apk
+          adb shell run-as "$pkg" touch marker
+          adb install -r new/*.apk
+          adb shell run-as "$pkg" ls marker
+          adb shell dumpsys package "$pkg" | grep 'versionName=0.7.12'
+          adb shell cmd uimode night yes
+          sleep 2
+          adb shell cmd locale set-app-locales "$pkg" --locales ru-RU
+          run_probe normal
+          run_probe editor
+          adb shell settings put secure show_ime_with_hard_keyboard 1
+          run_probe editFields
+          adb shell cmd uimode night no
+          sleep 2
+          run_probe hidden
+          adb shell wm density 470
+          sleep 3
+          run_probe large
+          run_probe editLarge
+          for name in normal editor editFields hidden large editLarge; do grep -q PASS_PEER_0712 "$name.log"; done
+          test -s screens/media.png
+          test -s screens/editor.png
+          test -s screens/owner.png
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: screens
+          path: screens
