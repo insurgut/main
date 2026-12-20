@@ -6,7 +6,7 @@ import (
 	"regexp"
 )
 
-var appPath = regexp.MustCompile("^/([a-z0-9_]{3,32}|i/[a-z0-9][a-z0-9-]{1,46}[a-z0-9]|(i|invite)/[A-Za-z0-9_-]{24}|server/[a-z0-9][a-z0-9-]{1,46}[a-z0-9]|profile/[1-9][0-9]{2}/[a-z0-9_]{3,32})$")
+var appPath = regexp.MustCompile("^/([a-z0-9_]{3,32}|i/~?[a-z0-9][a-z0-9-]{1,46}[a-z0-9]|(i|invite)/[A-Za-z0-9_-]{24}|server/[a-z0-9][a-z0-9-]{1,46}[a-z0-9]|profile/[1-9][0-9]{2}/[a-z0-9_]{3,32})$")
 
 func publicLink(w http.ResponseWriter, r *http.Request) bool {
 	if r.Method != "GET" && r.Method != "HEAD" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" {
