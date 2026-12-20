@@ -1,0 +1,169 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+index 523b731..ef06857 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+@@ -943,8 +943,15 @@ private fun ProfileArtwork(
+                             .moveCardPart(editable, width, height) { dx, dy -> onMove(CardPart.Avatar, dx, dy) }
+                             .size(92.dp),
+                     ) {
++                        val showBadge = person.online != null || person.statusIcon != "auto" || person.status in listOf("custom", "dnd")
++                        val hasPicture = person.statusPhoto.isNotBlank()
++                        val notch = when {
++                            !showBadge -> Modifier
++                            hasPicture -> Modifier.statusCutout(16f, -16f, 18.5f)
++                            else -> Modifier.statusCutout(14.5f, -14.5f, 14f)
++                        }
+                         Surface(
+-                            Modifier.fillMaxSize().clip(RoundedCornerShape(look.avatarRadius.dp)).menuTarget(CardPart.Avatar),
++                            Modifier.fillMaxSize().then(notch).clip(RoundedCornerShape(look.avatarRadius.dp)).menuTarget(CardPart.Avatar),
+                             shape = RoundedCornerShape(look.avatarRadius.dp), color = MaterialTheme.colorScheme.secondaryContainer,
+                         ) {
+                             if (photo != null) Image(photo.asImageBitmap(), "Аватар", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+@@ -952,10 +959,10 @@ private fun ProfileArtwork(
+                                 Text(label.removePrefix("@").take(1).uppercase(), style = MaterialTheme.typography.headlineLarge)
+                             }
+                         }
+-                        if (person.online != null || person.statusIcon != "auto" || person.status in listOf("custom", "dnd")) {
++                        if (showBadge) {
+                             if (person.statusPhoto.isNotBlank()) {
+-                                StatusPicture(person.statusPhoto, person.statusIcon, Modifier.align(Alignment.BottomEnd).size(42.dp))
+-                            } else CardPresence(person, Modifier.align(Alignment.BottomEnd).size(34.dp))
++                                StatusPicture(person.statusPhoto, person.statusIcon, Modifier.align(Alignment.BottomEnd).size(32.dp))
++                            } else CardPresence(person, Modifier.align(Alignment.BottomEnd).size(26.dp))
+                         }
+                         CardPartMenu(CardPart.Avatar, menu, onMenu, actions)
+                     }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/StatusPhotoSheet.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/StatusPhotoSheet.kt
+index a9e58a3..03e59f8 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/StatusPhotoSheet.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/StatusPhotoSheet.kt
+@@ -16,6 +16,8 @@ import androidx.compose.runtime.saveable.rememberSaveable
+ import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.draw.clip
++import androidx.compose.ui.draw.drawWithCache
++import androidx.compose.ui.graphics.drawscope.clipPath
+ import androidx.compose.ui.geometry.Offset
+ import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.graphics.SolidColor
+@@ -75,7 +77,7 @@ internal fun StatusPhotoSheet(
+     val ctx = LocalContext.current
+     val scope = rememberCoroutineScope()
+     val scheme = MaterialTheme.colorScheme
+-    val surface = scheme.surfaceContainerLow
++
+     var mode by rememberSaveable { mutableStateOf(person.statusMode.ifBlank {
+         if (person.status == "dnd") "dnd" else person.statusIcon
+     }) }
+@@ -151,12 +153,33 @@ internal fun StatusPhotoSheet(
+                         Modifier.padding(top = 5.dp, end = 4.dp).fillMaxWidth().heightIn(min = 64.dp)
+                             .background(if (active) scheme.secondaryContainer else scheme.surfaceContainerHigh, shape)
+                             .then(if (active) Modifier.border(1.5.dp, scheme.primary, shape) else Modifier)
+-                            .padding(start = 6.dp, end = 50.dp, top = 5.dp, bottom = 5.dp),
++                            .padding(start = 6.dp, end = 4.dp, top = 5.dp, bottom = 5.dp),
+                         verticalAlignment = Alignment.CenterVertically,
+                     ) {
+-                        Box(Modifier.size(50.dp).clip(CircleShape).clickable(enabled = enabled, onClickLabel = title) { mode = key },
+-                            contentAlignment = Alignment.Center) {
+-                            StatusPicture(photo, key, Modifier.size(40.dp))
++                        var menu by remember { mutableStateOf(false) }
++                        fun upload() {
++                            picking = key
++                            picker.launch("image/*")
++                        }
++                        Box(Modifier.size(54.dp).clip(RoundedCornerShape(8.dp))
++                            .combinedClickable(
++                                enabled = enabled,
++                                onClickLabel = if (photo.isEmpty()) "Добавить фото" else "Заменить фото",
++                                onLongClickLabel = if (photo.isEmpty()) null else "Убрать фото",
++                                onLongClick = if (photo.isEmpty()) null else ({ menu = true }),
++                                onClick = { upload() },
++                            ).semantics { contentDescription = "Фото «$title»" }) {
++                            StatusPicture(photo, key, Modifier.align(Alignment.BottomStart).size(44.dp)
++                                .statusCutout(if (photo.isEmpty()) 6.5f else 0.5f, if (photo.isEmpty()) 6.5f else 0.5f, 13f))
++                            Box(Modifier.align(Alignment.TopEnd).offset(x = if (photo.isEmpty()) (-6).dp else 0.dp, y = if (photo.isEmpty()) 6.dp else 0.dp).size(21.dp).background(scheme.primary, CircleShape),
++                                contentAlignment = Alignment.Center) {
++                                if (loading && picking == key) CircularProgressIndicator(Modifier.size(13.dp), color = scheme.onPrimary)
++                                else Icon(painterResource(UiR.drawable.ic_yechat_upload), null, Modifier.size(15.dp), tint = scheme.onPrimary)
++                            }
++                            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
++                                DropdownMenuItem(text = { Text("Заменить фото") }, onClick = { menu = false; upload() })
++                                DropdownMenuItem(text = { Text("Убрать фото") }, onClick = { menu = false; change(key, "photo", "") })
++                            }
+                         }
+                         Spacer(Modifier.width(8.dp))
+                         Column(Modifier.weight(1f)) {
+@@ -176,27 +199,28 @@ internal fun StatusPhotoSheet(
+                                 },
+                             )
+                         }
+-                    }
+-                    var menu by remember { mutableStateOf(false) }
+-                    fun upload() {
+-                        picking = key
+-                        picker.launch("image/*")
+-                    }
+-                    Box(Modifier.align(Alignment.TopEnd).size(48.dp).background(surface, CircleShape).padding(4.dp)) {
+-                        FilledTonalIconButton(enabled = enabled, onClick = { if (photo.isBlank()) upload() else menu = true }) {
+-                            if (loading && picking == key) CircularProgressIndicator(Modifier.size(20.dp))
+-                            else Icon(painterResource(UiR.drawable.ic_yechat_upload), "Фото «$title»", Modifier.size(20.dp))
+-                        }
+-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+-                            DropdownMenuItem(text = { Text("Заменить фото") }, onClick = { menu = false; upload() })
+-                            DropdownMenuItem(text = { Text("Убрать фото") }, onClick = { menu = false; change(key, "photo", "") })
+-                        }
++                        RadioButton(
++                            selected = active, enabled = enabled, onClick = { mode = key },
++                            modifier = Modifier.semantics { contentDescription = "Выбрать «$title»" },
++                        )
+                     }
+                 }
+             }
+-            Text(problem ?: failure ?: "Нажми на значок слева, чтобы выбрать статус.",
++            Text(problem ?: failure ?: "Нажми на значок для замены фото, удерживай для удаления.",
+                 color = if (problem != null || failure != null) scheme.error else scheme.onSurfaceVariant,
+                 style = MaterialTheme.typography.bodySmall)
+         }
+     }
+ }
++
++internal fun Modifier.statusCutout(right: Float, y: Float, radius: Float) = drawWithCache {
++    val center = Offset(size.width - right.dp.toPx(), if (y < 0f) size.height + y.dp.toPx() else y.dp.toPx())
++    val hole = androidx.compose.ui.graphics.Path().apply {
++        addOval(androidx.compose.ui.geometry.Rect(center, radius.dp.toPx()))
++    }
++    onDrawWithContent {
++        clipPath(hole, androidx.compose.ui.graphics.ClipOp.Difference) {
++            this@onDrawWithContent.drawContent()
++        }
++    }
++}
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
+index 469abe4..ceccaeb 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
+@@ -212,13 +212,20 @@ internal fun ProfileCoverBar(
+                     },
+             ) {
+                 artwork(name, top, statusHeight)
+-                Text(
+-                    status, style = MaterialTheme.typography.bodyMedium, color = Color.White,
+-                    maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
++                Row(
+                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                         .then(if (onStatus == null) Modifier else Modifier.clickable(onClickLabel = "Изменить статус", onClick = onStatus))
+                         .padding(horizontal = 24.dp, vertical = 14.dp),
+-                )
++                    horizontalArrangement = Arrangement.Center,
++                    verticalAlignment = Alignment.CenterVertically,
++                ) {
++                    if (onStatus != null) {
++                        Icon(painterResource(UiR.drawable.ic_edit), null, Modifier.size(14.dp), tint = Color.White)
++                        androidx.compose.foundation.layout.Spacer(Modifier.size(5.dp))
++                    }
++                    Text(status, style = MaterialTheme.typography.bodyMedium, color = Color.White,
++                        maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
++                }
+             }
+         }
+         if (interactive) {
