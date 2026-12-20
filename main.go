@@ -481,7 +481,7 @@ func (s *service) routes() http.Handler {
 			reject(w, 403, "invalid_origin")
 			return
 		}
-		if publicLink(w, r) {
+		if s.publicLink(w, r) {
 			return
 		}
 		mux.ServeHTTP(w, r)
