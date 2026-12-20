@@ -2293,6 +2293,8 @@ type profileInfo struct {
 	UsernameX                 *float64                `json:"username_x,omitempty"`
 	UsernameY                 *float64                `json:"username_y,omitempty"`
 	Status                    string                  `json:"status,omitempty"`
+	StatusText string `json:"status_text,omitempty"`
+	StatusIcon string `json:"status_icon,omitempty"`
 	StatusEmoji               string                  `json:"status_emoji,omitempty"`
 	LastSeen                  int64                   `json:"last_seen,omitempty"`
 	About                     string                  `json:"about,omitempty"`
@@ -2428,7 +2430,16 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		reply.UsernameX = &usernameX
 		reply.UsernameY = &usernameY
 	}
-	if statusPresent && allowed[prefs.Status] && mode == "emoji" && reply.StatusEmoji != "" {
+	if statusPresent && allowed[prefs.Status] && strings.HasPrefix(mode, "card:") {
+		reply.StatusText = reply.StatusEmoji
+		reply.StatusEmoji = ""
+		reply.StatusIcon = strings.TrimPrefix(mode, "card:")
+		if reply.StatusIcon == "dnd" {
+			reply.Status = "dnd"
+		} else if reply.Online != nil && *reply.Online {
+			reply.Status = "online"
+		}
+	} else if statusPresent && allowed[prefs.Status] && mode == "emoji" && reply.StatusEmoji != "" {
 		reply.Status = "custom"
 	} else {
 		reply.StatusEmoji = ""
@@ -2980,13 +2991,22 @@ func (s *service) setProfileStatus(w http.ResponseWriter, r *http.Request) {
 	owner := active(r).owner
 	var in struct {
 		Mode  string `json:"mode"`
+		Text string `json:"text"`
+		Icon string `json:"icon"`
 		Emoji string `json:"emoji"`
 	}
 	if !readJSON(w, r, 1024, &in) {
 		return
 	}
 	in.Emoji = strings.TrimSpace(in.Emoji)
-	if in.Mode != "auto" && in.Mode != "dnd" && in.Mode != "emoji" {
+	if in.Mode == "card" {
+		if !validCardStatus(in.Text, in.Icon) {
+			reject(w, 400, "invalid_status")
+			return
+		}
+		in.Mode = "card:" + in.Icon
+		in.Emoji = strings.TrimSpace(in.Text)
+	} else if in.Mode != "auto" && in.Mode != "dnd" && in.Mode != "emoji" {
 		reject(w, 400, "invalid_status")
 		return
 	}
@@ -2994,7 +3014,9 @@ func (s *service) setProfileStatus(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400, "invalid_status")
 		return
 	}
-	if in.Mode != "emoji" {
+	if strings.HasPrefix(in.Mode, "card:") {
+		// Card text was validated above.
+	} else if in.Mode != "emoji" {
 		in.Emoji = ""
 	} else if in.Emoji == "" || len([]rune(in.Emoji)) > 4 {
 		reject(w, 400, "invalid_status")
@@ -3003,6 +3025,10 @@ func (s *service) setProfileStatus(w http.ResponseWriter, r *http.Request) {
 	_, err := s.db.ExecContext(r.Context(), `INSERT INTO profile_status(owner,mode,emoji) VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET mode=excluded.mode,emoji=excluded.emoji`, owner, in.Mode, in.Emoji)
 	if err != nil {
 		internal(w, err)
+		return
+	}
+	if strings.HasPrefix(in.Mode, "card:") {
+		write(w, 200, map[string]string{"status_text": in.Emoji, "status_icon": in.Icon})
 		return
 	}
 	write(w, 200, map[string]string{"status": in.Mode, "status_emoji": in.Emoji})
@@ -3286,4 +3312,11 @@ func (s *service) messageChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	rows.Close()
 	write(w, 200, map[string]any{"items": items, "next_after": cursor, "has_more": more})
+}
+
+func validCardStatus(text, icon string) bool {
+	return (icon == "auto" || icon == "online" || icon == "offline" || icon == "dnd") &&
+		len([]rune(text)) <= 64 && !strings.ContainsFunc(text, func(c rune) bool {
+			return unicode.IsControl(c) || unicode.In(c, unicode.Cf, unicode.Zl, unicode.Zp)
+		})
 }

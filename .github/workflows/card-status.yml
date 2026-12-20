@@ -1,0 +1,29 @@
+name: yechat 0.7.14 server
+on:
+  push:
+    branches: [build/yechat-status-0714]
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.25.x'
+          cache: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/zipball/$GITHUB_SHA" > source.zip
+          unzip -q source.zip -d source
+          cd source/*
+          go test ./... 
+          mkdir -p ../../out
+          CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o ../../out/yechat-server .
+          cp -r catalog-assets ../../out/
+          printf '%s\n' 'import os, pathlib, sys' 'root = pathlib.Path(__file__).resolve().parent' 'os.environ.setdefault("YECHAT_CATALOG_DIR", str(root / "catalog-assets"))' 'exe = root / "yechat-server"' 'exe.chmod(0o700)' 'os.execv(exe, [str(exe), *sys.argv[1:]])' > ../../out/run.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: yechat-0.7.14-linux-amd64
+          path: out/
