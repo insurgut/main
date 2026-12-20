@@ -482,6 +482,19 @@ index 07b403d..469abe4 100644
                  )
              }
          }
+diff --git a/feature/profile/src/test/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileViewModelTest.kt b/feature/profile/src/test/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileViewModelTest.kt
+index cf85df2..24f49e1 100644
+--- a/feature/profile/src/test/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileViewModelTest.kt
++++ b/feature/profile/src/test/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileViewModelTest.kt
+@@ -627,7 +627,7 @@ class ProfileViewModelTest {
+             assertEquals(
+                 listOf(
+                     ProfileEffect.CopyText("@ada", CopiedText.Username),
+-                    ProfileEffect.Share("https://ye-chat.ru/profile/345/ada"),
++                    ProfileEffect.Share("https://ye-chat.ru/ada"),
+                     ProfileEffect.CopyText("+447700900123", CopiedText.Phone),
+                     ProfileEffect.Dial("+447700900123"),
+                     ProfileEffect.CopyText("Mathematician", CopiedText.Bio),
 diff --git a/feature/scanner/src/main/kotlin/dev/kyralabs/pingogram/feature/scanner/QrScannerViewModel.kt b/feature/scanner/src/main/kotlin/dev/kyralabs/pingogram/feature/scanner/QrScannerViewModel.kt
 index 2818110..5ab9223 100644
 --- a/feature/scanner/src/main/kotlin/dev/kyralabs/pingogram/feature/scanner/QrScannerViewModel.kt
