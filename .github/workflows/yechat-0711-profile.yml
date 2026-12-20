@@ -230,6 +230,7 @@ jobs:
                       .put("username_x",large?.50:.36).put("username_y",.80)
                       .put("username_colors",new org.json.JSONArray().put("#B5DCFF").put("#FFC8A1"))
                       .put("name_font",1).put("username_font",2).put("username_contrast",1);
+                  if(edit)fields.put("username_appearance",new org.json.JSONObject().put("username","nord").put("custom",true));
                   if(!hidden)fields.put("status","online").put("online",true);
                   Object companion=type(LIB+"Person").getField("Companion").get(null);
                   Object who=call(companion,"read",fields);
@@ -299,6 +300,17 @@ jobs:
               private android.graphics.Rect bounds(String label)throws Exception{
                   android.graphics.Rect rect=new android.graphics.Rect();
                   android.view.accessibility.AccessibilityNodeInfo n=awaitLabel(label);
+                  // The same nickname appears in the information list. Only compare the upper copy.
+                  if(label.equals("@nord")){
+                      android.graphics.Rect top=new android.graphics.Rect();
+                      for(android.view.accessibility.AccessibilityNodeInfo item:getUiAutomation().getRootInActiveWindow().findAccessibilityNodeInfosByText(label)){
+                          if(!item.isVisibleToUser() || !label.contentEquals(String.valueOf(item.getText()))) continue;
+                          item.getBoundsInScreen(rect);
+                          if(top.isEmpty() || rect.top<top.top)top.set(rect);
+                      }
+                      check(!top.isEmpty());
+                      trace("header nickname "+top);return top;
+                  }
                   if(n==null)throw new AssertionError("missing "+label);
                   n.getBoundsInScreen(rect);
                   trace("bounds "+label+" "+rect);return rect;
@@ -392,7 +404,7 @@ jobs:
                               android.view.View v=(android.view.View)type("androidx.compose.ui.platform.ComposeView").getConstructor(Context.class,android.util.AttributeSet.class,int.class).newInstance(base,null,0);
                               android.widget.FrameLayout layout=new android.widget.FrameLayout(activity);
                               box[0]=layout;
-                              layout.setBackgroundColor(wide?0xff15151d:0xfffaf8ff);
+                              layout.setBackgroundColor(mode.equals("editor")?0xff1d212a:0xfffaf8ff);
                               layout.addView(v,new android.widget.FrameLayout.LayoutParams(-1,-1));
                               // Replace the underlying login UI so its input focus and Back handlers cannot consume events.
                               activity.setContentView(layout,new android.view.ViewGroup.LayoutParams(-1,-1));
