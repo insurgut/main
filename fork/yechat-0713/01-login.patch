@@ -1,0 +1,293 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt
+index eb268cc..0b1d488 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt
+@@ -10,11 +10,12 @@ import dev.kyralabs.pingogram.feature.auth.ui.components.AuthPasswordField
+ import dev.kyralabs.pingogram.feature.auth.ui.components.AuthCodeField
+ import dev.kyralabs.pingogram.feature.auth.ui.components.AuthTextButton
+ import dev.kyralabs.pingogram.feature.auth.ui.components.AuthPrimaryButton
+-import dev.kyralabs.pingogram.feature.auth.ui.components.AuthStepLayout
++import dev.kyralabs.pingogram.feature.auth.ui.components.CenteredSignIn
+ import android.content.ActivityNotFoundException
+ import android.content.Context
+ import android.content.Intent
+ import android.net.Uri
++import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.imePadding
+ import androidx.compose.foundation.layout.safeDrawingPadding
+ import androidx.compose.foundation.text.selection.SelectionContainer
+@@ -176,12 +177,19 @@ private fun MainSignInForm(relay: MainRelayClient) {
+             }
+         }
+     }
+-    AuthStepLayout(
++    CenteredSignIn(
+         title = when {
+             recovering -> "Восстановление входа"
+             registering -> "Регистрация в yeчат"
+             else -> "Вход в yeчат"
+         },
++        description = when {
++            ticket != null -> "Введи облачный пароль для входа в аккаунт."
++            enrollment != null -> "Добавь аккаунт в Google Authenticator и введи шестизначный код."
++            showCode -> "Введи шестизначный код из Google Authenticator."
++            registering -> "Придумай юзернейм из 3–32 латинских букв, цифр или знаков подчёркивания."
++            else -> "Введи свой юзернейм. Можно с @ или без него."
++        },
+         modifier = Modifier.safeDrawingPadding().imePadding(),
+         badgeShape = MaterialShapes.PuffyDiamond,
+         badgeIcon = if (ticket != null || showCode) UiR.drawable.ic_lock else UiR.drawable.ic_person_filled,
+@@ -192,12 +200,14 @@ private fun MainSignInForm(relay: MainRelayClient) {
+                     ticket != null -> if (recovering) "Подтвердить пароль" else "Войти"
+                     enrollment != null -> "Создать аккаунт"
+                     showCode -> "Подтвердить код"
+-                    registering -> "Настроить Google Authenticator"
++                    registering -> "Настроить вход"
+                     else -> "Далее"
+                 },
+                 onClick = proceed,
+                 enabled = ready,
+                 inProgress = busy,
++                modifier = Modifier.fillMaxWidth(),
++                hero = true,
+             )
+         },
+         secondaryAction = {
+@@ -227,11 +237,11 @@ private fun MainSignInForm(relay: MainRelayClient) {
+     }
+         when {
+             ticket != null -> AuthPasswordField(password, { password = it; error = null }, "Облачный пароль",
+-                error = error, enabled = !busy, onDone = proceed)
++                capsule = true, error = error, enabled = !busy, onDone = proceed)
+             showCode -> AuthCodeField(code, { error = null; code = it.filter { digit -> digit in '0'..'9' }.take(6) },
+-                "Код из Google Authenticator", error, proceed, enabled = !busy)
+-            else -> AuthCodeField(username, { username = it.take(33); error = null }, "Юзернейм",
+-                error, proceed, isNumeric = false, enabled = !busy)
++                "Код", error, proceed, capsule = true, enabled = !busy)
++            else -> AuthCodeField(username, { username = it.trim().take(33); error = null }, "Юзернейм",
++                error, proceed, isNumeric = false, capsule = true, enabled = !busy)
+         }
+         if (identityLocked && !recovering) {
+             AuthTextButton(text = "Восстановить вход", enabled = !busy, onClick = {
+diff --git a/feature/auth/src/main/kotlin/dev/kyralabs/pingogram/feature/auth/ui/components/AuthComponents.kt b/feature/auth/src/main/kotlin/dev/kyralabs/pingogram/feature/auth/ui/components/AuthComponents.kt
+index 3e429ac..008e0ee 100644
+--- a/feature/auth/src/main/kotlin/dev/kyralabs/pingogram/feature/auth/ui/components/AuthComponents.kt
++++ b/feature/auth/src/main/kotlin/dev/kyralabs/pingogram/feature/auth/ui/components/AuthComponents.kt
+@@ -1,6 +1,14 @@
+ package dev.kyralabs.pingogram.feature.auth.ui.components
+ 
+ import androidx.annotation.DrawableRes
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.widthIn
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.ui.unit.dp
++import androidx.compose.ui.text.style.TextAlign
+ import androidx.compose.animation.animateContentSize
+ import androidx.compose.animation.core.animateFloatAsState
+ import androidx.compose.foundation.interaction.MutableInteractionSource
+@@ -397,3 +405,37 @@ internal fun Modifier.squareAroundContent(): Modifier =
+     }
+ 
+ private const val PROGRESS_TEXT_MAX_SCALE = 1.5f
++
++@Composable
++fun CenteredSignIn(
++    title: String,
++    description: String,
++    badgeShape: RoundedPolygon,
++    @DrawableRes badgeIcon: Int,
++    isError: Boolean,
++    primaryAction: @Composable () -> Unit,
++    secondaryAction: @Composable () -> Unit,
++    modifier: Modifier = Modifier,
++    content: @Composable ColumnScope.() -> Unit,
++) {
++    Column(
++        modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
++        horizontalAlignment = Alignment.CenterHorizontally,
++        verticalArrangement = Arrangement.Center,
++    ) {
++        Column(
++            Modifier.widthIn(max = 400.dp).fillMaxWidth(),
++            horizontalAlignment = Alignment.CenterHorizontally,
++            verticalArrangement = Arrangement.spacedBy(12.dp),
++        ) {
++            AuthHeadlineBadge(badgeShape, badgeIcon, isError)
++            Text(title, Modifier.semantics { heading() }, textAlign = TextAlign.Center,
++                style = MaterialTheme.typography.headlineMedium)
++            Text(description, Modifier.padding(bottom = 8.dp), textAlign = TextAlign.Center,
++                color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
++            content()
++            primaryAction()
++            secondaryAction()
++        }
++    }
++}
+diff --git a/feature/auth/src/main/kotlin/dev/kyralabs/pingogram/feature/auth/ui/components/AuthTextFields.kt b/feature/auth/src/main/kotlin/dev/kyralabs/pingogram/feature/auth/ui/components/AuthTextFields.kt
+index 8f82344..0b979aa 100644
+--- a/feature/auth/src/main/kotlin/dev/kyralabs/pingogram/feature/auth/ui/components/AuthTextFields.kt
++++ b/feature/auth/src/main/kotlin/dev/kyralabs/pingogram/feature/auth/ui/components/AuthTextFields.kt
+@@ -9,6 +9,10 @@ import androidx.compose.material3.IconToggleButton
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.Text
+ import androidx.compose.material3.TextField
++import androidx.compose.material3.TextFieldDefaults
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.text.style.TextAlign
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableStateOf
+@@ -53,8 +57,20 @@ fun AuthCodeField(
+     isNumeric: Boolean = true,
+     contentType: ContentType? = null,
+     enabled: Boolean = true,
++    capsule: Boolean = false,
+ ) {
++    val line = if (error != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+     TextField(
++        shape = if (capsule) CircleShape else TextFieldDefaults.shape,
++        colors = if (capsule) TextFieldDefaults.colors(
++            focusedIndicatorColor = Color.Transparent,
++            unfocusedIndicatorColor = Color.Transparent,
++            disabledIndicatorColor = Color.Transparent,
++            errorIndicatorColor = Color.Transparent,
++            focusedContainerColor = line.copy(alpha = 0.12f),
++            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
++            errorContainerColor = MaterialTheme.colorScheme.errorContainer,
++        ) else TextFieldDefaults.colors(),
+         value = value,
+         onValueChange = onValueChange,
+         enabled = enabled,
+@@ -63,8 +79,9 @@ fun AuthCodeField(
+                 .fillMaxWidth()
+                 .fieldError(error)
+                 .semantics { if (contentType != null) this.contentType = contentType },
+-        textStyle = if (isNumeric) MaterialTheme.typography.verificationCode else MaterialTheme.typography.titleLarge,
+-        label = { Text(label) },
++        textStyle = if (capsule) MaterialTheme.typography.titleLarge.copy(textAlign = TextAlign.Center) else if (isNumeric) MaterialTheme.typography.verificationCode else MaterialTheme.typography.titleLarge,
++        label = if (capsule) null else ({ Text(label) }),
++        placeholder = if (capsule) ({ Text(label, Modifier.fillMaxWidth(), textAlign = TextAlign.Center) }) else null,
+         isError = error != null,
+         // Announced as it appears: focus is usually on the button that submitted (`REQUIREMENTS.md` §6.3).
+         supportingText = error?.let { { Text(it, Modifier.semantics { liveRegion = LiveRegionMode.Polite }) } },
+@@ -97,11 +114,23 @@ fun AuthPasswordField(
+     isNewPassword: Boolean = false,
+     imeAction: ImeAction = ImeAction.Done,
+     enabled: Boolean = true,
++    capsule: Boolean = false,
+     onDone: () -> Unit = {},
+ ) {
+     var isVisible by rememberSaveable { mutableStateOf(false) }
+     val support = error ?: supportingText
++    val line = if (isError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+     TextField(
++        shape = if (capsule) CircleShape else TextFieldDefaults.shape,
++        colors = if (capsule) TextFieldDefaults.colors(
++            focusedIndicatorColor = Color.Transparent,
++            unfocusedIndicatorColor = Color.Transparent,
++            disabledIndicatorColor = Color.Transparent,
++            errorIndicatorColor = Color.Transparent,
++            focusedContainerColor = line.copy(alpha = 0.12f),
++            unfocusedContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
++            errorContainerColor = MaterialTheme.colorScheme.errorContainer,
++        ) else TextFieldDefaults.colors(),
+         value = value,
+         enabled = enabled,
+         onValueChange = onValueChange,
+@@ -110,7 +139,10 @@ fun AuthPasswordField(
+                 .fillMaxWidth()
+                 .fieldError(error)
+                 .semantics { contentType = if (isNewPassword) ContentType.NewPassword else ContentType.Password },
+-        label = { Text(label) },
++        label = if (capsule) null else ({ Text(label) }),
++        placeholder = if (capsule) ({ Text(label, Modifier.fillMaxWidth(), textAlign = TextAlign.Center) }) else null,
++        textStyle = if (capsule) MaterialTheme.typography.bodyLarge.copy(textAlign = TextAlign.Center) else androidx.compose.material3.LocalTextStyle.current,
++        leadingIcon = if (capsule) ({ androidx.compose.foundation.layout.Spacer(Modifier) }) else null,
+         trailingIcon = { PasswordVisibilityToggle(isVisible = isVisible, onVisibleChange = { isVisible = it }) },
+         isError = isError,
+         supportingText =
+diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/passcode/Biometrics.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/passcode/Biometrics.kt
+index f0354e1..e50330e 100644
+--- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/passcode/Biometrics.kt
++++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/passcode/Biometrics.kt
+@@ -131,24 +131,26 @@ internal fun rememberBiometricPrompt(
+     screenLock: ScreenLock = ScreenLock.Off,
+     onSucceeded: () -> Unit,
+ ): BiometricPromptLauncher {
+-    val context = LocalContext.current
++    val context = LocalContext.current.applicationContext
+     val title = stringResource(R.string.lock_biometric_prompt_title)
+     val cancel = stringResource(R.string.lock_biometric_prompt_cancel)
+     val currentOnSucceeded by rememberUpdatedState(onSucceeded)
+-    val signals = remember { mutableListOf<CancellationSignal>() }
++    val signals = remember(screenLock) { mutableListOf<() -> Unit>() }
+     DisposableEffect(signals) {
+         onDispose {
+-            signals.forEach(CancellationSignal::cancel)
++            signals.forEach { it() }
+             signals.clear()
+         }
+     }
+     return remember(context, title, cancel, screenLock) {
+         BiometricPromptLauncher {
+             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+-                signals.forEach(CancellationSignal::cancel)
++                signals.forEach { it() }
+                 signals.clear()
+-                val signal = CancellationSignal().also(signals::add)
+-                showPrompt(context, PromptTexts(title, cancel), screenLock, signal) { currentOnSucceeded() }
++                val signal = CancellationSignal()
++                val callback = PromptCallback { currentOnSucceeded() }
++                signals.add { callback.clear(); signal.cancel() }
++                showPrompt(context, PromptTexts(title, cancel), screenLock, signal, callback)
+             }
+         }
+     }
+@@ -162,7 +164,7 @@ private fun showPrompt(
+     texts: PromptTexts,
+     screenLock: ScreenLock,
+     signal: CancellationSignal,
+-    onSucceeded: () -> Unit,
++    callback: PromptCallback,
+ ) {
+     val executor = context.mainExecutor
+     val withScreenLock = screenLock != ScreenLock.Off && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+@@ -179,17 +181,24 @@ private fun showPrompt(
+ 
+                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> setAllowedAuthenticators(BIOMETRIC_STRONG)
+                 }
+-                if (!withScreenLock) setNegativeButton(texts.cancel, executor) { _, _ -> }
++                if (!withScreenLock) setNegativeButton(texts.cancel, executor) { _, _ -> callback.clear() }
+             }.build()
+-    prompt.authenticate(
+-        signal,
+-        executor,
+-        object : BiometricPrompt.AuthenticationCallback() {
+-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
+-                onSucceeded()
+-            }
+-        },
+-    )
++    prompt.authenticate(signal, executor, callback)
++}
++
++@RequiresApi(Build.VERSION_CODES.Q)
++private class PromptCallback(private var success: (() -> Unit)?) : BiometricPrompt.AuthenticationCallback() {
++    fun clear() {
++        success = null
++    }
++
++    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) = clear()
++
++    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
++        val action = success
++        clear()
++        action?.invoke()
++    }
+ }
+ 
+ /** The prompt's title and its button back to the passcode. */
