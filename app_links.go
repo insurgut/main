@@ -24,7 +24,7 @@ func (s *service) publicLink(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'sha256-t12Zjq70k7vnpIiS9uJLHAGyg0m8/yQf2uqkDkmU6jo='; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	path := strings.TrimPrefix(r.URL.Path, "/")
 	if !strings.Contains(path, "/") {
@@ -55,4 +55,4 @@ func appTarget(path string) string {
 	return "yechat://" + path
 }
 
-const landingPage = `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>yeчат</title><style>body{color-scheme:light dark;background:Canvas;color:CanvasText;text-align:center;padding:16vh 18px;font:18px system-ui}a{display:inline-block;background:#5345ac;color:white;border-radius:32px;text-decoration:none;padding:14px 28px}p{font-size:15px;line-height:1.5;max-width:320px;margin:24px auto}</style><h1>yeчат</h1><a href="%s">Открыть в yeчат</a><p>Если кнопка не сработала, открой эту страницу во внешнем браузере на телефоне.</p></html>`
+const landingPage = `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>yeчат</title><style>body{color-scheme:light dark;background:Canvas;color:CanvasText;text-align:center;padding:16vh 18px;font:18px system-ui}a{display:inline-block;background:#5345ac;color:white;border-radius:32px;text-decoration:none;padding:14px 28px}p{font-size:15px;line-height:1.5;max-width:320px;margin:24px auto}</style><h1>yeчат</h1><a id="launch" href="%s">Открыть в yeчат</a><script>(()=>{const open=()=>{if(document.visibilityState!=="visible")return;document.removeEventListener("visibilitychange",open);location.replace(document.getElementById("launch").href)};document.addEventListener("visibilitychange",open);open()})();</script><p>Если приложение не открылось автоматически, нажми кнопку.</p></html>`
