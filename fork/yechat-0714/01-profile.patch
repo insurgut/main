@@ -1,0 +1,497 @@
+diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
+index 2c9a62a..24388d2 100644
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -196,7 +196,7 @@
+                 <action android:name="android.intent.action.VIEW" />
+                 <category android:name="android.intent.category.DEFAULT" />
+                 <category android:name="android.intent.category.BROWSABLE" />
+-                <data android:scheme="https" android:host="ye-chat.ru" android:pathPrefix="/invite/" />
++                <data android:scheme="https" android:host="ye-chat.ru" android:pathPrefix="/" />
+                 <data android:scheme="https" android:host="ye-chat.ru" android:pathPrefix="/server/" />
+                 <data android:scheme="https" android:host="ye-chat.ru" android:pathPrefix="/profile/" />
+             </intent-filter>
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
+index 1e59c7a..ba52729 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
+@@ -183,7 +183,7 @@ internal fun SettingsGroupScope.toggle(label:String,value:Boolean,enabled:Boolea
+     else ServerMark(h.data.optString("icon"),title)
+     ProfileTextField(title,{title=it.take(64)},"Название сервера",h.can("manage_settings")&&!h.busy)
+     if(h.owner) SettingsGroup { toggle("Публичный сервер",public,!h.busy){public=it} }
+-    if(h.owner || public)ProfileTextField(slug,{slug=it.lowercase().take(48)},"Адрес",h.owner&&!h.busy,prefix="ye-chat.ru/server/")
++    if(h.owner || public)ProfileTextField(slug,{slug=it.lowercase().take(48)},"Адрес",h.owner&&!h.busy,prefix="ye-chat.ru/i/")
+     if(h.can("manage_settings")) Primary("Сохранить",!h.busy&&title.isNotBlank()&&(!h.owner||
+         (!public&&slug.isEmpty())||YeChatServerLinks.slugPattern.matches(slug))){
+         val body=action("settings").put("title",title.trim())
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+index 767a67f..406c30c 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+@@ -63,6 +63,8 @@ import androidx.compose.material3.Surface
+ import androidx.compose.material3.Text
+ import androidx.compose.material3.TextButton
+ import androidx.compose.runtime.Composable
++import androidx.lifecycle.repeatOnLifecycle
++import androidx.compose.foundation.Canvas
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.runtime.getValue
+ import androidx.compose.runtime.mutableIntStateOf
+@@ -135,6 +137,29 @@ internal fun MainProfileCardRoute(
+ 
+     val loaded = data
+     if (loaded != null && relay != null) {
++        val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
++        LaunchedEffect(lifecycle, relay, loaded.person.id) {
++            lifecycle.repeatOnLifecycle(androidx.lifecycle.Lifecycle.State.RESUMED) {
++                while (true) {
++                    kotlinx.coroutines.delay(3000)
++                    val before = data ?: continue
++                    if (before.person.blockedByMe) continue
++                    try {
++                        val fresh = relay.liveCardStatus(before.person.id, before.own)
++                        if (before === data) {
++                            data = before.copy(person = before.person.copy(
++                                online = fresh.online, lastSeen = fresh.lastSeen, status = fresh.status,
++                                statusText = fresh.statusText, statusIcon = fresh.statusIcon, statusEmoji = fresh.statusEmoji,
++                            ))
++                        }
++                    } catch (cancelled: CancellationException) {
++                        throw cancelled
++                    } catch (_: Exception) {
++                        kotlinx.coroutines.delay(7000)
++                    }
++                }
++            }
++        }
+         LoadedProfile(loaded, relay, nav, editImmediately) { data = it }
+     } else {
+         Box(Modifier.fillMaxSize().safeDrawingPadding()) {
+@@ -214,6 +239,10 @@ internal fun peerPresentation(data: ProfileCardData, changing: Boolean): PeerPre
+ }
+ 
+ internal fun peerStatus(person: Person): String = when {
++    person.statusText.isNotBlank() -> person.statusText
++    person.statusIcon == "dnd" || person.status == "dnd" -> "Не беспокоить"
++    person.statusIcon == "offline" -> "Не в сети"
++    person.statusIcon == "online" -> "В сети"
+     person.online == null -> "Статус скрыт"
+     person.online == true -> "В сети"
+     else -> person.lastSeen?.takeIf { it > 0 }?.let {
+@@ -549,7 +578,42 @@ private fun ProfileCardScreen(
+             if (positioning != null) positioning = null else cancel()
+         }
+     }
++    var statusOpen by rememberSaveable(person.id) { mutableStateOf(false) }
++    if (statusOpen) {
++        var line by rememberSaveable { mutableStateOf(person.statusText) }
++        var mode by rememberSaveable { mutableStateOf(if (person.status == "dnd") "dnd" else person.statusIcon) }
++        AlertDialog(
++            onDismissRequest = { if (!busy) statusOpen = false },
++            title = { Text("Статус") },
++            text = {
++                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(4.dp)) {
++                    ProfileTextField(value = line, label = "Свой текст", enabled = !busy,
++                        onValueChange = { line = it.filterNot { c -> c.isISOControl() }.take(64) })
++                    Text("Оставь поле пустым для стандартной подписи.", style = MaterialTheme.typography.bodySmall)
++                    for ((key, label) in listOf("auto" to "Автоматически", "online" to "В сети",
++                        "offline" to "Не в сети", "dnd" to "Не беспокоить")) {
++                        TextButton(onClick = { mode = key }, enabled = !busy, modifier = Modifier.fillMaxWidth()) {
++                            androidx.compose.material3.RadioButton(selected = mode == key, onClick = null)
++                            Text(label, Modifier.weight(1f).padding(start = 12.dp))
++                        }
++                    }
++                    error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
++                }
++            },
++            confirmButton = {
++                Button(enabled = !busy, onClick = {
++                    run {
++                        val updated = relay.saveCardStatus(line.trim(), mode)
++                        onSaved(data.copy(person = updated))
++                        statusOpen = false
++                    }
++                }) { Text("Сохранить") }
++            },
++            dismissButton = { TextButton(enabled = !busy, onClick = { statusOpen = false }) { Text("Отмена") } },
++        )
++    }
+     OwnProfilePage(
++        onStatus = { if (!busy) { error = null; statusOpen = true } },
+         id = person.id.toLong(), name = displayName, status = peerStatus(person),
+         coverAspect = background?.let { it.height.toFloat() / it.width }, coverRadius = activeLook.coverRadius,
+         editing = editing, positioning = current != null, snackbar = snackbar,
+@@ -850,7 +914,24 @@ private fun ProfileArtwork(
+     onMove: (CardPart, Float, Float) -> Unit = { _, _, _ -> },
+     actions: @Composable (CardPart) -> Unit = {},
+ ) {
+-    val photoTint = remember(photo) { photo?.let { Color(it.getPixel(it.width / 2, it.height / 2)) } }
++    val photoTint = remember(photo) {
++        photo?.let { bitmap ->
++            val sample = Bitmap.createScaledBitmap(bitmap, 12, 12, true)
++            var r = 0f
++            var g = 0f
++            var b = 0f
++            var total = 0f
++            for (x in 0..11) for (y in 0..11) {
++                val c = Color(sample.getPixel(x, y))
++                val w = c.alpha * (0.15f + maxOf(c.red, c.green, c.blue) - minOf(c.red, c.green, c.blue))
++                r += c.red * w
++                g += c.green * w
++                b += c.blue * w
++                total += w
++            }
++            if (total > 0f) Color((r / total).coerceIn(0f,1f), (g / total).coerceIn(0f,1f), (b / total).coerceIn(0f,1f)) else null
++        }
++    }
+     val tint = photoTint ?: MaterialTheme.colorScheme.primaryContainer
+     fun Modifier.menuTarget(part: CardPart): Modifier =
+         if (!editable) this else combinedClickable(
+@@ -867,10 +948,11 @@ private fun ProfileArtwork(
+             Box(Modifier.fillMaxSize()) {
+                 Box(
+                     Modifier.fillMaxSize().menuTarget(CardPart.Cover)
+-                        .background(Brush.linearGradient(listOf(tint, MaterialTheme.colorScheme.tertiaryContainer))),
++                        .background(tint),
+                 ) {
+                     background?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+-                    Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(.42f), Color.Black.copy(.66f)))))
++                    if (background == null) Box(Modifier.fillMaxSize().background(Color.Black.copy(.56f)))
++                    else Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(.42f), Color.Black.copy(.66f)))))
+                     CardPartMenu(CardPart.Cover, menu, onMenu, actions)
+                 }
+                 BoxWithConstraints(Modifier.fillMaxSize().padding(
+@@ -893,20 +975,8 @@ private fun ProfileArtwork(
+                                 Text(label.removePrefix("@").take(1).uppercase(), style = MaterialTheme.typography.headlineLarge)
+                             }
+                         }
+-                        if (person.online != null || person.status == "dnd" || person.status == "custom") {
+-                            Surface(
+-                                Modifier.align(Alignment.BottomEnd).size(27.dp),
+-                                shape = CircleShape, color = MaterialTheme.colorScheme.surface,
+-                            ) {
+-                                Box(Modifier.padding(3.dp), contentAlignment = Alignment.Center) {
+-                                    when (person.status) {
+-                                        "online" -> Box(Modifier.fillMaxSize().background(Color(0xFF35C759), CircleShape))
+-                                        "dnd" -> Icon(painterResource(UiR.drawable.ic_bedtime), "Не беспокоить", tint = Color(0xFFFF9F0A))
+-                                        "custom" -> Text(person.statusEmoji, style = MaterialTheme.typography.labelSmall)
+-                                        else -> Icon(painterResource(UiR.drawable.ic_do_not_disturb_on), "Не в сети", tint = MaterialTheme.colorScheme.outline)
+-                                    }
+-                                }
+-                            }
++                        if (person.online != null || person.statusIcon != "auto" || person.status in listOf("custom", "dnd")) {
++                            CardPresence(person, Modifier.align(Alignment.BottomEnd).size(34.dp))
+                         }
+                         CardPartMenu(CardPart.Avatar, menu, onMenu, actions)
+                     }
+@@ -1024,3 +1094,38 @@ private fun profileIdRow(id: Long) = ProfileRow("id") { shapes ->
+         supportingContent = { Text("ID") },
+     ) { Text(id.toString()) }
+ }
++
++@Composable
++private fun CardPresence(person: Person, modifier: Modifier) {
++    val base = MaterialTheme.colorScheme.surface
++    val gray = Color(0xFF89929F)
++    val green = Color(0xFF21BC72)
++    val red = Color(0xFFE44950)
++    val live = when {
++        person.statusIcon == "dnd" || person.status == "dnd" -> "dnd"
++        person.online == true -> "online"
++        person.online == false -> "offline"
++        else -> "hidden"
++    }
++    val main = person.statusIcon.takeUnless { it == "auto" } ?: live
++    Box(modifier, contentAlignment = Alignment.Center) {
++        Canvas(Modifier.fillMaxSize()) {
++            val unit = size.width / 34f
++            fun badge(kind: String, x: Float, y: Float, radius: Float) {
++                val center = androidx.compose.ui.geometry.Offset(x * unit, y * unit)
++                val r = radius * unit
++                drawCircle(base, r + 2f * unit, center)
++                drawCircle(when (kind) { "dnd" -> red; "online" -> green; else -> gray }, r, center)
++                if (kind == "offline" || kind == "dnd") {
++                    val delta = androidx.compose.ui.geometry.Offset(.52f * r, if (kind == "offline") -.52f * r else 0f)
++                    drawLine(Color.White, center - delta, center + delta, .28f * r, androidx.compose.ui.graphics.StrokeCap.Round)
++                }
++            }
++            badge(main, 15f, 15f, 13f)
++            if (live != "hidden" && person.statusIcon != "auto") badge(live, 26f, 26f, 6f)
++        }
++        if (person.status == "custom" && person.statusEmoji.isNotBlank()) {
++            Text(person.statusEmoji, style = MaterialTheme.typography.labelSmall)
++        }
++    }
++}
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/PeerStatusTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/PeerStatusTest.kt
+index 0e9c52f..1bba00a 100644
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/PeerStatusTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/PeerStatusTest.kt
+@@ -17,6 +17,11 @@ class PeerStatusTest {
+         assertEquals("id-345", hidden.mediaIdentifier)
+     }
+ 
++    @Test fun customStatusOverridesPresence() {
++        assertEquals("Занят", peerStatus(hidden.copy(statusText = "Занят")))
++        assertEquals("Не беспокоить", peerStatus(hidden.copy(statusIcon = "dnd")))
++    }
++
+     @Test fun publicAliasAndStatus() {
+         val alias = hidden.copy(publicUsernames = listOf("nord"), online = true)
+         assertEquals("@nord", alias.title)
+diff --git a/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibLinkRepository.kt b/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibLinkRepository.kt
+index d9c008e..34b299e 100644
+--- a/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibLinkRepository.kt
++++ b/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibLinkRepository.kt
+@@ -60,7 +60,7 @@ class TdlibLinkRepository
+                     is Outcome.Failure -> found.orNotFound(LinkSubject.Username)
+                     is Outcome.Success -> {
+                         val user = found.value.type as? TdApi.ChatTypePrivate
+-                        val target = if (user?.userId == profile.id) LinkTarget.UserProfile(profile.id)
++                        val target = if (user != null && (profile.id == 0L || user.userId == profile.id)) LinkTarget.UserProfile(user.userId)
+                         else LinkTarget.NotFound(LinkSubject.Username)
+                         Outcome.Success(target)
+                     }
+diff --git a/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinks.kt b/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinks.kt
+index 3db0947..53f34d8 100644
+--- a/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinks.kt
++++ b/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinks.kt
+@@ -6,13 +6,17 @@ object YeChatProfileLinks {
+     data class Profile(val id: Long, val username: String)
+ 
+     fun parse(link: String): Profile? {
+-        if (link.length !in 24..72) return null
++        if (link.length !in 3..72) return null
++        Regex("https://ye-chat[.]ru/([a-z0-9_]{3,32})").matchEntire(link)?.let {
++            return Profile(0L, it.groupValues[1])
++        }
+         val match = canonical.matchEntire(link) ?: return null
+         return Profile(match.groupValues[1].toLong(), match.groupValues[2])
+     }
+ 
+     fun create(id: Long, username: String): String? {
+-        val candidate = "https://ye-chat.ru/profile/$id/$username"
++        if (id <= 0) return null
++        val candidate = "https://ye-chat.ru/$username"
+         return candidate.takeIf { parse(it) != null }
+     }
+ }
+diff --git a/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatServerLinks.kt b/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatServerLinks.kt
+index 8f9a576..0e6379f 100644
+--- a/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatServerLinks.kt
++++ b/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatServerLinks.kt
+@@ -15,6 +15,15 @@ object YeChatServerLinks {
+         if (uri.scheme == "https" && uri.rawAuthority == "ye-chat.ru" && uri.rawQuery == null && uri.rawFragment == null) {
+             val path = uri.rawPath
+             return when {
++                path.startsWith("/i/") -> {
++                    val key = path.removePrefix("/i/")
++                    when {
++                        invitePattern.matches(key) -> Target(invite = key)
++                        slugPattern.matches(key) -> Target(slug = key)
++                        key.startsWith("~") && slugPattern.matches(key.drop(1)) -> Target(slug = key.drop(1))
++                        else -> null
++                    }
++                }
+                 path.startsWith("/server/") -> path.removePrefix("/server/").takeIf(slugPattern::matches)?.let { Target(slug = it) }
+                 path.startsWith("/invite/") -> path.removePrefix("/invite/").takeIf(invitePattern::matches)?.let { Target(invite = it) }
+                 else -> null
+@@ -30,6 +39,6 @@ object YeChatServerLinks {
+         }
+     }
+ 
+-    fun publicUrl(slug: String) = "https://ye-chat.ru/server/$slug"
+-    fun privateUrl(invite: String) = "https://ye-chat.ru/invite/$invite"
++    fun publicUrl(slug: String) = "https://ye-chat.ru/i/${if (invitePattern.matches(slug)) "~" else ""}$slug"
++    fun privateUrl(invite: String) = "https://ye-chat.ru/i/$invite"
+ }
+diff --git a/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatHttpsLinksTest.kt b/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatHttpsLinksTest.kt
+index 09ef5bc..c083c6c 100644
+--- a/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatHttpsLinksTest.kt
++++ b/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatHttpsLinksTest.kt
+@@ -7,11 +7,15 @@ class YeChatHttpsLinksTest {
+     @Test fun shareAndOpen(){
+         val code="4H4sdfxCw09Fx_AxeqKn-QV7"
+         val api=YeChatServerLinks
++        assertEquals("https://ye-chat.ru/i/$code", api.privateUrl(code))
++        assertEquals("https://ye-chat.ru/i/club", api.publicUrl("club"))
++        assertEquals("a".repeat(24), api.parse(api.publicUrl("a".repeat(24)))?.slug)
++        assertNull(YeChatProfileLinks.parse("https://ye-chat.ru/i/club"))
+         assertEquals(code, api.parse(api.privateUrl(code))?.invite)
+         assertEquals(code, api.parse("yechat://invite/$code")?.invite)
+         assertEquals("abcd-12", api.parse(api.publicUrl("abcd-12"))?.slug)
+         assertEquals(345L,YeChatProfileLinks.parse("yechat://profile/345/abc")?.id)
+-        assertEquals("https://ye-chat.ru/profile/345/abc",YeChatProfileLinks.create(345,"abc"))
++        assertEquals("https://ye-chat.ru/abc",YeChatProfileLinks.create(345,"abc"))
+     }
+     @Test fun strictHostAndParameters(){
+         for(prefix in listOf("https://ye-chat.ru.evil/","http://ye-chat.ru/","https://bad@ye-chat.ru/","https://ye-chat.ru:456/")){
+diff --git a/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinksTest.kt b/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinksTest.kt
+index 61ec58b..f6912fe 100644
+--- a/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinksTest.kt
++++ b/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinksTest.kt
+@@ -6,11 +6,11 @@ import org.junit.jupiter.api.Test
+ 
+ class YeChatProfileLinksTest {
+     @Test
+-    fun `longest valid username is bounded and binds the existing user ID`() {
++    fun `longest valid username is bounded and resolves by name`() {
+         val name = "a_0".repeat(10) + "zz"
+         val link = YeChatProfileLinks.create(345, name)
+-        assertEquals("https://ye-chat.ru/profile/345/$name", link)
+-        assertEquals(YeChatProfileLinks.Profile(345, name), link?.let(YeChatProfileLinks::parse))
++        assertEquals("https://ye-chat.ru/$name", link)
++        assertEquals(YeChatProfileLinks.Profile(0L, name), link?.let(YeChatProfileLinks::parse))
+     }
+ 
+     @Test
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+index 1b2a60c..4d702f9 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+@@ -101,7 +101,7 @@ data class ProfileLook(
+     )
+ }
+ 
+-data class Person(val username: String, val id: Int, val nickname: String, val online: Boolean?, val chat: Boolean, val showOnline: Boolean, val hasPassword: Boolean, val avatar: Boolean, val background: Boolean = false, val status: String = "offline", val statusEmoji: String = "", val avatarX: Float = .5f, val avatarY: Float = .34f, val nameX: Float = .5f, val nameY: Float = .66f, val usernameX: Float = .5f, val usernameY: Float = .78f, val lastSeen: Int? = null, val about: String = "", val localContact: Boolean = false, val localContactHidden: Boolean = false, val localName: String = "", val localNote: String = "", val blockedByMe: Boolean = false, val usernameColors: List<String> = emptyList(), val styledPortrait: Boolean = false, val portraitDetails: PortraitDetails? = null, val look: ProfileLook = ProfileLook(), val publicUsernames: List<String> = listOf(username), val appearanceHint: UsernameAppearanceHint? = null, val appearanceSources: List<UsernameAppearanceHint>? = null, val savedAppearanceSource: String? = null, val canonicalUsernameHidden: Boolean = false) {
++data class Person(val username: String, val id: Int, val nickname: String, val online: Boolean?, val chat: Boolean, val showOnline: Boolean, val hasPassword: Boolean, val avatar: Boolean, val background: Boolean = false, val status: String = "offline", val statusEmoji: String = "", val avatarX: Float = .5f, val avatarY: Float = .34f, val nameX: Float = .5f, val nameY: Float = .66f, val usernameX: Float = .5f, val usernameY: Float = .78f, val lastSeen: Int? = null, val about: String = "", val localContact: Boolean = false, val localContactHidden: Boolean = false, val localName: String = "", val localNote: String = "", val blockedByMe: Boolean = false, val usernameColors: List<String> = emptyList(), val styledPortrait: Boolean = false, val portraitDetails: PortraitDetails? = null, val look: ProfileLook = ProfileLook(), val publicUsernames: List<String> = listOf(username), val appearanceHint: UsernameAppearanceHint? = null, val appearanceSources: List<UsernameAppearanceHint>? = null, val savedAppearanceSource: String? = null, val canonicalUsernameHidden: Boolean = false, val statusText: String = "", val statusIcon: String = "auto") {
+     val mediaIdentifier get() = if (canonicalUsernameHidden) "id-$id" else username
+     val publicUsername get() = publicUsernames.firstOrNull().orEmpty()
+     val title get() = localName.ifBlank {
+@@ -128,6 +128,8 @@ data class Person(val username: String, val id: Int, val nickname: String, val o
+                 (0 until values.length().coerceAtMost(3)).mapNotNull { UsernameAppearanceHint.read(values.optJSONObject(it)) }
+             },
+             savedAppearanceSource = v.optString("username_appearance_source").takeIf(handlePattern::matches),
++            statusText = v.optString("status_text").take(64),
++            statusIcon = v.optString("status_icon", "auto"),
+             canonicalUsernameHidden = v.optBoolean("canonical_username_hidden"),
+         )
+     }
+@@ -1217,6 +1219,11 @@ internal class MainClient(private val context: Context, slot: Int) {
+         return updateSelf()
+     }
+ 
++    @Synchronized fun saveCardStatus(text: String, icon: String): AccountView {
++        authorized("PUT", "/v1/me/status", json("mode" to "card", "text" to text, "icon" to icon))
++        return updateSelf()
++    }
++
+     @Synchronized fun profileStatus(mode:String,emoji:String=""):AccountView {
+         authorized("PUT","/v1/me/status",json("mode" to mode,"emoji" to emoji))
+         return updateSelf()
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+index f7b577e..97e081f 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+@@ -273,7 +273,7 @@ class MainRelayClient internal constructor(
+         val known = current.people.values.firstOrNull { it.id.toLong() == userId }
+         val person = changePersonBlock(userId, blocked) ?: checkNotNull(known).copy(
+             avatar = false, background = false, online = null, lastSeen = null, about = "",
+-            status = "offline", statusEmoji = "", blockedByMe = blocked,
++            status = "offline", statusEmoji = "", statusIcon = "auto", statusText = "", blockedByMe = blocked,
+         )
+         cardData(person, false)
+     }
+@@ -295,6 +295,20 @@ class MainRelayClient internal constructor(
+         bio = null
+     }
+ 
++    suspend fun saveCardStatus(text: String, icon: String): Person = onRelay {
++        val updated = relay.saveCardStatus(text, icon)
++        publish(updated)
++        updated.me
++    }
++
++    suspend fun liveCardStatus(id: Int, own: Boolean): Person {
++        val token = onRelay { relay.callToken() }
++        return withContext(Dispatchers.IO) {
++            val path = if (own) "/v1/me" else "/v1/users/id/$id"
++            Person.read(callWire("GET", path, token)).also { check(it.id == id) }
++        }
++    }
++
+     suspend fun profileCard(userId: Long?): ProfileCardData = onRelay {
+         val me = checkNotNull(snapshot?.me) { "Войди в аккаунт." }
+         val own = userId == null || userId == me.id.toLong()
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/OwnProfilePage.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/OwnProfilePage.kt
+index 248f70f..67df177 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/OwnProfilePage.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/OwnProfilePage.kt
+@@ -31,6 +31,7 @@ fun OwnProfilePage(
+     id: Long,
+     name: String,
+     status: String,
++    onStatus: () -> Unit,
+     coverAspect: Float?,
+     coverRadius: Int,
+     editing: Boolean,
+@@ -60,7 +61,7 @@ fun OwnProfilePage(
+             ProfileCoverBar(
+                 ProfileHeader(userId = id, name = UiText.Plain(name), photo = null),
+                 status, coverAspect, coverRadius, behavior,
+-                editing = editing, artwork = artwork, navigation = navigation,
++                onStatus = onStatus, editing = editing, artwork = artwork, navigation = navigation,
+                 actions = { action() },
+             )
+         },
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
+index 07b403d..469abe4 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
+@@ -1,5 +1,6 @@
+ package dev.kyralabs.pingogram.feature.profile.ui
+ 
++import androidx.compose.foundation.clickable
+ import androidx.compose.foundation.layout.BoxWithConstraints
+ import androidx.compose.foundation.layout.asPaddingValues
+ import androidx.compose.foundation.layout.fillMaxWidth
+@@ -168,6 +169,7 @@ internal fun ProfileCoverBar(
+     behavior: TopAppBarScrollBehavior,
+     modifier: Modifier = Modifier,
+     editing: Boolean = false,
++    onStatus: (() -> Unit)? = null,
+     artwork: @Composable (String, Dp, Dp) -> Unit,
+     navigation: @Composable () -> Unit,
+     actions: @Composable RowScope.(Boolean) -> Unit,
+@@ -176,7 +178,7 @@ internal fun ProfileCoverBar(
+     val density = LocalDensity.current
+     val insets = TopAppBarDefaults.windowInsets
+     val top = insets.asPaddingValues().calculateTopPadding()
+-    val statusHeight = with(density) { MaterialTheme.typography.bodyMedium.lineHeight.toDp() } + 16.dp
++    val statusHeight = with(density) { MaterialTheme.typography.bodyMedium.lineHeight.toDp() } + 28.dp
+     val collapsed by remember(behavior) { derivedStateOf { behavior.state.collapsedFraction > .75f } }
+     val edge = coverRadius.dp
+     BoxWithConstraints(
+@@ -189,7 +191,7 @@ internal fun ProfileCoverBar(
+         )
+         // While editing, place the draggable artwork above Material's drag surface.
+         // The small toolbar leaves the rest of the cover available for touch targets.
+-        val interactive = editing && !collapsed
++        val interactive = (editing || onStatus != null) && !collapsed
+         TwoRowsTopAppBar(
+             title = { large -> if (!large && collapsed) ProfileTitle(header, false, true) },
+             navigationIcon = { if (!interactive) navigation() },
+@@ -213,7 +215,9 @@ internal fun ProfileCoverBar(
+                 Text(
+                     status, style = MaterialTheme.typography.bodyMedium, color = Color.White,
+                     maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+-                    modifier = Modifier.align(Alignment.BottomCenter).padding(horizontal = 24.dp, vertical = 10.dp),
++                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
++                        .then(if (onStatus == null) Modifier else Modifier.clickable(onClickLabel = "Изменить статус", onClick = onStatus))
++                        .padding(horizontal = 24.dp, vertical = 14.dp),
+                 )
+             }
+         }
+diff --git a/feature/scanner/src/main/kotlin/dev/kyralabs/pingogram/feature/scanner/QrScannerViewModel.kt b/feature/scanner/src/main/kotlin/dev/kyralabs/pingogram/feature/scanner/QrScannerViewModel.kt
+index 2818110..5ab9223 100644
+--- a/feature/scanner/src/main/kotlin/dev/kyralabs/pingogram/feature/scanner/QrScannerViewModel.kt
++++ b/feature/scanner/src/main/kotlin/dev/kyralabs/pingogram/feature/scanner/QrScannerViewModel.kt
+@@ -294,7 +294,7 @@ class QrScannerViewModel internal constructor(
+         val loginOnly = mutableUiState.value.purpose == ScanPurpose.DeviceLogin
+         when {
+             profileOnly && target is LinkTarget.NotFound -> showResult(ScanResult.NotFound)
+-            expected != null && (target as? LinkTarget.UserProfile)?.userId != expected.id ->
++            expected != null && (target !is LinkTarget.UserProfile || (expected.id != 0L && target.userId != expected.id)) ->
+                 showResult(ScanResult.NotYeChatProfile)
+             loginOnly && target !is LinkTarget.QrCodeLogin -> showResult(ScanResult.NotLoginCode)
+             target == LinkTarget.LoginCode -> showResult(ScanResult.LoginCode)
