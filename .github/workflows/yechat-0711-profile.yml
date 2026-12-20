@@ -300,16 +300,22 @@ jobs:
               private android.graphics.Rect bounds(String label)throws Exception{
                   android.graphics.Rect rect=new android.graphics.Rect();
                   android.view.accessibility.AccessibilityNodeInfo n=awaitLabel(label);
-                  // The same nickname appears in the information list. Only compare the upper copy.
+                  // A painted, outlined nickname is also present in the information list.
+                  // Measure the bright glyphs on the dark test cover below the name.
                   if(label.equals("@nord")){
-                      android.graphics.Rect top=new android.graphics.Rect();
-                      for(android.view.accessibility.AccessibilityNodeInfo item:getUiAutomation().getRootInActiveWindow().findAccessibilityNodeInfosByText(label)){
-                          if(!item.isVisibleToUser() || !label.contentEquals(String.valueOf(item.getText()))) continue;
-                          item.getBoundsInScreen(rect);
-                          if(top.isEmpty() || rect.top<top.top)top.set(rect);
+                      android.graphics.Bitmap screen=getUiAutomation().takeScreenshot();
+                      int left=screen.getWidth(),right=0,top=screen.getHeight(),bottom=0;
+                      for(int y=760;y<925;y++)for(int x=0;x<screen.getWidth();x++){
+                          int c=screen.getPixel(x,y);
+                          if(android.graphics.Color.red(c)>150 && android.graphics.Color.green(c)>150 && android.graphics.Color.blue(c)>130){
+                              left=Math.min(x,left);right=Math.max(x,right);top=Math.min(y,top);bottom=Math.max(y,bottom);
+                          }
                       }
-                      check(!top.isEmpty());
-                      trace("header nickname "+top);return top;
+                      screen.recycle();
+                      rect.set(left,top,right,bottom);
+                      trace("header nickname "+rect);
+                      check(rect.width()>50 && rect.height()>12);
+                      return rect;
                   }
                   if(n==null)throw new AssertionError("missing "+label);
                   n.getBoundsInScreen(rect);
@@ -359,7 +365,7 @@ jobs:
                   android.graphics.Rect avatar=bounds("Аватар"),title=bounds("Алиса"),nick=bounds("@nord");
                   check(Math.abs(avatar.centerX()-292)<10);
                   check(Math.abs(title.centerX()-389)<10);
-                  check(Math.abs(nick.centerX()-389)<10);
+                  check(Math.abs(nick.centerX()-389)<10 && Math.abs(nick.centerY()-840)<10);
                   check(avatar.bottom<title.top && title.bottom<nick.top);
                   check(press("Написать")&&chats==1);
                   check(press("Включить звук")&&"ToggleMute".equals(last));
