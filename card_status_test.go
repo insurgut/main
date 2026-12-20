@@ -19,3 +19,14 @@ func TestCardAudience(t *testing.T) {
  f.request("GET","/v1/users/cardowner",b,nil,200,&hidden)
  if hidden["status_text"]!=nil || hidden["status_icon"]!=nil || hidden["status_emoji"]!=nil { t.Fatal("status disclosed") }
 }
+
+func TestCardUpdateKeepsIcon(t *testing.T) {
+ f := newChatActionFixture(t)
+ a,_ := f.signup("statusowner","")
+ for _,line := range []string{"Работаю","На обеде",""} {
+  f.request("PUT","/v1/me/status",a,obj{"mode":"card","text":line,"icon":"offline"},200,nil)
+  var own obj
+  f.request("GET","/v1/me",a,nil,200,&own)
+  if own["status_icon"]!="offline" || (line!="" && own["status_text"]!=line) {t.Fatal("status mismatch")}
+ }
+}
