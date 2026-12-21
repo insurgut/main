@@ -1,6 +1,6 @@
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ChannelTree.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ChannelTree.kt
 new file mode 100644
-index 0000000..5271b84
+index 0000000..2a03655
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ChannelTree.kt
 @@ -0,0 +1,164 @@
@@ -59,7 +59,7 @@ index 0000000..5271b84
 +@OptIn(ExperimentalFoundationApi::class)
 +@Composable internal fun ChannelTree(h:Community,order:TreeOrder,topics:List<JSONObject>,
 +    preview:Boolean,selected:String?,onPick:(String)->Unit,onMove:(TreeOrder)->Unit,
-+    open:(Long,String)->Unit={},edit:(JSONObject)->Unit={},confirm:(JSONObject)->Unit={}){
++    open:(Long,String)->Unit={_,_->},edit:(JSONObject)->Unit={},confirm:(JSONObject)->Unit={}){
 +    var expanded by remember{mutableStateOf(emptySet<String>())}
 +    var drag by remember{mutableStateOf<Placement?>(null)}
 +    var target by remember{mutableStateOf<Placement?>(null)}
