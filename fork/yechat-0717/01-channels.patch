@@ -1,9 +1,9 @@
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ChannelTree.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ChannelTree.kt
 new file mode 100644
-index 0000000..c907f36
+index 0000000..5271b84
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ChannelTree.kt
-@@ -0,0 +1,154 @@
+@@ -0,0 +1,164 @@
 +package dev.kyralabs.pingogram.navigation
 +
 +import androidx.compose.foundation.*
@@ -28,6 +28,10 @@ index 0000000..c907f36
 +internal data class TreeOrder(val groups:List<String>,val items:List<Placement>){
 +    fun attach(body:JSONObject,base:TreeOrder,h:Community):JSONObject {
 +        if(groups!=base.groups && h.can("manage_categories"))body.put("groups",JSONArray(groups))
++        if(!h.can("edit_topics") && items.any{it.id<0}){
++            val draft=items.first{it.id<0}
++            items.drop(items.indexOf(draft)+1).firstOrNull{it.group==draft.group}?.let{body.put("insert_before",it.id)}
++        }
 +        if(items!=base.items && h.can("edit_topics")){
 +            body.put("order",JSONArray(items.map{it.id}))
 +            val moves=JSONArray()
@@ -101,10 +105,7 @@ index 0000000..c907f36
 +            }
 +            Box(Modifier.fillMaxWidth().bringIntoViewRequester(requester).onGloballyPositioned{bounds[node]=it}
 +                .zIndex(if(active)2f else 0f)){
-+                Row(Modifier.fillMaxWidth().graphicsLayer{
-+                        alpha=if(drag==null||active)1f else .46f
-+                        translationY=if(active)dy else 0f
-+                    }.clip(shape).background(bg)
++                Row(Modifier.fillMaxWidth()
 +                    .then(if(!canDrag||h.busy)Modifier else Modifier.pointerInput(order,nodes){
 +                        detectDragGesturesAfterLongPress(
 +                            onDragStart={drag=node;dy=0f},
@@ -114,13 +115,20 @@ index 0000000..c907f36
 +                            dy+=amount.y
 +                            val source=bounds[node]?:return@detectDragGesturesAfterLongPress
 +                            val y=source.positionInRoot().y+source.size.height/2f+dy
-+                            val nearest=nodes.filter{!header||it.id==0L}.mapNotNull{item->
++                            val nearest=nodes.filter{candidate->
++                                if(header)candidate.id==0L
++                                else candidate.id!=0L || candidate.group !in expanded || order.items.none{it.group==candidate.group}
++                            }.mapNotNull{item->
 +                                bounds[item]?.takeIf{it.isAttached}?.let{item to (it.positionInRoot().y+it.size.height/2f)}
 +                            }.minByOrNull{kotlin.math.abs(it.second-y)}
 +                            target=nearest?.first
 +                            below=nearest!=null && (y>nearest.second || !header&&nearest.first.id==0L)
 +                        }
 +                    })
++                    .graphicsLayer{
++                        alpha=if(drag==null||active)1f else .46f
++                        translationY=if(active)dy else 0f
++                    }.clip(shape).background(bg)
 +                    .clickable(enabled=!h.busy && (header||!preview)){
 +                        if(header){
 +                            if(preview && selected!=g && (selected==null||order.items.any{it.id<0})){
@@ -153,13 +161,15 @@ index 0000000..c907f36
 +                        }
 +                    }
 +                }
-+                if(target==node && !active)HorizontalDivider(Modifier.align(if(below)Alignment.BottomCenter else Alignment.TopCenter),thickness=3.dp,color=colors.primary)
++                val marker=target
++                val atGroupEnd=marker?.id==0L && below && marker.group==g && g in expanded && order.items.any{it.group==g}
++                if(!active && (if(atGroupEnd)node==order.items.lastOrNull{it.group==g} else marker==node))HorizontalDivider(Modifier.align(if(below)Alignment.BottomCenter else Alignment.TopCenter),thickness=3.dp,color=colors.primary)
 +            }
 +        }}
 +    }
 +}
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt
-index 00bd75d..9cab3ff 100644
+index 00bd75d..824faf9 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt
 @@ -1,6 +1,7 @@
@@ -170,14 +180,16 @@ index 00bd75d..9cab3ff 100644
  import androidx.activity.compose.BackHandler
  import androidx.compose.foundation.layout.*
  import androidx.compose.material3.*
-@@ -20,19 +21,21 @@ import org.json.JSONArray
+@@ -20,19 +21,22 @@ import org.json.JSONArray
  @Composable internal fun Channels(h:Community,parent:Long,open:(Long,String)->Unit){
      var current by remember(h.data){mutableStateOf<JSONObject?>(null)}
      var confirm by remember{mutableStateOf<JSONObject?>(null)}
 -    val topics=h.data.cards("topics")
+-    val categories=(h.data.cards("categories").map{it.getString("title")}+topics.map{it.optString("tag")}).distinct().filter{it.isNotBlank()}
 +    val topics=h.data.cards("topics").filter{it.optLong("parent")==0L}
-     val categories=(h.data.cards("categories").map{it.getString("title")}+topics.map{it.optString("tag")}).distinct().filter{it.isNotBlank()}
-+    val base=TreeOrder(categories+"",topics.map{Placement(it.getLong("id"),it.optString("tag"))})
++    val groups=(h.data.cards("categories").map{it.getString("title")}+topics.map{it.optString("tag")}.filter{it.isNotBlank()}+"").distinct()
++    val categories=groups.filter{it.isNotBlank()}
++    val base=TreeOrder(groups,topics.map{Placement(it.getLong("id"),it.optString("tag"))})
 +    var order by remember(h.data){mutableStateOf(base)}
      val picked=current
      if(h.page!=HubPage.Channels||picked!=null) {
@@ -195,7 +207,7 @@ index 00bd75d..9cab3ff 100644
          if(!thread&&picked==null) {
              SettingsGroup(title="Тип канала"){
                  fun option(k:String,name:String,icon:Int,description:String){
-@@ -64,56 +67,62 @@ import org.json.JSONArray
+@@ -64,56 +68,62 @@ import org.json.JSONArray
                  }
              }
          }
@@ -270,7 +282,7 @@ index 00bd75d..9cab3ff 100644
 +            }
 +            CreationCard("Создание категории","Название категории",name,!h.busy,{name=it.take(24)},
 +                name.trim() in categories){
-+                order=base.copy(groups=categories+name.trim()+"")
++                order=base.copy(groups=groups.toMutableList().apply{add(if(last()=="")lastIndex else size,name.trim())})
 +                placing=true
              }
          }
@@ -289,7 +301,7 @@ index 00bd75d..9cab3ff 100644
      if(h.data.cards("archived").isNotEmpty())SettingsGroup(title="Архив"){
          h.data.cards("archived").forEach{r->entry(r.getString("title"),UiR.drawable.ic_history,"Восстановить",!h.busy){
              h.save(action("archive").put("topic",r.getLong("id")).put("enabled",false))
-@@ -134,3 +143,17 @@ import org.json.JSONArray
+@@ -134,3 +144,17 @@ import org.json.JSONArray
          }
      }
  }
@@ -352,6 +364,37 @@ index ee1f4d8..a586c93 100644
                  onEvent = { if (it == ForumTopicsEvent.Retry) refresh++ },
                  onTopicEvent = { event ->
                      if (id != null && !busy) when (event) {
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/ChannelTreeTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/ChannelTreeTest.kt
+new file mode 100644
+index 0000000..5696eaa
+--- /dev/null
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/ChannelTreeTest.kt
+@@ -0,0 +1,25 @@
++package dev.kyralabs.pingogram.navigation
++
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class ChannelTreeTest {
++    private val a=Placement(1,"A")
++    private val b=Placement(2,"A")
++    private val c=Placement(3,"B")
++    private val draft=Placement(-1,"A")
++    private val tree=TreeOrder(listOf("A","B",""),listOf(a,b,c,draft))
++
++    @Test fun reorderAndMoveAcrossGroups(){
++        assertEquals(listOf(b,a,c,draft),tree.move(a,b,true).items)
++        assertEquals(listOf(a,b,draft.copy(group="B"),c),tree.move(draft,c,false).items)
++        assertEquals(listOf(a,b,c,draft.copy(group="B")),tree.move(draft,c,true).items)
++        assertEquals(listOf(a,b,c,draft.copy(group="")),tree.move(draft,Placement(0,""),false).items)
++    }
++    @Test fun categoryMoveKeepsMembersAndDraft(){
++        val moved=tree.move(Placement(0,"A"),Placement(0,"B"),true)
++        assertEquals(listOf("B","A",""),moved.groups)
++        assertEquals(tree.items,moved.items)
++        assertEquals(tree,tree.move(b,b,true))
++    }
++}
 diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/ChatTopBar.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/ChatTopBar.kt
 index 739cfaf..4bcebc7 100644
 --- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/ChatTopBar.kt
