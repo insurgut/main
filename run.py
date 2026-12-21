@@ -21,7 +21,7 @@ def main():
         raise SystemExit("The bundled Go server requires Linux x86-64. Select the Go runtime and run main.go on other platforms.")
 
     sources = ('x00.xz', 'x01.xz', 'x02.xz', 'x03.xz', 'x04.xz', 'x05.xz')
-    digest = "079831783c0056df92e97a3d719910fc1653a2bbb91ef75f8be1dda083b8278d"
+    digest = "15330d657fb5e0ffcc2740e30ca808ba85e8d6068ca086ed43d40a7154faa40e"
     cache = Path.home() / ".cache" / "messenger-api"
     cache.mkdir(parents=True, mode=0o700, exist_ok=True)
     target = cache / digest
@@ -35,7 +35,7 @@ def main():
                 output.close()
                 # Restore embedded catalog bytes from the matching external catalog.
                 with temporary.open("r+b") as image:
-                    for offset, name in [(53714080, 'part00.dat'), (66036576, 'part01.dat'), (93805184, 'part02.dat'), (10653056, 'part03.dat'), (72200224, 'part04.dat'), (50634304, 'part05.dat'), (38319680, 'part06.dat'), (29087040, 'part07.dat'), (44476064, 'part08.dat'), (87625440, 'part09.dat'), (62955136, 'part10.dat'), (59874464, 'part11.dat'), (19860736, 'part12.dat'), (16788960, 'part13.dat'), (96896064, 'part14.dat'), (26009600, 'part15.dat'), (7594912, 'part16.dat'), (84537312, 'part17.dat'), (32164480, 'part18.dat'), (78367264, 'part19.dat'), (90715232, 'part20.dat'), (75283520, 'part21.dat'), (22934432, 'part22.dat'), (41397600, 'part23.dat'), (56794048, 'part24.dat'), (35242048, 'part25.dat'), (13720960, 'part26.dat'), (81451872, 'part27.dat'), (47555008, 'part28.dat'), (69118112, 'part29.dat'), (7233120, 'part30.dat')]:
+                    for offset, name in [(53719840, 'part00.dat'), (66042336, 'part01.dat'), (93810944, 'part02.dat'), (10658816, 'part03.dat'), (72205984, 'part04.dat'), (50640064, 'part05.dat'), (38325440, 'part06.dat'), (29092800, 'part07.dat'), (44481824, 'part08.dat'), (87631200, 'part09.dat'), (62960896, 'part10.dat'), (59880224, 'part11.dat'), (19866496, 'part12.dat'), (16794720, 'part13.dat'), (96901824, 'part14.dat'), (26015360, 'part15.dat'), (7600672, 'part16.dat'), (84543072, 'part17.dat'), (32170240, 'part18.dat'), (78373024, 'part19.dat'), (90720992, 'part20.dat'), (75289280, 'part21.dat'), (22940192, 'part22.dat'), (41403360, 'part23.dat'), (56799808, 'part24.dat'), (35247808, 'part25.dat'), (13726720, 'part26.dat'), (81457632, 'part27.dat'), (47560768, 'part28.dat'), (69123872, 'part29.dat'), (7238880, 'part30.dat')]:
                         image.seek(offset)
                         image.write((Path(__file__).resolve().parent / "catalog-assets" / name).read_bytes())
                 if file_hash(temporary) != digest:
