@@ -35,6 +35,7 @@ CREATE INDEX IF NOT EXISTS community_flood ON discussion_posts(space,writer,crea
 
 type obj = map[string]any
 type communityInput struct {
+	InsertBefore int64 `json:"insert_before"`
 	Order []int64 `json:"order"`
 	Groups []string `json:"groups"`
 	Moves []struct{ID int64 `json:"id"`; Tag string `json:"tag"`} `json:"moves"`
@@ -297,6 +298,19 @@ func (s *service) communityUpdate(w http.ResponseWriter, ctx context.Context, tx
 		_, err = tx.Exec("INSERT INTO community_channels(topic,parent,kind,hidden,roles,people) VALUES(?,?,?,?,?,?)", child, in.Parent, in.Kind, in.Private, jsonString(in.Roles), jsonString(in.Members))
 		if err==nil && in.Parent==0 && (len(in.Order)+len(in.Groups)+len(in.Moves)>0) {
 			if result,e:=applyLayout(w,ctx,tx,id,actor,owner,in,child);e!=nil||result==nil{return nil,e}
+		}
+		if err==nil && in.InsertBefore!=0 {
+			if in.Parent!=0 || in.InsertBefore==child || !channelVisible(tx,id,in.InsertBefore,actor){return invalid()}
+			var tag string
+			if in.Tag!=nil{tag=strings.TrimSpace(*in.Tag)}
+			if e:=tx.QueryRow("SELECT 1 FROM discussion_topics t LEFT JOIN discussion_topic_tags g ON g.topic=t.id LEFT JOIN community_channels c ON c.topic=t.id WHERE t.space=? AND t.id=? AND coalesce(g.tag,'')=? AND coalesce(c.parent,0)=0",id,in.InsertBefore,tag).Scan(&n);e!=nil{return invalid()}
+			_,err=tx.Exec(`WITH ranked AS MATERIALIZED (
+				SELECT t.id,row_number() OVER (ORDER BY coalesce(p.pos,999),t.id) AS seq FROM discussion_topics t
+				LEFT JOIN channel_positions p ON p.topic=t.id WHERE t.space=? AND t.id<>?
+			), anchor AS (SELECT seq FROM ranked WHERE id=?)
+			INSERT OR REPLACE INTO channel_positions(topic,pos)
+			SELECT id,seq+(seq>=(SELECT seq FROM anchor)) FROM ranked
+			UNION ALL SELECT ?,seq FROM anchor`,id,child,in.InsertBefore,child)
 		}
 		return obj{"id": child, "title": title}, err
 	case "archive":

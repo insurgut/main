@@ -26,4 +26,6 @@ func TestChannelLayout(t *testing.T){
  if x.Topics[0].Tag!="B"||x.Topics[0].Title!="One"{t.Fatal(x)}
  f.request("POST",path,a,obj{"action":"layout","order":[]any{two,one,one}},400,nil)
  if read().Topics[0].Title!="One"{t.Fatal("failed reorder was not rolled back")}
+ post(obj{"action":"channel","kind":"text","title":"Draft","tag":"B","insert_before":two})
+ if read().Topics[1].Title!="Draft"{t.Fatal("draft insertion")}
 }
