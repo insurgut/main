@@ -517,7 +517,7 @@ func (s *service) communityRead(tx *sql.Tx, id int64, actor int, owner bool, out
 		out[field] = list
 		return rows.Err()
 	}
-	if err = collect("categories", "SELECT c.title FROM community_categories c LEFT JOIN category_positions p USING(space,title) WHERE c.space=? ORDER BY coalesce(p.pos,999),c.rowid", "title"); err != nil {
+	if err = collect("categories", "SELECT c.title FROM (SELECT space,title,rowid AS seq FROM community_categories WHERE space=?1 UNION ALL SELECT space,title,9999 FROM category_positions WHERE space=?1 AND title='') c LEFT JOIN category_positions p USING(space,title) ORDER BY coalesce(p.pos,999),c.seq", "title"); err != nil {
 		return err
 	}
 	if can("view_audit") {
