@@ -342,7 +342,7 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT t.id,t.title,COALESCE(g.tag,'') FROM discussion_topics t LEFT JOIN discussion_topic_tags g ON g.topic=t.id WHERE t.space=? ORDER BY t.id LIMIT 50`, id)
+	rows, err := tx.QueryContext(ctx, `SELECT t.id,t.title,COALESCE(g.tag,'') FROM discussion_topics t LEFT JOIN discussion_topic_tags g ON g.topic=t.id WHERE t.space=? ORDER BY coalesce((SELECT pos FROM category_positions WHERE space=t.space AND title=coalesce(g.tag,'')),999),coalesce((SELECT pos FROM channel_positions WHERE topic=t.id),999),t.id LIMIT 50`, id)
 	if err != nil {
 		internal(w, err)
 		return

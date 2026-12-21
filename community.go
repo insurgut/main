@@ -16,6 +16,8 @@ import (
 )
 
 const communitySchema = `
+CREATE TABLE IF NOT EXISTS channel_positions(topic INTEGER PRIMARY KEY, pos INTEGER);
+CREATE TABLE IF NOT EXISTS category_positions(space INTEGER,title TEXT,pos INTEGER, PRIMARY KEY(space,title));
 CREATE TABLE IF NOT EXISTS community_config(space INTEGER PRIMARY KEY REFERENCES discussion_spaces(id), delay INTEGER DEFAULT 0, burst INTEGER DEFAULT 0, paused INTEGER DEFAULT 0, icon TEXT DEFAULT '');
 CREATE TABLE IF NOT EXISTS community_roles(role INTEGER PRIMARY KEY REFERENCES discussion_named_roles(id) ON DELETE CASCADE, color TEXT, flags TEXT);
 CREATE TABLE IF NOT EXISTS community_secondary(space INTEGER,member INTEGER,role INTEGER,PRIMARY KEY(space,member,role),
@@ -33,6 +35,9 @@ CREATE INDEX IF NOT EXISTS community_flood ON discussion_posts(space,writer,crea
 
 type obj = map[string]any
 type communityInput struct {
+	Order []int64 `json:"order"`
+	Groups []string `json:"groups"`
+	Moves []struct{ID int64 `json:"id"`; Tag string `json:"tag"`} `json:"moves"`
 	Parent  int64    `json:"parent"`
 	Color   string   `json:"color"`
 	Extras  []string `json:"extras"`
@@ -199,6 +204,8 @@ func (s *service) communityUpdate(w http.ResponseWriter, ctx context.Context, tx
 			}
 			_, err = tx.Exec("UPDATE community_config SET burst=?,paused=? WHERE space=?", in.Quota, in.Enabled, id)
 		}
+	case "layout":
+		return applyLayout(w,ctx,tx,id,actor,owner,in,0)
 	case "category", "category_remove":
 		if in.Title == nil {
 			return invalid()
@@ -216,9 +223,11 @@ func (s *service) communityUpdate(w http.ResponseWriter, ctx context.Context, tx
 				return invalid()
 			}
 			_, err = tx.Exec("INSERT OR IGNORE INTO community_categories VALUES(?,?)", id, title)
+			if err==nil && len(in.Groups)>0 {return applyLayout(w,ctx,tx,id,actor,owner,in,0)}
 		} else {
 			if _, err = tx.Exec("DELETE FROM discussion_topic_tags WHERE tag=? AND topic IN (SELECT id FROM discussion_topics WHERE space=?)", title, id); err == nil {
 				_, err = tx.Exec("DELETE FROM community_categories WHERE space=? AND title=?", id, title)
+				if err==nil {_,err=tx.Exec("DELETE FROM category_positions WHERE space=? AND title=?",id,title)}
 			}
 		}
 	case "channel":
@@ -286,6 +295,9 @@ func (s *service) communityUpdate(w http.ResponseWriter, ctx context.Context, tx
 			}
 		}
 		_, err = tx.Exec("INSERT INTO community_channels(topic,parent,kind,hidden,roles,people) VALUES(?,?,?,?,?,?)", child, in.Parent, in.Kind, in.Private, jsonString(in.Roles), jsonString(in.Members))
+		if err==nil && in.Parent==0 && (len(in.Order)+len(in.Groups)+len(in.Moves)>0) {
+			if result,e:=applyLayout(w,ctx,tx,id,actor,owner,in,child);e!=nil||result==nil{return nil,e}
+		}
 		return obj{"id": child, "title": title}, err
 	case "archive":
 		if !owner && (!in.Enabled || !channelVisible(tx, id, in.Topic, actor)) {
@@ -505,7 +517,7 @@ func (s *service) communityRead(tx *sql.Tx, id int64, actor int, owner bool, out
 		out[field] = list
 		return rows.Err()
 	}
-	if err = collect("categories", "SELECT title FROM community_categories WHERE space=? ORDER BY rowid", "title"); err != nil {
+	if err = collect("categories", "SELECT c.title FROM community_categories c LEFT JOIN category_positions p USING(space,title) WHERE c.space=? ORDER BY coalesce(p.pos,999),c.rowid", "title"); err != nil {
 		return err
 	}
 	if can("view_audit") {
