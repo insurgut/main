@@ -79,7 +79,8 @@ jobs:
           base=api(f"git/commits/{source}")["tree"]["sha"]
           tree_sha=api("git/trees",{"base_tree":base,"tree":tree})["sha"]
           commit=api("git/commits",{"message":f"Verified yechat APK distribution {version}","tree":tree_sha,"parents":[source]})["sha"]
-          api("git/refs",{"ref":f"refs/heads/apk/{version}","sha":commit})
           print(f"APK_PARTS_COMMIT={commit}")
+          # An authorized repository maintainer attaches this immutable commit to the distribution ref.
+          # The build token only prepares the hash-checked parts and tree.
           print(f"APK_PARTS_COUNT={len(chunks)}")
           PYDATA
