@@ -1,1 +1,7 @@
-{}
+{
+  "version": "0.7.23",
+  "url": "https://ye-chat.ru/downloads/yechat-0.7.23-arm64.apk",
+  "apk_commit": "0687c6274e1289c2d98c65a62f98da7adb6b10498936eabbd3a06bf3b477530f",
+  "apk_sha256": "2e0bd86a5e390a931fec1cbae72add99dcd13a71bb093a7b9cfaa5a3ccdb26f4",
+  "apk_size": 90704356
+}

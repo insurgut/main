@@ -43,7 +43,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const serviceVersion = "0.7.23"
+const serviceVersion = "0.7.24"
 
 const schema = `
 CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, secret BLOB NOT NULL, password BLOB, last_step INTEGER NOT NULL);
@@ -166,6 +166,7 @@ type service struct {
 	listeners       map[string]map[chan struct{}]struct{}
 	calls           callBroker
 	voiceRooms      communityMixer
+	apkCache        apkCache
 	profileCapacity int
 }
 
@@ -490,6 +491,10 @@ func (s *service) routes() http.Handler {
 		}
 		if supplied := r.Header.Get("Origin"); supplied != "" && supplied != origin {
 			reject(w, 403, "invalid_origin")
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/downloads/") {
+			s.apkDownload(w, r)
 			return
 		}
 		if s.publicLink(w, r) {
