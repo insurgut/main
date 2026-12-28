@@ -23,7 +23,7 @@ index 24388d2..b8f493f 100644
              android:name=".tile.FocusTileService"
              android:exported="true"
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
-index ef8961f..77455d5 100644
+index ef8961f..7298de5 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
 @@ -1,7 +1,12 @@
@@ -120,6 +120,7 @@ index ef8961f..77455d5 100644
      }
 -    LaunchedEffect(foreground) {
 -        if (!foreground) return@LaunchedEffect
+-        while (isActive) {
 +    LaunchedEffect(session, history) {
 +        val active = session ?: return@LaunchedEffect
 +        if (active.ended) {
@@ -145,8 +146,8 @@ index ef8961f..77455d5 100644
 +        }
 +    }
 +    LaunchedEffect(foreground, session?.call?.id, session?.ended) {
-+        if (!foreground || session?.ended == false) return@LaunchedEffect
-         while (isActive) {
++        if ((!foreground && current == null) || session?.ended == false) return@LaunchedEffect
++        while (isActive && (foreground || current != null)) {
              try {
                  val before = current?.id
 -                val call = relay.pollVoiceCall(before, if (before == null) 0 else receivedCursor)
@@ -332,7 +333,7 @@ index ef8961f..77455d5 100644
                                      openChat(userId)
                                  }
                              },
-@@ -425,20 +464,43 @@ private fun YeChatCallTones(ringing: Boolean, incoming: Boolean) {
+@@ -425,20 +464,49 @@ private fun YeChatCallTones(ringing: Boolean, incoming: Boolean) {
      DisposableEffect(context, ringing, incoming) {
          var ringtone: Ringtone? = null
          var ringback: ToneGenerator? = null
@@ -345,9 +346,7 @@ index ef8961f..77455d5 100644
 +            val allowVibration = interruptions == NotificationManager.INTERRUPTION_FILTER_ALL ||
 +                interruptions == NotificationManager.INTERRUPTION_FILTER_UNKNOWN
 +            val selected = if (incoming) settings.incoming else settings.outgoing
-             runCatching {
--                if (incoming) {
--                    ringtone = RingtoneManager.getRingtone(context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
++            runCatching {
 +                if (incoming && settings.vibrate && ringerMode != AudioManager.RINGER_MODE_SILENT && allowVibration) {
 +                    @Suppress("DEPRECATION")
 +                    val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
@@ -355,11 +354,19 @@ index ef8961f..77455d5 100644
 +                    else context.getSystemService(Vibrator::class.java)
 +                    if (device?.hasVibrator() == true) {
 +                        vibrator = device
-+                        device.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 600, 900), 0))
++                        val effect = VibrationEffect.createWaveform(longArrayOf(0, 600, 900), 0)
++                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
++                            device.vibrate(effect, android.os.VibrationAttributes.createForUsage(android.os.VibrationAttributes.USAGE_RINGTONE))
++                        } else {
++                            @Suppress("DEPRECATION")
++                            device.vibrate(effect, AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION_RINGTONE).build())
++                        }
 +                    }
 +                }
 +            }
-+            runCatching {
+             runCatching {
+-                if (incoming) {
+-                    ringtone = RingtoneManager.getRingtone(context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
 +                if (selected == YeChatCallSoundSettings.SILENT) return@runCatching
 +                if (incoming && ringerMode != AudioManager.RINGER_MODE_NORMAL) return@runCatching
 +                if (!incoming && selected == YeChatCallSoundSettings.DEFAULT) {
@@ -382,7 +389,7 @@ index ef8961f..77455d5 100644
                  }
              }
          }
-@@ -446,85 +508,7 @@ private fun YeChatCallTones(ringing: Boolean, incoming: Boolean) {
+@@ -446,85 +514,7 @@ private fun YeChatCallTones(ringing: Boolean, incoming: Boolean) {
              runCatching { ringtone?.stop() }
              runCatching { ringback?.stopTone() }
              runCatching { ringback?.release() }
@@ -471,10 +478,10 @@ index ef8961f..77455d5 100644
 -)
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallSession.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallSession.kt
 new file mode 100644
-index 0000000..9bc9597
+index 0000000..192096c
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallSession.kt
-@@ -0,0 +1,280 @@
+@@ -0,0 +1,326 @@
 +package dev.kyralabs.pingogram.navigation
 +
 +import android.app.Notification
@@ -505,6 +512,8 @@ index 0000000..9bc9597
 +import kotlinx.coroutines.delay
 +import kotlinx.coroutines.flow.MutableStateFlow
 +import kotlinx.coroutines.flow.asStateFlow
++import kotlinx.coroutines.flow.collectLatest
++import kotlinx.coroutines.cancel
 +import kotlinx.coroutines.isActive
 +import kotlinx.coroutines.launch
 +
@@ -547,8 +556,10 @@ index 0000000..9bc9597
 +        return true
 +    }
 +
++    fun isCurrent(id: String): Boolean = mutable.value?.let { it.call.id == id && !it.ended } == true
++
 +    fun foregroundStarted(id: String) {
-+        if (mutable.value?.let { it.call.id == id && !it.ended } == true) foregroundReady = true
++        if (isCurrent(id)) foregroundReady = true
 +    }
 +
 +    fun foregroundFailed(id: String) {
@@ -579,6 +590,7 @@ index 0000000..9bc9597
 +        var cursor = 0L
 +        var handshakeAt = 0L
 +        val startAt = SystemClock.elapsedRealtime()
++        var lastConfirmed = startAt
 +        while (scope.isActive && mutable.value?.let { it.call.id == id && !it.ended } == true) {
 +            if (!foregroundReady && SystemClock.elapsedRealtime() - startAt > 10_000) {
 +                finish(id, true, "Фоновая служба звонка не запустилась.")
@@ -590,6 +602,7 @@ index 0000000..9bc9597
 +                    finish(id, false, null)
 +                    return
 +                }
++                lastConfirmed = SystemClock.elapsedRealtime()
 +                update(id) { it.copy(call = remote) }
 +                if (remote.state == "active" && foregroundReady && mutable.value?.engine == null) {
 +                    if (handshakeAt == 0L) handshakeAt = SystemClock.elapsedRealtime()
@@ -616,7 +629,6 @@ index 0000000..9bc9597
 +                            }
 +                            audio.muted = now.muted
 +                            update(id) { it.copy(engine = audio) }
-+                            cursor = theirs.cursor
 +                            audio.start(
 +                                ready = {
 +                                    update(id) {
@@ -626,6 +638,7 @@ index 0000000..9bc9597
 +                                reconnecting = { status -> update(id) { it.copy(reconnecting = status) } },
 +                                failed = { finish(id, true, audio.failureReason ?: "Не удалось подключить звук звонка.") },
 +                            )
++                            cursor = theirs.cursor
 +                        } catch (problem: Exception) {
 +                            audio.close()
 +                            update(id) { it.copy(engine = null) }
@@ -637,6 +650,10 @@ index 0000000..9bc9597
 +                throw cancelled
 +            } catch (_: Exception) {
 +                // A failed HTTP request is not an authoritative end of the call.
++            }
++            if (mutable.value?.engine == null && SystemClock.elapsedRealtime() - lastConfirmed > 70_000) {
++                finish(id, true, "Не удалось восстановить связь с сервером звонков.")
++                return
 +            }
 +            if (handshakeAt > 0 && mutable.value?.engine == null && SystemClock.elapsedRealtime() - handshakeAt > 25_000) {
 +                finish(id, true, "Не удалось обменяться ключами звонка.")
@@ -653,8 +670,9 @@ index 0000000..9bc9597
 +        value.engine?.close()
 +        job?.cancel()
 +        job = null
++        val hadForeground = foregroundReady
 +        foregroundReady = false
-+        app?.let { it.stopService(YeChatCallForegroundService.intent(it, id)) }
++        if (hadForeground) app?.let { it.stopService(YeChatCallForegroundService.intent(it, id)) }
 +        val client = relay
 +        relay = null
 +        app = null
@@ -685,6 +703,8 @@ index 0000000..9bc9597
 +class YeChatCallForegroundService : Service() {
 +    private var callId: String? = null
 +    private var wakeLock: PowerManager.WakeLock? = null
++    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
++    private var notificationJob: Job? = null
 +
 +    override fun onBind(intent: Intent?): IBinder? = null
 +
@@ -700,15 +720,33 @@ index 0000000..9bc9597
 +        }
 +        callId = id
 +        try {
-+            val notification = callNotification(id)
++            val notification = callNotification(id, YeChatCallSession.state.value)
 +            val types = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
 +                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0
 +            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, types)
++            if (!YeChatCallSession.isCurrent(id)) {
++                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
++                stopSelf(startId)
++                return START_NOT_STICKY
++            }
 +            val power = getSystemService(PowerManager::class.java)
 +            wakeLock = wakeLock ?: power?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yechat:call")
 +            wakeLock?.setReferenceCounted(false)
 +            wakeLock?.takeUnless { it.isHeld }?.acquire()
 +            YeChatCallSession.foregroundStarted(id)
++            notificationJob?.cancel()
++            notificationJob = serviceScope.launch {
++                var last: Triple<String, Boolean, Long>? = null
++                YeChatCallSession.state.collectLatest { value ->
++                    val snapshot = value ?: return@collectLatest
++                    if (snapshot.call.id != id || snapshot.ended) return@collectLatest
++                    val next = Triple(snapshot.call.state, snapshot.reconnecting, snapshot.connectedAt)
++                    if (next != last) {
++                        last = next
++                        runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, callNotification(id, snapshot)) }
++                    }
++                }
++            }
 +        } catch (_: RuntimeException) {
 +            YeChatCallSession.foregroundFailed(id)
 +            stopSelf(startId)
@@ -716,17 +754,30 @@ index 0000000..9bc9597
 +        return START_NOT_STICKY
 +    }
 +
-+    private fun callNotification(id: String): Notification {
++    private fun callNotification(id: String, snapshot: YeChatSessionSnapshot?): Notification {
 +        val manager = getSystemService(NotificationManager::class.java)
 +        manager.createNotificationChannel(NotificationChannel(CHANNEL_ID, "Звонки yeчат", NotificationManager.IMPORTANCE_LOW))
 +        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 +        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java)
 +            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), flags)
 +        val end = PendingIntent.getService(this, 1, intent(this, id).setAction(ACTION_END), flags)
++        val status = when {
++            snapshot?.reconnecting == true -> "Восстанавливаем связь…"
++            snapshot?.connectedAt?.let { it > 0 } == true -> "Идёт разговор"
++            snapshot?.call?.state == "ringing" -> "Вызов…"
++            else -> "Подключение…"
++        }
++        val connectedAt = snapshot?.connectedAt ?: 0L
 +        return NotificationCompat.Builder(this, CHANNEL_ID)
-+            .setSmallIcon(android.R.drawable.sym_call_outgoing)
++            .setSmallIcon(dev.kyralabs.pingogram.core.notifications.R.drawable.ic_notification)
 +            .setContentTitle("Звонок yeчат")
-+            .setContentText("Нажми, чтобы вернуться в звонок")
++            .setContentText(status)
++            .setSilent(true)
++            .setShowWhen(connectedAt > 0)
++            .setUsesChronometer(connectedAt > 0)
++            .apply {
++                if (connectedAt > 0) setWhen(System.currentTimeMillis() - (SystemClock.elapsedRealtime() - connectedAt))
++            }
 +            .setContentIntent(open)
 +            .setOngoing(true)
 +            .setOnlyAlertOnce(true)
@@ -737,6 +788,8 @@ index 0000000..9bc9597
 +    }
 +
 +    override fun onDestroy() {
++        notificationJob?.cancel()
++        serviceScope.cancel()
 +        wakeLock?.takeIf { it.isHeld }?.release()
 +        wakeLock = null
 +        callId?.let { id ->
@@ -755,28 +808,164 @@ index 0000000..9bc9597
 +        fun intent(context: Context, id: String) = Intent(context, YeChatCallForegroundService::class.java).putExtra(EXTRA_ID, id)
 +    }
 +}
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallForegroundServiceTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallForegroundServiceTest.kt
+new file mode 100644
+index 0000000..326a01f
+--- /dev/null
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallForegroundServiceTest.kt
+@@ -0,0 +1,26 @@
++package dev.kyralabs.pingogram.navigation
++
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.Robolectric
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.RuntimeEnvironment
++import org.robolectric.Shadows.shadowOf
++import org.robolectric.annotation.Config
++
++@RunWith(RobolectricTestRunner::class)
++@Config(sdk = [28], application = android.app.Application::class)
++class YeChatCallForegroundServiceTest {
++    @Test
++    fun staleStartEntersForegroundBeforeStopping() {
++        val context = RuntimeEnvironment.getApplication()
++        val intent = YeChatCallForegroundService.intent(context, "stale")
++        val service = Robolectric.buildService(YeChatCallForegroundService::class.java, intent)
++            .create().startCommand(0, 1).get()
++        val shadow = shadowOf(service)
++        assertTrue(shadow.lastForegroundNotificationId != 0)
++        assertTrue(shadow.isForegroundStopped)
++        assertTrue(shadow.isStoppedBySelf)
++    }
++}
+diff --git a/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinks.kt b/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinks.kt
+index 53f34d8..2a1d083 100644
+--- a/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinks.kt
++++ b/core/domain/src/main/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinks.kt
+@@ -2,7 +2,7 @@ package dev.kyralabs.pingogram.core.domain.model
+ 
+ /** The code contains public identifiers only, never a credential or login token. */
+ object YeChatProfileLinks {
+-    private val canonical = Regex("(?:yechat://|https://ye-chat[.]ru/)profile/([1-9][0-9]{2})/([a-z0-9_]{3,32})")
++    private val canonical = Regex("(?:yechat://|https://ye-chat[.]ru/)profile/([1-9][0-9]{2,7})/([a-z0-9_]{3,32})")
+     data class Profile(val id: Long, val username: String)
+ 
+     fun parse(link: String): Profile? {
+diff --git a/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinksTest.kt b/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinksTest.kt
+index f6912fe..001c4cf 100644
+--- a/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinksTest.kt
++++ b/core/domain/src/test/kotlin/dev/kyralabs/pingogram/core/domain/model/YeChatProfileLinksTest.kt
+@@ -31,4 +31,10 @@ class YeChatProfileLinksTest {
+         )
+         invalid.forEach { assertNull(YeChatProfileLinks.parse(it), it) }
+     }
++    @Test
++    fun `expanded numeric identity remains link compatible`() {
++        assertEquals(12345L, YeChatProfileLinks.parse("yechat://profile/12345/ada")?.id)
++        assertEquals(99999999L, YeChatProfileLinks.parse("https://ye-chat.ru/profile/99999999/ada")?.id)
++        assertNull(YeChatProfileLinks.parse("yechat://profile/100000000/ada"))
++    }
+ }
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
-index f04b024..09ae0a5 100644
+index f04b024..77adc68 100644
 --- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
-@@ -101,7 +101,7 @@ data class ProfileLook(
+@@ -101,8 +101,8 @@ data class ProfileLook(
      )
  }
  
 -data class Person(val username: String, val id: Int, val nickname: String, val online: Boolean?, val chat: Boolean, val showOnline: Boolean, val hasPassword: Boolean, val avatar: Boolean, val background: Boolean = false, val status: String = "offline", val statusEmoji: String = "", val avatarX: Float = .5f, val avatarY: Float = .34f, val nameX: Float = .5f, val nameY: Float = .66f, val usernameX: Float = .5f, val usernameY: Float = .78f, val lastSeen: Int? = null, val about: String = "", val localContact: Boolean = false, val localContactHidden: Boolean = false, val localName: String = "", val localNote: String = "", val blockedByMe: Boolean = false, val usernameColors: List<String> = emptyList(), val styledPortrait: Boolean = false, val portraitDetails: PortraitDetails? = null, val look: ProfileLook = ProfileLook(), val publicUsernames: List<String> = listOf(username), val appearanceHint: UsernameAppearanceHint? = null, val appearanceSources: List<UsernameAppearanceHint>? = null, val savedAppearanceSource: String? = null, val canonicalUsernameHidden: Boolean = false, val statusText: String = "", val statusIcon: String = "auto", val statusPhoto: String = "", val statusCards: String = "", val statusMode: String = "") {
+-    val mediaIdentifier get() = if (canonicalUsernameHidden) "id-$id" else username
 +data class Person(val username: String, val id: Int, val nickname: String, val online: Boolean?, val chat: Boolean, val showOnline: Boolean, val hasPassword: Boolean, val avatar: Boolean, val background: Boolean = false, val status: String = "offline", val statusEmoji: String = "", val avatarX: Float = .5f, val avatarY: Float = .34f, val nameX: Float = .5f, val nameY: Float = .66f, val usernameX: Float = .5f, val usernameY: Float = .78f, val lastSeen: Int? = null, val about: String = "", val localContact: Boolean = false, val localContactHidden: Boolean = false, val localName: String = "", val localNote: String = "", val blockedByMe: Boolean = false, val usernameColors: List<String> = emptyList(), val styledPortrait: Boolean = false, val portraitDetails: PortraitDetails? = null, val look: ProfileLook = ProfileLook(), val publicUsernames: List<String> = listOf(username), val appearanceHint: UsernameAppearanceHint? = null, val appearanceSources: List<UsernameAppearanceHint>? = null, val savedAppearanceSource: String? = null, val canonicalUsernameHidden: Boolean = false, val statusText: String = "", val statusIcon: String = "auto", val statusPhoto: String = "", val statusCards: String = "", val statusMode: String = "", val publicId: String = "") {
-     val mediaIdentifier get() = if (canonicalUsernameHidden) "id-$id" else username
++    val mediaIdentifier get() = if (publicId.isNotBlank()) "id-$publicId" else if (canonicalUsernameHidden) "id-$id" else username
      val publicUsername get() = publicUsernames.firstOrNull().orEmpty()
      val title get() = localName.ifBlank {
+         nickname.ifBlank { publicUsername.takeIf(String::isNotEmpty)?.let { "@$it" } ?: "Пользователь #$id" }
 @@ -134,6 +134,7 @@ data class Person(val username: String, val id: Int, val nickname: String, val o
              statusCards = v.optJSONObject("status_cards")?.toString().orEmpty(),
              statusMode = v.optString("status_mode"),
              canonicalUsernameHidden = v.optBoolean("canonical_username_hidden"),
-+            publicId = v.optString("public_id").takeIf { it.matches(Regex("[A-Z0-9]{5}")) }.orEmpty(),
++            publicId = v.optString("public_id").takeIf(::isPublicProfileId)?.uppercase().orEmpty(),
          )
      }
  }
-@@ -1294,9 +1295,10 @@ internal class MainClient(private val context: Context, slot: Int) {
+@@ -304,7 +305,13 @@ internal fun gifWireBytes(path: String, token: String, max: Int): Pair<Int, Byte
+     return Wire.request("GET", path, token, max = max)
+ }
+ 
+-internal val profileMediaId = Regex("id-[1-9][0-9]{2}")
++internal val profileMediaId = Regex("id-(?:[1-9][0-9]{2,7}|[A-Z0-9]{5})")
++internal const val maxInternalProfileId = 99_999_999L
++internal fun isPublicProfileId(value: String): Boolean =
++    value.length == 5 && value.all { it in 'A'..'Z' || it in 'a'..'z' || it in '0'..'9' } &&
++        value.any { it in 'A'..'Z' || it in 'a'..'z' } && value.any { it in '0'..'9' }
++internal fun isProfileAddress(value: String): Boolean =
++    value.matches(Regex("[1-9][0-9]{2,7}")) || isPublicProfileId(value)
+ 
+ private object Wire {
+     private val normal = OkHttpClient.Builder()
+@@ -981,6 +988,7 @@ internal class MainClient(private val context: Context, slot: Int) {
+             val visible = json(
+                 "id" to raw.getInt("id"),
+                 "username" to raw.getString("username"),
++                "public_id" to raw.optString("public_id"),
+                 "blocked_by_me" to true,
+             )
+             contacts.put(raw.getString("username"), visible)
+@@ -991,15 +999,16 @@ internal class MainClient(private val context: Context, slot: Int) {
+     }
+ 
+     @Synchronized fun changeBlock(id: Long, blocked: Boolean): Person? {
+-        require(id in 100L..999L)
+-        authorized(if (blocked) "PUT" else "DELETE", "/v1/me/blocks/$id")
++        require(id in 100L..maxInternalProfileId)
++        val address = publicIdFor(id) ?: id.toString()
++        authorized(if (blocked) "PUT" else "DELETE", "/v1/me/blocks/$address")
+         return runCatching { readProfile(id) }.getOrElse {
+             val known = contacts.keys().asSequence()
+                 .mapNotNull(contacts::optJSONObject)
+                 .firstOrNull { it.optLong("id") == id } ?: return null
+             // The server write succeeded. Discard all cached private attributes until they can be refreshed.
+             val username = known.getString("username")
+-            val safe = json("id" to id, "username" to username, "blocked_by_me" to blocked)
++            val safe = json("id" to id, "username" to username, "public_id" to known.optString("public_id"), "blocked_by_me" to blocked)
+             contacts.put(username, safe)
+             save()
+             Person.read(safe)
+@@ -1007,7 +1016,9 @@ internal class MainClient(private val context: Context, slot: Int) {
+     }
+ 
+     @Synchronized fun readProfile(id: Long): Person {
+-        val data = authorized("GET", "/v1/users/id/$id")
++        require(id in 100L..maxInternalProfileId)
++        val address = publicIdFor(id) ?: id.toString()
++        val data = authorized("GET", "/v1/users/id/$address")
+         val profile = Person.read(data)
+         contacts.put(profile.username, data)
+         save()
+@@ -1085,7 +1096,7 @@ internal class MainClient(private val context: Context, slot: Int) {
+ 
+     @Synchronized fun muteChat(peer: String, seconds: Int, useDefault: Boolean = false): AccountView {
+         val until = if (seconds > 0) System.currentTimeMillis() / 1000 + seconds else 0
+-        authorized("PUT", "/v1/chats/$peer/mute", json("until" to until))
++        authorized("PUT", "/v1/chats/${peerAddress(peer)}/mute", json("until" to until))
+         account.node("chat_mutes").put(peer, until)
+         val overrides = account.node("notify_overrides")
+         if (!useDefault && seconds == 0) overrides.put(peer, true) else overrides.remove(peer)
+@@ -1164,8 +1175,8 @@ internal class MainClient(private val context: Context, slot: Int) {
+         return updated
+     }
+ 
+-    @Synchronized fun loadAvatar(username: String) = Wire.avatar(username, token)
+-    @Synchronized fun loadProfileBackground(username: String) = Wire.background(username, token)
++    @Synchronized fun loadAvatar(username: String) = Wire.avatar(peerAddress(username), token)
++    @Synchronized fun loadProfileBackground(username: String) = Wire.background(peerAddress(username), token)
+ 
+     @Synchronized fun avatar(uri: Uri?): AccountView {
+         if (uri == null) authorized("DELETE", "/v1/me/avatar")
+@@ -1294,9 +1305,10 @@ internal class MainClient(private val context: Context, slot: Int) {
      }
  
      @Synchronized fun lookup(identifier: String, allowNumericId: Boolean = false): Person {
@@ -784,22 +973,88 @@ index f04b024..09ae0a5 100644
 +        val target = normalize(identifier.removePrefix("#"))
          require(handlePattern.matches(target)) { "Введи юзернейм или ID." }
 -        val path = if (allowNumericId && target.matches(Regex("[1-9][0-9]{2}"))) "/v1/users/id/$target" else "/v1/users/$target"
-+        val isId = allowNumericId && (target.matches(Regex("[1-9][0-9]{2}")) || target.matches(Regex("[a-z0-9]{5}")))
++        val isId = allowNumericId && isProfileAddress(target)
 +        val path = if (isId) "/v1/users/id/$target" else "/v1/users/$target"
          val data = authorized("GET", path)
          val person = Person.read(data)
          contacts.put(person.username, data)
-@@ -1571,6 +1573,8 @@ internal class MainClient(private val context: Context, slot: Int) {
+@@ -1410,10 +1422,19 @@ internal class MainClient(private val context: Context, slot: Int) {
+         return snapshot()
+     }
+ 
++    private fun publicIdFor(id: Long): String? =
++        contacts.keys().asSequence().mapNotNull(contacts::optJSONObject)
++            .firstOrNull { it.optLong("id") == id }
++            ?.optString("public_id")?.takeIf(::isPublicProfileId)?.uppercase()
++
++    private fun peerAddress(peer: String): String =
++        contacts.optJSONObject(peer)?.optString("public_id")?.takeIf(::isPublicProfileId)
++            ?.uppercase()?.let { "id-$it" } ?: peer
++
+     private fun keyFor(peer: String, refresh: Boolean = false): JSONObject {
+         val data = peers.node(peer)
+         if (!refresh) data.optJSONObject("key")?.let { return it }
+-        return authorized("GET", "/v1/encryption-keys/v3/$peer").also { data.put("key", it) }
++        return authorized("GET", "/v1/encryption-keys/v3/${peerAddress(peer)}").also { data.put("key", it) }
+     }
+ 
+     private fun openRotatable(peer: String, sender: String, receiver: String, id: String, revision: Int, packet: JSONObject): String =
+@@ -1500,7 +1521,7 @@ internal class MainClient(private val context: Context, slot: Int) {
+         try {
+             val total = CipherOutputStream(encrypted.outputStream(), aes).use { output -> copyLimited(input, output, 80L shl 20) }
+             require(total > 0) { "Файл пуст." }
+-            val id = Wire.upload("/v1/files/$peer", token, encrypted).getString("attachment_id")
++            val id = Wire.upload("/v1/files/${peerAddress(peer)}", token, encrypted).getString("attachment_id")
+             val safeName = displayName.replace(Regex("[\\r\\n\\u0000-\\u001f]"), " ").take(160).ifBlank { "Файл" }
+             return json("id" to id, "mime" to mime.take(120).ifBlank { "application/octet-stream" }, "name" to safeName, "size" to total, "caption" to caption.take(2048),
+                 "key" to Base64.getEncoder().encodeToString(key), "iv" to Base64.getEncoder().encodeToString(aes.iv))
+@@ -1571,6 +1592,8 @@ internal class MainClient(private val context: Context, slot: Int) {
          peers.node(peer).node("history").put(id, record)
          val outgoing = json("recipient" to peer, "client_id" to id, "ciphertext" to sealed,
              "recipient_key" to encryptionFingerprint(targetKey.getString("encryption_key")))
-+        contacts.optJSONObject(peer)?.optString("public_id")?.takeIf { it.matches(Regex("[A-Z0-9]{5}")) }
++        contacts.optJSONObject(peer)?.optString("public_id")?.takeIf(::isPublicProfileId)
 +            ?.let { outgoing.put("recipient_id", it) }
          if (replyTo > 0) outgoing.put("reply_to", replyTo)
          if (media != null) {
              record.put("media", media)
+@@ -1743,7 +1766,7 @@ internal class MainClient(private val context: Context, slot: Int) {
+     @Synchronized fun markRead(peer: String, seq: Long): AccountView {
+         val reads = account.node("read_mine")
+         if (seq <= reads.optLong(peer)) return snapshot()
+-        authorized("PUT", "/v1/chats/$peer/read", json("seq" to seq))
++        authorized("PUT", "/v1/chats/${peerAddress(peer)}/read", json("seq" to seq))
+         reads.put(peer, seq)
+         save()
+         return snapshot()
+@@ -1779,7 +1802,7 @@ internal class MainClient(private val context: Context, slot: Int) {
+ 
+     @Synchronized fun markUnread(peer: String, active: Boolean): AccountView {
+         if (account.has("server_unread")) {
+-            authorized("PUT", "/v1/chats/$peer/unread", json("active" to active))
++            authorized("PUT", "/v1/chats/${peerAddress(peer)}/unread", json("active" to active))
+         }
+         val unread = account.node("chat_unread")
+         if (active) unread.put(peer, true) else unread.remove(peer)
+@@ -1795,7 +1818,7 @@ internal class MainClient(private val context: Context, slot: Int) {
+         val now = android.os.SystemClock.elapsedRealtime()
+         if (active && previousTypingPeer == peer && now - previousTypingTime < 3_000) return
+         if (!active && previousTypingPeer != peer) return
+-        authorized("PUT", "/v1/chats/$peer/typing", json("active" to active))
++        authorized("PUT", "/v1/chats/${peerAddress(peer)}/typing", json("active" to active))
+         previousTypingPeer = peer.takeIf { active }
+         previousTypingTime = now
+     }
+@@ -1803,7 +1826,7 @@ internal class MainClient(private val context: Context, slot: Int) {
+     private fun syncChatState(peer: String?) {
+         val selected = peer?.takeIf { handlePattern.matches(it) && it != name }
+         val result = try {
+-            authorized("GET", "/v1/chats/state" + if (selected == null) "" else "?peer=$selected")
++            authorized("GET", "/v1/chats/state" + if (selected == null) "" else "?peer=${peerAddress(selected)}")
+         } catch (error: Failure) {
+             if (error.status != 404 || error.code.isNotEmpty()) throw error
+             chatStateAvailable = false
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
-index b2fd7f1..90ccbbb 100644
+index b2fd7f1..1328355 100644
 --- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
 @@ -205,11 +205,14 @@ class MainRelayClient internal constructor(
@@ -820,22 +1075,33 @@ index b2fd7f1..90ccbbb 100644
          return withContext(Dispatchers.IO) { YeChatVoiceCall.read(callWire("POST", "/v1/calls", token, body)) }
      }
  
-@@ -1005,12 +1008,18 @@ class MainRelayClient internal constructor(
+@@ -969,7 +972,7 @@ class MainRelayClient internal constructor(
+                 if (function.blockList != null && function.blockList !is TdApi.BlockListMain) {
+                     return TdApi.Error(422, "Отдельный список блокировок для историй не поддерживается.")
+                 }
+-                if (user.userId == view.me.id.toLong() || user.userId !in 100L..999L) {
++                if (user.userId == view.me.id.toLong() || user.userId !in 100L..maxInternalProfileId) {
+                     return TdApi.Error(400, "Неверный ID пользователя.")
+                 }
+                 changePersonBlock(user.userId, function.blockList != null)
+@@ -1005,12 +1008,20 @@ class MainRelayClient internal constructor(
              }
              is TdApi.SearchPublicChat -> lookupChat(function.username)
              is TdApi.SearchPublicChats -> {
 -                val target = normalize(function.query)
 +                val query = function.query.trim()
 +                val target = normalize(query.removePrefix("#"))
-+                val idSyntax = target.matches(Regex("[1-9][0-9]{2}|[a-z0-9]{5}"))
-+                val explicitId = query.startsWith("#")
++                val idSyntax = isProfileAddress(target)
++                val explicitId = query.startsWith("#") ||
++                    (isPublicProfileId(query) && query.uppercase() == query)
                  val chat = if (handlePattern.matches(target)) {
 -                    val exact = lookupChat(target) as? TdApi.Chat
 -                    exact ?: if (!function.query.trimStart().startsWith("@") && target.matches(Regex("[1-9][0-9]{2}"))) {
 -                        lookupChat(target, allowNumericId = true) as? TdApi.Chat
 -                    } else null
-+                    if (explicitId && idSyntax) lookupChat(target, allowNumericId = true) as? TdApi.Chat
-+                    else {
++                    if (explicitId) {
++                        if (idSyntax) lookupChat(target, allowNumericId = true) as? TdApi.Chat else null
++                    } else {
 +                        val exact = lookupChat(target) as? TdApi.Chat
 +                        exact ?: if (!query.startsWith("@") && idSyntax) {
 +                            lookupChat(target, allowNumericId = true) as? TdApi.Chat
@@ -1071,6 +1337,33 @@ index 781305d..75ccea6 100644
      }
  
      @Test
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatProfileAddressTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatProfileAddressTest.kt
+new file mode 100644
+index 0000000..36f21ed
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatProfileAddressTest.kt
+@@ -0,0 +1,21 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class YeChatProfileAddressTest {
++    @Test
++    fun mixedPublicIdsAndExpandedInternalIdsDoNotCollide() {
++        assertTrue(isPublicProfileId("A1b2C"))
++        assertTrue(isProfileAddress("12345"))
++        assertTrue(isProfileAddress("99999999"))
++        assertFalse(isPublicProfileId("12345"))
++        assertFalse(isPublicProfileId("ABCDE"))
++        assertFalse(isProfileAddress("100000000"))
++        assertFalse(isProfileAddress("001"))
++        assertFalse(isProfileAddress("AB-12"))
++        assertTrue(profileMediaId.matches("id-A1B2C"))
++        assertTrue(profileMediaId.matches("id-12345"))
++    }
++}
 diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatVoiceNoiseGateTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatVoiceNoiseGateTest.kt
 new file mode 100644
 index 0000000..12496f8
