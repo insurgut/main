@@ -23,7 +23,7 @@ index 24388d2..b8f493f 100644
              android:name=".tile.FocusTileService"
              android:exported="true"
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
-index ef8961f..7298de5 100644
+index ef8961f..ac1fa65 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
 @@ -1,7 +1,12 @@
@@ -236,7 +236,7 @@ index ef8961f..7298de5 100644
                      if (!connected) return@LaunchedEffect
                      while (isActive) {
 -                        elapsed = (SystemClock.elapsedRealtime() - callConnectedAt) / 1000
-+                        elapsed = ((SystemClock.elapsedRealtime() - (active?.connectedAt ?: SystemClock.elapsedRealtime())) / 1000).coerceAtLeast(0)
++                        elapsed = ((SystemClock.elapsedRealtime() - active.connectedAt) / 1000).coerceAtLeast(0)
                          delay(500)
                      }
                  }
