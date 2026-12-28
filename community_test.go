@@ -175,3 +175,79 @@ func TestAppLinkPaths(t *testing.T) {
 		f.request("GET", p, "", nil, 404, nil)
 	}
 }
+
+func TestCommunityPublicMemberIDsAndInviteHistory(t *testing.T) {
+	f := newChatActionFixture(t)
+	owner, _ := f.signup("publicroomowner", "")
+	member, _ := f.signup("publicroommember", "")
+	outsider, _ := f.signup("publicroomguest", "")
+	var memberProfile, ownerProfile profileInfo
+	f.request("GET", "/v1/me", member, nil, 200, &memberProfile)
+	f.request("GET", "/v1/me", owner, nil, 200, &ownerProfile)
+	var room discussionSpace
+	f.request("POST", "/v1/spaces", owner, obj{"action": "create", "title": "ID and invites"}, 201, &room)
+	path := fmt.Sprintf("/v1/spaces/metadata/%d", room.ID)
+	update := func(token string, body obj, status int) obj {
+		t.Helper()
+		var result obj
+		f.request("POST", path, token, body, status, &result)
+		return result
+	}
+	exhausted := update(owner, obj{"action": "invite_create", "seconds": 3600, "quota": 1}, 200)
+	f.request("POST", "/v1/spaces", member, obj{"action": "join", "invite": exhausted["invite"]}, 200, nil)
+	active := update(owner, obj{"action": "invite_create", "seconds": 3600}, 200)
+	expired := update(owner, obj{"action": "invite_create", "seconds": 60}, 200)
+	f.tick.Add(61)
+	var panel struct {
+		Invites []obj
+		Members []discussionDirectoryMember
+		Audit   []obj
+	}
+	f.request("GET", path+"?members=1", owner, nil, 200, &panel)
+	if len(panel.Invites) != 3 || panel.Invites[0]["id"] != active["id"] || panel.Invites[0]["state"] != "active" {
+		t.Fatalf("active links incorrectly ordered: %+v", panel.Invites)
+	}
+	for _, row := range panel.Invites {
+		if row["id"] == exhausted["id"] && (row["state"] != "exhausted" || row["invite"] != nil) {
+			t.Fatal("exhausted invite leaked secret")
+		}
+		if row["id"] == expired["id"] && (row["state"] != "expired" || row["invite"] != nil) {
+			t.Fatal("expired invite leaked secret")
+		}
+	}
+	found := false
+	for _, m := range panel.Members {
+		if m.ID == memberProfile.ID && m.PublicID == memberProfile.PublicID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("public ID not provided in roster")
+	}
+	update(member, obj{"action": "permissions", "member_id": ownerProfile.PublicID, "permissions": discussionAllCapabilities.wire()}, 403)
+	update(owner, obj{"action": "permissions", "member_id": memberProfile.PublicID, "member": ownerProfile.ID, "permissions": discussionCapSend.wire()}, 400)
+	update(owner, obj{"action": "permissions", "member_id": memberProfile.PublicID, "permissions": discussionCapSend.wire()}, 200)
+	roleResult := update(owner, obj{"action": "role_save", "title": "ID role", "color": "#12a4eb", "permissions": discussionCapSend.wire(), "extras": []string{}}, 200)
+	roles := roleResult["roles"].([]any)
+	role := roles[len(roles)-1].(obj)
+	assign := obj{"action": "role_members", "role_id": role["id"], "revision": role["revision"], "enabled": true, "member_ids": []string{memberProfile.PublicID}}
+	update(member, assign, 403)
+	update(owner, assign, 200)
+	private := update(owner, obj{"action": "channel", "kind": "text", "title": "Private ID channel", "private": true, "member_ids": []string{memberProfile.PublicID}}, 200)
+	f.request("POST", "/v1/spaces", outsider, obj{"action": "join", "invite": active["invite"]}, 200, nil)
+	detail := fmt.Sprintf("/v1/spaces/%d?topic=%.0f", room.ID, private["id"])
+	f.request("GET", detail, member, nil, 200, nil)
+	f.request("GET", detail, outsider, nil, 404, nil)
+	f.request("GET", path, owner, nil, 200, &panel)
+	auditFound := false
+	for _, entry := range panel.Audit {
+		if entry["action"] == "permissions" && entry["actor_public_id"] == ownerProfile.PublicID && entry["target_public_id"] == memberProfile.PublicID {
+			auditFound = true
+		}
+	}
+	if !auditFound {
+		t.Fatalf("audit actor public ID missing: %+v", panel.Audit)
+	}
+	update(owner, obj{"action": "ban", "member_id": memberProfile.PublicID}, 200)
+	f.request("GET", detail, member, nil, 404, nil)
+}

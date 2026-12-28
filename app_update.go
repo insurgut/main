@@ -1,6 +1,8 @@
 package main
 
 import (
+	"encoding/json"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
@@ -53,6 +55,40 @@ func appUpdateFor(client, latest, download, domain string) appUpdateReply {
 	return appUpdateReply{Available: true, Version: latest, URL: u.String()}
 }
 
+type clientReleaseManifest struct {
+	Version string `json:"version"`
+	URL     string `json:"url"`
+}
+
+func readClientRelease(path string) clientReleaseManifest {
+	file, err := os.Open(path)
+	if err != nil {
+		return clientReleaseManifest{}
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, 4097))
+	if err != nil || len(data) > 4096 {
+		return clientReleaseManifest{}
+	}
+	var release clientReleaseManifest
+	if json.Unmarshal(data, &release) != nil {
+		return clientReleaseManifest{}
+	}
+	return release
+}
+
+func configuredClientRelease() clientReleaseManifest {
+	version, download := strings.TrimSpace(os.Getenv("YECHAT_LATEST_VERSION")), strings.TrimSpace(os.Getenv("YECHAT_UPDATE_URL"))
+	if version != "" || download != "" {
+		return clientReleaseManifest{Version: version, URL: download}
+	}
+	path := os.Getenv("YECHAT_RELEASE_MANIFEST")
+	if path == "" {
+		path = "client-release.json"
+	}
+	return readClientRelease(path)
+}
+
 func (s *service) handleAppUpdate(w http.ResponseWriter, r *http.Request) {
 	version := r.URL.Query().Get("version")
 	if !appVersionPattern.MatchString(version) {
@@ -60,5 +96,6 @@ func (s *service) handleAppUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "public, max-age=300")
-	write(w, 200, appUpdateFor(version, strings.TrimSpace(os.Getenv("YECHAT_LATEST_VERSION")), strings.TrimSpace(os.Getenv("YECHAT_UPDATE_URL")), s.domain))
+	release := configuredClientRelease()
+	write(w, 200, appUpdateFor(version, release.Version, release.URL, s.domain))
 }

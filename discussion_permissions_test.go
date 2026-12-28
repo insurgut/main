@@ -117,7 +117,7 @@ func TestDiscussionRecipientListExcludesBlockedAndBanned(t *testing.T) {
 		t.Fatalf("bad recipient set: %+v", picked)
 	}
 	for _, row := range picked.Members {
-		if len(row) != 2 || row["id"] == nil || (string(row["username"]) != "\"pick_owner\"" && string(row["username"]) != "\"pick_target\"") {
+		if len(row) != 3 || row["public_id"] == nil || row["id"] == nil || (string(row["username"]) != "\"pick_owner\"" && string(row["username"]) != "\"pick_target\"") {
 			t.Fatalf("recipient exposed blocked user or privileged details: %+v", row)
 		}
 	}

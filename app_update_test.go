@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestAppUpdateOffer(t *testing.T) {
 	f := newChatActionFixture(t)
@@ -24,4 +28,36 @@ func TestAppUpdateOffer(t *testing.T) {
 		}
 	}
 	f.request("GET", "/v1/app-update?version=invalid", "", nil, 400, nil)
+}
+
+func TestUpdateManifestAndOverride(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "client-release.json")
+	t.Setenv("YECHAT_RELEASE_MANIFEST", path)
+	t.Setenv("YECHAT_LATEST_VERSION", "")
+	t.Setenv("YECHAT_UPDATE_URL", "")
+	f := newChatActionFixture(t)
+	var answer appUpdateReply
+	f.request("GET", "/v1/app-update?version=0.7.18", "", nil, 200, &answer)
+	if answer.Available {
+		t.Fatal("no manifest should not advertise an update")
+	}
+	if err := os.WriteFile(path, []byte(`{"version":"0.7.20","url":"https://github.com/insurgut/main/releases/download/v0.7.20/yechat.apk"}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.request("GET", "/v1/app-update?version=0.7.19", "", nil, 200, &answer)
+	if !answer.Available || answer.Version != "0.7.20" {
+		t.Fatalf("manifest update: %+v", answer)
+	}
+	t.Setenv("YECHAT_LATEST_VERSION", "0.7.21")
+	t.Setenv("YECHAT_UPDATE_URL", "https://relay.example/yechat.apk")
+	f.request("GET", "/v1/app-update?version=0.7.20", "", nil, 200, &answer)
+	if !answer.Available || answer.Version != "0.7.21" {
+		t.Fatalf("explicit override: %+v", answer)
+	}
+	t.Setenv("YECHAT_UPDATE_URL", "")
+	answer = appUpdateReply{}
+	f.request("GET", "/v1/app-update?version=0.7.20", "", nil, 200, &answer)
+	if answer.Available {
+		t.Fatal("incomplete override advertised an update")
+	}
 }

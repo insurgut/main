@@ -26,6 +26,7 @@ CREATE VIEW IF NOT EXISTS community_assignments AS SELECT space,member,role FROM
 CREATE TABLE IF NOT EXISTS community_categories(space INTEGER REFERENCES discussion_spaces(id),title TEXT,PRIMARY KEY(space,title));
 CREATE TABLE IF NOT EXISTS community_channels(topic INTEGER PRIMARY KEY REFERENCES discussion_topics(id), parent INTEGER DEFAULT 0,kind TEXT DEFAULT 'text', hidden INTEGER DEFAULT 0, archived INTEGER DEFAULT 0,roles TEXT DEFAULT '[]',people TEXT DEFAULT '[]');
 CREATE TABLE IF NOT EXISTS community_links(id INTEGER PRIMARY KEY,space INTEGER REFERENCES discussion_spaces(id),digest BLOB UNIQUE,secret BLOB,expires INTEGER,quota INTEGER,used INTEGER DEFAULT 0,creator INTEGER);
+CREATE INDEX IF NOT EXISTS community_links_space ON community_links(space,expires);
 CREATE TABLE IF NOT EXISTS community_audit(id INTEGER PRIMARY KEY,space INTEGER REFERENCES discussion_spaces(id),actor INTEGER,action TEXT,target INTEGER,at INTEGER);
 CREATE INDEX IF NOT EXISTS community_log ON community_audit(space,id);
 CREATE TABLE IF NOT EXISTS community_limits(space INTEGER,member INTEGER,until_time INTEGER,PRIMARY KEY(space,member),FOREIGN KEY(space,member) REFERENCES discussion_members(space,member) ON DELETE CASCADE);
@@ -35,22 +36,26 @@ CREATE INDEX IF NOT EXISTS community_flood ON discussion_posts(space,writer,crea
 
 type obj = map[string]any
 type communityInput struct {
-	InsertBefore int64 `json:"insert_before"`
-	Order []int64 `json:"order"`
-	Groups []string `json:"groups"`
-	Moves []struct{ID int64 `json:"id"`; Tag string `json:"tag"`} `json:"moves"`
-	Parent  int64    `json:"parent"`
-	Color   string   `json:"color"`
-	Extras  []string `json:"extras"`
-	Members []int    `json:"members"`
-	Roles   []int64  `json:"roles"`
-	Kind    string   `json:"kind"`
-	Private bool     `json:"private"`
-	Seconds int      `json:"seconds"`
-	Quota   int      `json:"quota"`
-	Link    int64    `json:"link"`
-	Enabled bool     `json:"enabled"`
-	Icon    *string  `json:"icon"`
+	InsertBefore int64    `json:"insert_before"`
+	Order        []int64  `json:"order"`
+	Groups       []string `json:"groups"`
+	Moves        []struct {
+		ID  int64  `json:"id"`
+		Tag string `json:"tag"`
+	} `json:"moves"`
+	Parent    int64    `json:"parent"`
+	Color     string   `json:"color"`
+	Extras    []string `json:"extras"`
+	Members   []int    `json:"members"`
+	MemberIDs []string `json:"member_ids"`
+	Roles     []int64  `json:"roles"`
+	Kind      string   `json:"kind"`
+	Private   bool     `json:"private"`
+	Seconds   int      `json:"seconds"`
+	Quota     int      `json:"quota"`
+	Link      int64    `json:"link"`
+	Enabled   bool     `json:"enabled"`
+	Icon      *string  `json:"icon"`
 }
 
 var extraNames = strings.Fields("create_invites list_invites revoke_invites view_audit manage_automod manage_slowmode bypass_automod restrict_members kick_members manage_categories archive_channels create_private create_forums remove_posts edit_icon create_voice connect_voice speak_voice")
@@ -166,8 +171,12 @@ func (s *service) communityUpdate(w http.ResponseWriter, ctx context.Context, tx
 		code := base64.RawURLEncoding.EncodeToString(random(18))
 		digest := sha256.Sum256([]byte(code))
 		secret := s.sealSecret(fmt.Sprintf("invite:%d", id), []byte(code))
-		_, err = tx.Exec("INSERT INTO community_links(space,digest,secret,expires,quota,creator) VALUES(?,?,?,?,?,?)", id, digest[:], secret, now+int64(in.Seconds), in.Quota, actor)
-		return obj{"invite": code, "expires": now + int64(in.Seconds)}, err
+		result, err := tx.Exec("INSERT INTO community_links(space,digest,secret,expires,quota,creator) VALUES(?,?,?,?,?,?)", id, digest[:], secret, now+int64(in.Seconds), in.Quota, actor)
+		if err != nil {
+			return nil, err
+		}
+		linkID, err := result.LastInsertId()
+		return obj{"id": linkID, "invite": code, "expires": now + int64(in.Seconds), "quota": in.Quota, "used": 0, "state": "active"}, err
 	case "invite_revoke":
 		res, e := tx.Exec("DELETE FROM community_links WHERE space=? AND id=?", id, in.Link)
 		if e != nil {
@@ -206,7 +215,7 @@ func (s *service) communityUpdate(w http.ResponseWriter, ctx context.Context, tx
 			_, err = tx.Exec("UPDATE community_config SET burst=?,paused=? WHERE space=?", in.Quota, in.Enabled, id)
 		}
 	case "layout":
-		return applyLayout(w,ctx,tx,id,actor,owner,in,0)
+		return applyLayout(w, ctx, tx, id, actor, owner, in, 0)
 	case "category", "category_remove":
 		if in.Title == nil {
 			return invalid()
@@ -224,11 +233,15 @@ func (s *service) communityUpdate(w http.ResponseWriter, ctx context.Context, tx
 				return invalid()
 			}
 			_, err = tx.Exec("INSERT OR IGNORE INTO community_categories VALUES(?,?)", id, title)
-			if err==nil && len(in.Groups)>0 {return applyLayout(w,ctx,tx,id,actor,owner,in,0)}
+			if err == nil && len(in.Groups) > 0 {
+				return applyLayout(w, ctx, tx, id, actor, owner, in, 0)
+			}
 		} else {
 			if _, err = tx.Exec("DELETE FROM discussion_topic_tags WHERE tag=? AND topic IN (SELECT id FROM discussion_topics WHERE space=?)", title, id); err == nil {
 				_, err = tx.Exec("DELETE FROM community_categories WHERE space=? AND title=?", id, title)
-				if err==nil {_,err=tx.Exec("DELETE FROM category_positions WHERE space=? AND title=?",id,title)}
+				if err == nil {
+					_, err = tx.Exec("DELETE FROM category_positions WHERE space=? AND title=?", id, title)
+				}
 			}
 		}
 	case "channel":
@@ -296,21 +309,29 @@ func (s *service) communityUpdate(w http.ResponseWriter, ctx context.Context, tx
 			}
 		}
 		_, err = tx.Exec("INSERT INTO community_channels(topic,parent,kind,hidden,roles,people) VALUES(?,?,?,?,?,?)", child, in.Parent, in.Kind, in.Private, jsonString(in.Roles), jsonString(in.Members))
-		if err==nil && in.Parent==0 && (len(in.Order)+len(in.Groups)+len(in.Moves)>0) {
-			if result,e:=applyLayout(w,ctx,tx,id,actor,owner,in,child);e!=nil||result==nil{return nil,e}
+		if err == nil && in.Parent == 0 && (len(in.Order)+len(in.Groups)+len(in.Moves) > 0) {
+			if result, e := applyLayout(w, ctx, tx, id, actor, owner, in, child); e != nil || result == nil {
+				return nil, e
+			}
 		}
-		if err==nil && in.InsertBefore!=0 {
-			if in.Parent!=0 || in.InsertBefore==child || !channelVisible(tx,id,in.InsertBefore,actor){return invalid()}
+		if err == nil && in.InsertBefore != 0 {
+			if in.Parent != 0 || in.InsertBefore == child || !channelVisible(tx, id, in.InsertBefore, actor) {
+				return invalid()
+			}
 			var tag string
-			if in.Tag!=nil{tag=strings.TrimSpace(*in.Tag)}
-			if e:=tx.QueryRow("SELECT 1 FROM discussion_topics t LEFT JOIN discussion_topic_tags g ON g.topic=t.id LEFT JOIN community_channels c ON c.topic=t.id WHERE t.space=? AND t.id=? AND coalesce(g.tag,'')=? AND coalesce(c.parent,0)=0",id,in.InsertBefore,tag).Scan(&n);e!=nil{return invalid()}
-			_,err=tx.Exec(`WITH ranked AS MATERIALIZED (
+			if in.Tag != nil {
+				tag = strings.TrimSpace(*in.Tag)
+			}
+			if e := tx.QueryRow("SELECT 1 FROM discussion_topics t LEFT JOIN discussion_topic_tags g ON g.topic=t.id LEFT JOIN community_channels c ON c.topic=t.id WHERE t.space=? AND t.id=? AND coalesce(g.tag,'')=? AND coalesce(c.parent,0)=0", id, in.InsertBefore, tag).Scan(&n); e != nil {
+				return invalid()
+			}
+			_, err = tx.Exec(`WITH ranked AS MATERIALIZED (
 				SELECT t.id,row_number() OVER (ORDER BY coalesce(p.pos,999),t.id) AS seq FROM discussion_topics t
 				LEFT JOIN channel_positions p ON p.topic=t.id WHERE t.space=? AND t.id<>?
 			), anchor AS (SELECT seq FROM ranked WHERE id=?)
 			INSERT OR REPLACE INTO channel_positions(topic,pos)
 			SELECT id,seq+(seq>=(SELECT seq FROM anchor)) FROM ranked
-			UNION ALL SELECT ?,seq FROM anchor`,id,child,in.InsertBefore,child)
+			UNION ALL SELECT ?,seq FROM anchor`, id, child, in.InsertBefore, child)
 		}
 		return obj{"id": child, "title": title}, err
 	case "archive":
@@ -535,7 +556,7 @@ func (s *service) communityRead(tx *sql.Tx, id int64, actor int, owner bool, out
 		return err
 	}
 	if can("view_audit") {
-		if err = collect("audit", "SELECT actor,action,target,at FROM community_audit WHERE space=? ORDER BY id DESC LIMIT 100", "actor", "action", "target", "at"); err != nil {
+		if err = collect("audit", "SELECT actor,action,target,at,COALESCE((SELECT public_id FROM public_profile_ids WHERE profile_id=actor),''),CASE WHEN action IN ('ban','unban','permissions','role_assign','kick','restrict') THEN COALESCE((SELECT public_id FROM public_profile_ids WHERE profile_id=target),'') ELSE '' END FROM community_audit WHERE space=? ORDER BY id DESC LIMIT 100", "actor", "action", "target", "at", "actor_public_id", "target_public_id"); err != nil {
 			return err
 		}
 	}
@@ -558,7 +579,7 @@ func (s *service) communityRead(tx *sql.Tx, id int64, actor int, owner bool, out
 		}
 	}
 	if can("list_invites") || can("revoke_invites") {
-		rows, e := tx.Query("SELECT id,secret,expires,quota,used FROM community_links WHERE space=? AND expires>? ORDER BY id DESC LIMIT 50", id, now)
+		rows, e := tx.Query("SELECT id,secret,expires,quota,used FROM community_links WHERE space=? ORDER BY CASE WHEN expires>? AND (quota=0 OR used<quota) THEN 0 ELSE 1 END,id DESC LIMIT 100", id, now)
 		if e != nil {
 			return e
 		}
@@ -571,8 +592,14 @@ func (s *service) communityRead(tx *sql.Tx, id int64, actor int, owner bool, out
 			if e = rows.Scan(&link, &secret, &expires, &quota, &used); e != nil {
 				return e
 			}
-			item := obj{"id": link, "expires": expires, "quota": quota, "used": used}
-			if read {
+			state := "active"
+			if expires <= now {
+				state = "expired"
+			} else if quota > 0 && used >= quota {
+				state = "exhausted"
+			}
+			item := obj{"id": link, "expires": expires, "quota": quota, "used": used, "state": state}
+			if read && state == "active" {
 				code, e := s.openSecret(fmt.Sprintf("invite:%d", id), secret)
 				if e != nil {
 					return e

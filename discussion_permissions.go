@@ -161,7 +161,7 @@ func discussionUpdateCapabilities(w http.ResponseWriter, ctx context.Context, tx
 	}
 	out := discussionDirectoryMember{ID: in.Member, Role: "custom", Permissions: want.wire(),
 		CanEditPermissions: true, CanBan: discussionCanBanTarget(owner, actor, in.Member, "custom", actorCaps, want)}
-	if err = tx.QueryRowContext(ctx, `SELECT owner FROM profiles WHERE id=?`, in.Member).Scan(&out.Username); err != nil {
+	if err = tx.QueryRowContext(ctx, `SELECT owner,COALESCE((SELECT public_id FROM public_profile_ids WHERE profile_id=profiles.id),'') FROM profiles WHERE id=?`, in.Member).Scan(&out.Username, &out.PublicID); err != nil {
 		return nil, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO discussion_custom_permissions(space,member,mask) VALUES(?,?,?)
@@ -197,10 +197,11 @@ func discussionAllowBan(w http.ResponseWriter, ctx context.Context, tx *sql.Tx, 
 type discussionRecipient struct {
 	ID       int    `json:"id"`
 	Username string `json:"username"`
+	PublicID string `json:"public_id,omitempty"`
 }
 
 func discussionListRecipients(ctx context.Context, tx *sql.Tx, room int64, actor int, after int64) ([]discussionRecipient, int, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.owner FROM discussion_members m JOIN profiles p ON p.id=m.member
+	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.owner,COALESCE((SELECT public_id FROM public_profile_ids WHERE profile_id=p.id),'') FROM discussion_members m JOIN profiles p ON p.id=m.member
  WHERE m.space=? AND p.id>? AND p.id<>?
  AND NOT EXISTS(SELECT 1 FROM discussion_bans b WHERE b.space=m.space AND b.member=m.member)
  AND NOT EXISTS(SELECT 1 FROM profile_blocks b WHERE (b.owner=? AND b.blocked=p.id) OR (b.owner=p.id AND b.blocked=?))
@@ -215,7 +216,7 @@ func discussionListRecipients(ctx context.Context, tx *sql.Tx, room int64, actor
 			return out, out[49].ID, nil
 		}
 		var r discussionRecipient
-		if err = rows.Scan(&r.ID, &r.Username); err != nil {
+		if err = rows.Scan(&r.ID, &r.Username, &r.PublicID); err != nil {
 			return nil, 0, err
 		}
 		out = append(out, r)

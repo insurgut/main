@@ -65,6 +65,7 @@ type discussionDirectoryMember struct {
 	RoleName           string                      `json:"role_name,omitempty"`
 	ID                 int                         `json:"id"`
 	Username           string                      `json:"username"`
+	PublicID           string                      `json:"public_id,omitempty"`
 	Role               string                      `json:"role,omitempty"`
 	Permissions        *discussionCapabilitiesWire `json:"permissions,omitempty"`
 	CanEditPermissions bool                        `json:"can_edit_permissions,omitempty"`
@@ -364,7 +365,7 @@ func (s *service) readDiscussionDirectory(w http.ResponseWriter, r *http.Request
 }
 func discussionListMembers(ctx context.Context, tx *sql.Tx, id int64, actor int, after int64, owner bool, caps discussionCapabilities) ([]discussionDirectoryMember, int, error) {
 	admin := owner || caps.has(discussionCapManageMembers) || caps.has(discussionCapBanMembers)
-	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.owner,
+	rows, err := tx.QueryContext(ctx, `SELECT p.id,p.owner,COALESCE((SELECT public_id FROM public_profile_ids WHERE profile_id=p.id),''),
  CASE WHEN s.owner=p.id THEN 'owner' ELSE COALESCE(r.role,'writer') END AS role, c.mask,COALESCE(n.id,0),COALESCE(n.title,'')
  FROM discussion_members m JOIN profiles p ON p.id=m.member JOIN discussion_spaces s ON s.id=m.space
  LEFT JOIN discussion_member_roles r ON r.space=m.space AND r.member=m.member
@@ -372,7 +373,7 @@ func discussionListMembers(ctx context.Context, tx *sql.Tx, id int64, actor int,
  LEFT JOIN discussion_role_links l ON l.space=m.space AND l.member=m.member
  LEFT JOIN discussion_named_roles n ON n.space=l.space AND n.id=l.role
  WHERE m.space=? AND p.id>? AND NOT EXISTS(SELECT 1 FROM discussion_bans b WHERE b.space=m.space AND b.member=m.member)
- UNION ALL SELECT p.id,p.owner,'banned',NULL,0,'' FROM discussion_bans b JOIN profiles p ON p.id=b.member
+ UNION ALL SELECT p.id,p.owner,COALESCE((SELECT public_id FROM public_profile_ids WHERE profile_id=p.id),''),'banned',NULL,0,'' FROM discussion_bans b JOIN profiles p ON p.id=b.member
  WHERE b.space=? AND p.id>? AND ? ORDER BY 1 LIMIT 51`, id, after, id, after, owner)
 	if err != nil {
 		return nil, 0, err
@@ -387,7 +388,7 @@ func discussionListMembers(ctx context.Context, tx *sql.Tx, id int64, actor int,
 		}
 		var m discussionDirectoryMember
 		var custom sql.NullInt64
-		if err = rows.Scan(&m.ID, &m.Username, &m.Role, &custom, &m.RoleID, &m.RoleName); err != nil {
+		if err = rows.Scan(&m.ID, &m.Username, &m.PublicID, &m.Role, &custom, &m.RoleID, &m.RoleName); err != nil {
 			return nil, 0, err
 		}
 		if admin {
@@ -435,17 +436,18 @@ func discussionRoomHasSeat(ctx context.Context, tx *sql.Tx, space int64, actor i
 
 type discussionDirectoryInput struct {
 	communityInput
-	RoleID      int64                       `json:"role_id"`
-	Revision    int64                       `json:"revision"`
-	Action      string                      `json:"action"`
-	Title       *string                     `json:"title"`
-	Slug        *string                     `json:"slug"`
-	Public      *bool                       `json:"is_public"`
-	Member      int                         `json:"member"`
-	Role        string                      `json:"role"`
-	Topic       int64                       `json:"topic"`
-	Tag         *string                     `json:"tag"`
-	Permissions *discussionCapabilitiesWire `json:"permissions"`
+	RoleID         int64                       `json:"role_id"`
+	Revision       int64                       `json:"revision"`
+	Action         string                      `json:"action"`
+	Title          *string                     `json:"title"`
+	Slug           *string                     `json:"slug"`
+	Public         *bool                       `json:"is_public"`
+	Member         int                         `json:"member"`
+	MemberPublicID string                      `json:"member_id"`
+	Role           string                      `json:"role"`
+	Topic          int64                       `json:"topic"`
+	Tag            *string                     `json:"tag"`
+	Permissions    *discussionCapabilitiesWire `json:"permissions"`
 }
 
 func (s *service) changeDiscussionDirectory(w http.ResponseWriter, r *http.Request) {
@@ -476,6 +478,9 @@ func (s *service) changeDiscussionDirectory(w http.ResponseWriter, r *http.Reque
 	caps, err := discussionCapabilitiesFor(ctx, tx, id, actor, d.Owner)
 	if err != nil {
 		discussionError(w, err)
+		return
+	}
+	if !resolveDiscussionPublicMembers(w, ctx, tx, &in) {
 		return
 	}
 	var out any
