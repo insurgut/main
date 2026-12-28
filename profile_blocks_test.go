@@ -49,7 +49,7 @@ func TestProfileBlocksPrivacyAndTwoWayCommunication(t *testing.T) {
 		Items []map[string]any
 	}
 	req("GET", "/v1/me/blocks?limit=1", alice, nil, 200, &list)
-	if list.Total != 1 || len(list.Items) != 1 || list.Items[0]["username"] != "bob" || len(list.Items[0]) != 2 {
+	if list.Total != 1 || len(list.Items) != 1 || list.Items[0]["username"] != "bob" || len(list.Items[0]) != 3 || list.Items[0]["public_id"] != b.PublicID {
 		t.Fatalf("bad block list: %+v", list)
 	}
 	for _, token := range []string{bob, evelyn} {

@@ -94,7 +94,12 @@ func (s *service) setChatMute(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 1024, &body) {
 		return
 	}
-	if body.Until == nil || *body.Until < 0 || !usernamePattern.MatchString(peer) || peer == owner {
+	resolved, ok := s.resolvePeerAddress(w, r, peer, "invalid_chat_mute", "user_unavailable")
+	if !ok {
+		return
+	}
+	peer = resolved
+	if body.Until == nil || *body.Until < 0 || peer == owner {
 		reject(w, 400, "invalid_chat_mute")
 		return
 	}

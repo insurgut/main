@@ -24,12 +24,15 @@ func normalizePublicProfileID(raw string) (string, bool) {
 		return "", false
 	}
 	id := strings.ToUpper(raw)
+	letter, digit := false, false
 	for _, ch := range id {
 		if !strings.ContainsRune(publicIDAlphabet, ch) {
 			return "", false
 		}
+		letter = letter || ch >= 'A'
+		digit = digit || ch <= '9'
 	}
-	return id, true
+	return id, letter && digit
 }
 
 func randomPublicProfileID() (string, error) {
@@ -143,4 +146,26 @@ func (s *service) resolveMessageRecipient(w http.ResponseWriter, ctx context.Con
 		return true
 	}
 	return false
+}
+
+func (s *service) resolvePeerAddress(w http.ResponseWriter, r *http.Request, raw, invalid, unavailable string) (string, bool) {
+	if value, ok := strings.CutPrefix(raw, "id-"); ok {
+		owner, err := s.ownerByPublicProfileID(r.Context(), value)
+		switch {
+		case errors.Is(err, errInvalidPublicProfileID):
+			reject(w, 400, invalid)
+		case errors.Is(err, sql.ErrNoRows):
+			reject(w, 404, unavailable)
+		case err != nil:
+			internal(w, err)
+		default:
+			return owner, true
+		}
+		return "", false
+	}
+	if !usernamePattern.MatchString(raw) {
+		reject(w, 400, invalid)
+		return "", false
+	}
+	return raw, true
 }

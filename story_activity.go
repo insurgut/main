@@ -50,7 +50,7 @@ func (s *service) changeStoryActivity(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 1024, &in) {
 		return
 	}
-	if in.OwnerID < 100 || in.OwnerID > 999 {
+	if in.OwnerID < 100 || in.OwnerID > maxInternalProfileID {
 		reject(w, 400, "invalid_story_activity")
 		return
 	}

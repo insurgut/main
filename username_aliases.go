@@ -100,11 +100,14 @@ func loadPublicUsernames(ctx context.Context, q aliasQueryer, owner string) (pub
 func (s *service) publicMediaOwner(ctx context.Context, target string) (string, error) {
 	var owner string
 	if raw, ok := strings.CutPrefix(target, "id-"); ok {
-		id, err := strconv.Atoi(raw)
-		if len(raw) != 3 || err != nil || id < 100 || id > 999 {
+		if publicID, ok := normalizePublicProfileID(raw); ok {
+			return s.ownerByPublicProfileID(ctx, publicID)
+		}
+		id, ok := parseInternalProfileID(raw)
+		if !ok {
 			return "", sql.ErrNoRows
 		}
-		err = s.db.QueryRowContext(ctx, `SELECT owner FROM profiles WHERE id=?`, id).Scan(&owner)
+		err := s.db.QueryRowContext(ctx, `SELECT owner FROM profiles WHERE id=?`, id).Scan(&owner)
 		return owner, err
 	}
 	if !usernamePattern.MatchString(target) {

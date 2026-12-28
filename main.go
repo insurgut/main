@@ -43,7 +43,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const serviceVersion = "0.7.18"
+const serviceVersion = "0.7.19"
 
 const schema = `
 CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, secret BLOB NOT NULL, password BLOB, last_step INTEGER NOT NULL);
@@ -60,7 +60,7 @@ CREATE TABLE IF NOT EXISTS chat_mutes (
     owner INTEGER NOT NULL REFERENCES profiles(id), peer INTEGER NOT NULL REFERENCES profiles(id),
     until INTEGER NOT NULL, PRIMARY KEY(owner,peer));
 CREATE INDEX IF NOT EXISTS accounts_geography_key ON accounts(replace(name,'_',''));
-CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY CHECK(id BETWEEN 100 AND 999), owner TEXT NOT NULL UNIQUE REFERENCES accounts(name), show_online INTEGER NOT NULL DEFAULT 0 CHECK(show_online IN (0,1)));
+CREATE TABLE IF NOT EXISTS profiles (id INTEGER PRIMARY KEY CHECK(id BETWEEN 100 AND 99999999), owner TEXT NOT NULL UNIQUE REFERENCES accounts(name), show_online INTEGER NOT NULL DEFAULT 0 CHECK(show_online IN (0,1)));
 CREATE TABLE IF NOT EXISTS username_aliases (
  alias TEXT PRIMARY KEY, profile_id INTEGER NOT NULL REFERENCES profiles(id) ON DELETE CASCADE,
  position INTEGER NOT NULL CHECK(position BETWEEN 0 AND 2), active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1)), UNIQUE(profile_id,position)
@@ -152,20 +152,21 @@ CREATE TABLE IF NOT EXISTS chat_folder_settings (
 `
 
 type service struct {
-	db         *sql.DB
-	aead       cipher.AEAD
-	domain     string
-	origin     string
-	files      string
-	lock       *os.File
-	passwords  chan struct{}
-	uploads    chan struct{}
-	sockets    chan struct{}
-	now        func() time.Time
-	mu         sync.Mutex
-	listeners  map[string]map[chan struct{}]struct{}
-	calls      callBroker
-	voiceRooms communityMixer
+	db              *sql.DB
+	aead            cipher.AEAD
+	domain          string
+	origin          string
+	files           string
+	lock            *os.File
+	passwords       chan struct{}
+	uploads         chan struct{}
+	sockets         chan struct{}
+	now             func() time.Time
+	mu              sync.Mutex
+	listeners       map[string]map[chan struct{}]struct{}
+	calls           callBroker
+	voiceRooms      communityMixer
+	profileCapacity int
 }
 
 type accountContext struct{}
@@ -287,6 +288,10 @@ func openService(root, domain, origin string) (*service, error) {
 	if _, err = db.Exec(schema + storySchema + identityRecoverySchema + spaceSchema + discussionEncryptedSchema + discussionDirectorySchema + discussionCustomPermissionsSchema + namedRoleSchema + communitySchema + discussionNoticeSchema + paletteSourceSchema + publicProfileIDSchema); err != nil {
 		return nil, err
 	}
+	profileCapacity, err := prepareProfileCapacity(context.Background(), db)
+	if err != nil {
+		return nil, err
+	}
 	if err = migrateUsernameAliasState(db); err != nil {
 		db.Close()
 		return nil, err
@@ -305,7 +310,7 @@ func openService(root, domain, origin string) (*service, error) {
 	if err = os.Chmod(dbPath, 0600); err != nil {
 		return nil, err
 	}
-	s := &service{db: db, aead: aead, domain: domain, origin: origin, files: files, lock: lock, passwords: make(chan struct{}, 2), uploads: make(chan struct{}, 12), sockets: make(chan struct{}, 1024), now: time.Now, listeners: make(map[string]map[chan struct{}]struct{})}
+	s := &service{db: db, aead: aead, domain: domain, origin: origin, files: files, lock: lock, passwords: make(chan struct{}, 2), uploads: make(chan struct{}, 12), sockets: make(chan struct{}, 1024), now: time.Now, listeners: make(map[string]map[chan struct{}]struct{}), profileCapacity: profileCapacity}
 	if err := s.sweep(context.Background(), true); err != nil {
 		return nil, err
 	}
@@ -386,10 +391,10 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 					matches[username] = len(options.Palettes)
 				}
 			}
-			write(w, 200, map[string]any{"status": "ok", "version": serviceVersion, "city_palettes": matches})
+			write(w, 200, map[string]any{"status": "ok", "version": serviceVersion, "city_palettes": matches, "profile_id_capacity": s.profileCapacity})
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": serviceVersion})
+		write(w, 200, map[string]any{"status": "ok", "version": serviceVersion, "profile_id_capacity": s.profileCapacity})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -804,7 +809,7 @@ func (s *service) activate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	result, err = tx.ExecContext(r.Context(), `INSERT INTO profiles(id,owner)
-        SELECT COALESCE(max(id),99)+1,? FROM profiles HAVING COALESCE(max(id),99)<999`, name)
+        SELECT COALESCE(max(id),99)+1,? FROM profiles HAVING COALESCE(max(id),99)<?`, name, s.profileCapacity)
 	if err != nil {
 		internal(w, err)
 		return
@@ -1166,12 +1171,16 @@ func (s *service) putKeys(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *service) claimKeys(w http.ResponseWriter, r *http.Request) {
-	owner, target := active(r).owner, r.PathValue("username")
-	if !usernamePattern.MatchString(target) || owner == target {
-		reject(w, 400, "invalid_recipient")
+	owner := active(r).owner
+	if !s.limit(w, r, "claims:"+owner, 120, 3600) {
 		return
 	}
-	if !s.limit(w, r, "claims:"+owner, 120, 3600) {
+	target, ok := s.resolvePeerAddress(w, r, r.PathValue("username"), "invalid_recipient", "keys_unavailable")
+	if !ok {
+		return
+	}
+	if owner == target {
+		reject(w, 400, "invalid_recipient")
 		return
 	}
 	tx, err := s.db.BeginTx(r.Context(), nil)
@@ -1330,9 +1339,16 @@ const messageColumns = "seq,sender,recipient,client_id,body,attachment,created"
 func (s *service) chatState(w http.ResponseWriter, r *http.Request) {
 	ctx, owner := r.Context(), active(r).owner
 	peer := r.URL.Query().Get("peer")
-	if peer != "" && (!usernamePattern.MatchString(peer) || peer == owner) {
-		reject(w, 400, "invalid_peer")
-		return
+	if peer != "" {
+		resolved, ok := s.resolvePeerAddress(w, r, peer, "invalid_peer", "chat_unavailable")
+		if !ok {
+			return
+		}
+		peer = resolved
+		if peer == owner {
+			reject(w, 400, "invalid_peer")
+			return
+		}
 	}
 	type readMark struct {
 		Peer string `json:"peer"`
@@ -1583,7 +1599,7 @@ func (settings *chatFolders) validate() bool {
 			}
 			seen := make(map[int]bool, len(members))
 			for _, id := range members {
-				if id < 100 || id > 999 || seen[id] {
+				if id < 100 || id > maxInternalProfileID || seen[id] {
 					return false
 				}
 				seen[id] = true
@@ -1642,7 +1658,12 @@ func (s *service) markChatRead(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, 1024, &in) {
 		return
 	}
-	if in.Seq <= 0 || !usernamePattern.MatchString(peer) || peer == owner {
+	resolved, ok := s.resolvePeerAddress(w, r, peer, "invalid_read_marker", "chat_unavailable")
+	if !ok {
+		return
+	}
+	peer = resolved
+	if in.Seq <= 0 || peer == owner {
 		reject(w, 400, "invalid_read_marker")
 		return
 	}
@@ -2020,11 +2041,6 @@ const diskQuota = 16 << 30
 
 func (s *service) upload(w http.ResponseWriter, r *http.Request) {
 	sess := active(r)
-	target := r.PathValue("username")
-	if !usernamePattern.MatchString(target) || sess.owner == target {
-		reject(w, 400, "invalid_recipient")
-		return
-	}
 	if r.ContentLength < 0 {
 		reject(w, 411, "content_length_required")
 		return
@@ -2045,6 +2061,14 @@ func (s *service) upload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.limit(w, r, "uploads:"+sess.owner, 40, 3600) {
+		return
+	}
+	target, ok := s.resolvePeerAddress(w, r, r.PathValue("username"), "invalid_recipient", "recipient_unavailable")
+	if !ok {
+		return
+	}
+	if sess.owner == target {
+		reject(w, 400, "invalid_recipient")
 		return
 	}
 	id := opaqueEncoding.EncodeToString(random(16))
@@ -2354,11 +2378,11 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
         LEFT JOIN profile_style pst ON pst.owner=p.owner LEFT JOIN profile_palette pp ON pp.owner=p.owner LEFT JOIN profile_appearance pa ON pa.owner=p.owner LEFT JOIN profile_layout pl ON pl.owner=p.owner LEFT JOIN profile_status ps ON ps.owner=p.owner WHERE `
 	now := s.stamp()
 	var row *sql.Row
-	id, parseErr := strconv.Atoi(target)
+	id, numericID := parseInternalProfileID(target)
 	if strings.HasPrefix(r.Pattern, "GET /v1/users/id/") {
 		if publicID, ok := normalizePublicProfileID(target); ok {
 			row = s.db.QueryRowContext(r.Context(), fields+"p.id=(SELECT profile_id FROM public_profile_ids WHERE public_id=?)", now, now, owner, owner, publicID)
-		} else if len(target) == 3 && parseErr == nil && id >= 100 && id <= 999 {
+		} else if numericID {
 			row = s.db.QueryRowContext(r.Context(), fields+"p.id=?", now, now, owner, owner, id)
 		} else {
 			reject(w, 400, "invalid_identifier")
@@ -2589,12 +2613,11 @@ func (s *service) putAndroidKey(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *service) androidKey(w http.ResponseWriter, r *http.Request) {
-	target := r.PathValue("identifier")
-	if !usernamePattern.MatchString(target) {
-		reject(w, 400, "invalid_identifier")
+	if !s.limit(w, r, "android_lookup:"+active(r).owner, 240, 60) {
 		return
 	}
-	if !s.limit(w, r, "android_lookup:"+active(r).owner, 240, 60) {
+	target, ok := s.resolvePeerAddress(w, r, r.PathValue("identifier"), "invalid_identifier", "keys_unavailable")
+	if !ok {
 		return
 	}
 	var key androidKeyBundle

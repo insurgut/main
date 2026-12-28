@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"strings"
 	"testing"
 )
@@ -51,4 +53,44 @@ func TestRandomPublicProfileIDAndAddressing(t *testing.T) {
 	if viaID.PublicID == "" || viaID.ID != b.ID {
 		t.Fatal("legacy profile backfill did not preserve numeric identity")
 	}
+}
+
+func TestPublicPeerAddressForDirectOperations(t *testing.T) {
+	f := newChatActionFixture(t)
+	alice, _ := f.signup("addressalice", "")
+	bob, _ := f.signup("addressbob", "")
+	eve, _ := f.signup("addresseve", "")
+	var a, b profileInfo
+	f.request("GET", "/v1/me", alice, nil, 200, &a)
+	f.request("GET", "/v1/me", bob, nil, 200, &b)
+	aliceAddress, bobAddress := "id-"+a.PublicID, "id-"+b.PublicID
+	key := androidKeyBundle{Encryption: base64.StdEncoding.EncodeToString(random(64)), Signature: base64.StdEncoding.EncodeToString(random(64))}
+	f.request("PUT", "/v1/me/encryption-key/v3", bob, key, 204, nil)
+	var fetched androidKeyBundle
+	f.request("GET", "/v1/encryption-keys/v3/"+bobAddress, alice, nil, 200, &fetched)
+	if fetched != key {
+		t.Fatal("wrong key resolved for public peer address")
+	}
+	f.request("GET", "/v1/encryption-keys/v3/"+bobAddress, "", nil, 401, nil)
+	var sent message
+	f.request("POST", "/v1/messages", alice, map[string]any{"recipient_id": b.PublicID, "client_id": "address-test-message-01", "ciphertext": random(32)}, 201, &sent)
+	f.request("PUT", "/v1/chats/"+aliceAddress+"/read", bob, map[string]int64{"seq": sent.Seq}, 204, nil)
+	f.request("PUT", "/v1/chats/"+aliceAddress+"/typing", bob, map[string]bool{"active": true}, 204, nil)
+	f.request("GET", "/v1/chats/state?peer="+bobAddress, alice, nil, 200, nil)
+	f.request("PUT", "/v1/chats/"+aliceAddress+"/mute", bob, map[string]int64{"until": f.tick.Load() + 60}, 204, nil)
+	var upload struct {
+		ID string `json:"attachment_id"`
+	}
+	file := random(128)
+	f.request("POST", "/v1/files/"+bobAddress, alice, file, 201, &upload)
+	f.request("POST", "/v1/messages", alice, map[string]any{"recipient_id": b.PublicID, "client_id": "address-test-message-02", "attachment_id": upload.ID, "ciphertext": random(32)}, 201, nil)
+	var contents []byte
+	f.request("GET", "/v1/file/"+upload.ID, bob, nil, 200, &contents)
+	if !bytes.Equal(contents, file) {
+		t.Fatal("attachment was changed")
+	}
+	f.request("GET", "/v1/file/"+upload.ID, eve, nil, 404, nil)
+	f.request("PUT", "/v1/me/blocks/"+b.PublicID, alice, nil, 204, nil)
+	f.request("POST", "/v1/messages", bob, map[string]any{"recipient_id": a.PublicID, "client_id": "blocked-address-message", "ciphertext": random(32)}, 403, nil)
+	f.request("GET", "/v1/encryption-keys/v3/id-AAAAA", alice, nil, 400, nil)
 }

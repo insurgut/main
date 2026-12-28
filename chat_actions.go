@@ -107,7 +107,12 @@ func (s *service) setChatActivity(w http.ResponseWriter, r *http.Request, activi
 	if !s.limit(w, r, "chat-activity:"+owner, 120, 60) {
 		return
 	}
-	if !usernamePattern.MatchString(peer) || peer == owner {
+	resolved, ok := s.resolvePeerAddress(w, r, peer, "invalid_peer", "chat_unavailable")
+	if !ok {
+		return
+	}
+	peer = resolved
+	if peer == owner {
 		reject(w, 400, "invalid_peer")
 		return
 	}

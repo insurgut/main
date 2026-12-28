@@ -157,7 +157,7 @@ func storeValidatedStory(s *service, w http.ResponseWriter, r *http.Request, use
 	}
 	listed := map[int]bool{}
 	for _, id := range people {
-		if id < 100 || id > 999 {
+		if id < 100 || id > maxInternalProfileID {
 			reject(w, 400, "invalid_story_audience")
 			return nil
 		}
@@ -257,7 +257,7 @@ func (s *service) listStories(w http.ResponseWriter, r *http.Request) {
 	args := []any{owner, now, before}
 	if v := r.URL.Query().Get("owner"); v != "" {
 		id, err := strconv.Atoi(v)
-		if err != nil || id < 100 || id > 999 {
+		if err != nil || id < 100 || id > maxInternalProfileID {
 			reject(w, 400, "invalid_story_owner")
 			return
 		}

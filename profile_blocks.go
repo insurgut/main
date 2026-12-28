@@ -40,7 +40,7 @@ func (s *service) listBlocks(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if q.Has("offset") {
 		offset, err = strconv.Atoi(q.Get("offset"))
-		if err != nil || offset < 0 || offset > 900 {
+		if err != nil || offset < 0 || offset > maxInternalProfileID {
 			reject(w, 400, "invalid_offset")
 			return
 		}
@@ -67,9 +67,10 @@ func (s *service) listBlocks(w http.ResponseWriter, r *http.Request) {
 	type entry struct {
 		ID       int    `json:"id"`
 		Username string `json:"username"`
+		PublicID string `json:"public_id"`
 	}
 	items := []entry{}
-	rows, err := tx.QueryContext(ctx, `SELECT target.id,target.owner FROM profile_blocks b
+	rows, err := tx.QueryContext(ctx, `SELECT target.id,target.owner,COALESCE((SELECT public_id FROM public_profile_ids WHERE profile_id=target.id),'') FROM profile_blocks b
 		JOIN profiles p ON p.id=b.owner JOIN profiles target ON target.id=b.blocked
 		WHERE p.owner=? ORDER BY target.id LIMIT ? OFFSET ?`, owner, limit, offset)
 	if err != nil {
@@ -78,7 +79,7 @@ func (s *service) listBlocks(w http.ResponseWriter, r *http.Request) {
 	}
 	for rows.Next() {
 		var item entry
-		if err = rows.Scan(&item.ID, &item.Username); err != nil {
+		if err = rows.Scan(&item.ID, &item.Username, &item.PublicID); err != nil {
 			break
 		}
 		items = append(items, item)
@@ -99,9 +100,17 @@ func (s *service) listBlocks(w http.ResponseWriter, r *http.Request) {
 
 func (s *service) changeBlock(w http.ResponseWriter, r *http.Request) {
 	ctx, owner := r.Context(), active(r).owner
-	target, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	if err != nil || target < 100 || target > 999 {
+	target, err := s.profileIDByAddress(ctx, r.PathValue("id"))
+	if errors.Is(err, errInvalidPublicProfileID) {
 		reject(w, 400, "invalid_identifier")
+		return
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		reject(w, 404, "user_unavailable")
+		return
+	}
+	if err != nil {
+		internal(w, err)
 		return
 	}
 	if !s.limit(w, r, "profile-blocks:"+owner, 45, 60) {

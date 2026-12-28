@@ -1,15 +1,15 @@
 package main
 
 import (
+	"database/sql"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
-	"database/sql"
-	"errors"
 )
 
-var appPath = regexp.MustCompile("^/([a-z0-9_]{3,32}|i/~?[a-z0-9][a-z0-9-]{1,46}[a-z0-9]|(i|invite)/[A-Za-z0-9_-]{24}|server/[a-z0-9][a-z0-9-]{1,46}[a-z0-9]|profile/[1-9][0-9]{2}/[a-z0-9_]{3,32})$")
+var appPath = regexp.MustCompile("^/([a-z0-9_]{3,32}|i/~?[a-z0-9][a-z0-9-]{1,46}[a-z0-9]|(i|invite)/[A-Za-z0-9_-]{24}|server/[a-z0-9][a-z0-9-]{1,46}[a-z0-9]|profile/[1-9][0-9]{2,7}/[a-z0-9_]{3,32})$")
 
 func (s *service) publicLink(w http.ResponseWriter, r *http.Request) bool {
 	if r.Method != "GET" && r.Method != "HEAD" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" {
@@ -28,7 +28,9 @@ func (s *service) publicLink(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	path := strings.TrimPrefix(r.URL.Path, "/")
 	if !strings.Contains(path, "/") {
-		if !s.limit(w, r, "public-link:"+peerAddress(r), 120, 60) { return true }
+		if !s.limit(w, r, "public-link:"+peerAddress(r), 120, 60) {
+			return true
+		}
 		var id int
 		err := s.db.QueryRowContext(r.Context(), `SELECT p.id FROM profiles p
 			WHERE p.owner=? AND NOT EXISTS (SELECT 1 FROM hidden_canonical_usernames h WHERE h.profile_id=p.id)
@@ -37,7 +39,10 @@ func (s *service) publicLink(w http.ResponseWriter, r *http.Request) bool {
 			http.Error(w, "Профиль не найден. Проверь имя пользователя.", http.StatusNotFound)
 			return true
 		}
-		if err != nil { internal(w, err); return true }
+		if err != nil {
+			internal(w, err)
+			return true
+		}
 		path = fmt.Sprintf("profile/%d/%s", id, path)
 	}
 	fmt.Fprintf(w, landingPage, appTarget(path))
@@ -49,7 +54,9 @@ var inviteKey = regexp.MustCompile("^[A-Za-z0-9_-]{24}$")
 func appTarget(path string) string {
 	if strings.HasPrefix(path, "i/") {
 		key := strings.TrimPrefix(path, "i/")
-		if inviteKey.MatchString(key) { return "yechat://invite/" + key }
+		if inviteKey.MatchString(key) {
+			return "yechat://invite/" + key
+		}
 		return "yechat://server/" + strings.TrimPrefix(key, "~")
 	}
 	return "yechat://" + path
