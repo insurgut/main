@@ -482,10 +482,10 @@ index 0000000..f8bc47a
 +    }
 +}
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
-index ef8961f..7f70902 100644
+index ef8961f..14fc909 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
-@@ -1,7 +1,12 @@
+@@ -1,10 +1,16 @@
  package dev.kyralabs.pingogram.navigation
  
  import android.Manifest
@@ -498,7 +498,11 @@ index ef8961f..7f70902 100644
  import android.media.AudioAttributes
  import android.media.AudioManager
  import android.media.Ringtone
-@@ -21,6 +26,7 @@ import androidx.compose.material3.Text
++import android.media.MediaPlayer
+ import android.media.RingtoneManager
+ import android.media.ToneGenerator
+ import android.os.Build
+@@ -21,6 +27,7 @@ import androidx.compose.material3.Text
  import androidx.compose.material3.TextButton
  import androidx.compose.runtime.Composable
  import androidx.compose.runtime.CompositionLocalProvider
@@ -506,7 +510,7 @@ index ef8961f..7f70902 100644
  import androidx.compose.runtime.DisposableEffect
  import androidx.compose.runtime.LaunchedEffect
  import androidx.compose.runtime.getValue
-@@ -46,10 +52,10 @@ import dev.kyralabs.pingogram.core.domain.model.CallOutcome
+@@ -46,10 +53,10 @@ import dev.kyralabs.pingogram.core.domain.model.CallOutcome
  import dev.kyralabs.pingogram.core.tdlib.AuthState
  import dev.kyralabs.pingogram.core.tdlib.TdResult
  import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
@@ -519,7 +523,7 @@ index ef8961f..7f70902 100644
  import dev.kyralabs.pingogram.core.ui.component.LocalCallStarter
  import dev.kyralabs.pingogram.core.ui.component.LocalChatLauncher
  import dev.kyralabs.pingogram.feature.calls.AudioRoute
-@@ -60,6 +66,7 @@ import dev.kyralabs.pingogram.feature.calls.ui.CallScreen
+@@ -60,6 +67,7 @@ import dev.kyralabs.pingogram.feature.calls.ui.CallScreen
  import dev.kyralabs.pingogram.feature.calls.ui.CallStage
  import dev.kyralabs.pingogram.feature.calls.ui.CallUiState
  import kotlinx.collections.immutable.persistentListOf
@@ -527,7 +531,7 @@ index ef8961f..7f70902 100644
  import org.drinkless.tdlib.TdApi
  import kotlinx.coroutines.CancellationException
  import kotlinx.coroutines.delay
-@@ -69,6 +76,7 @@ import kotlinx.coroutines.launch
+@@ -69,6 +77,7 @@ import kotlinx.coroutines.launch
  
  @Composable
  internal fun YeChatCallHost(relay: MainRelayClient?, content: @Composable () -> Unit) {
@@ -535,7 +539,7 @@ index ef8961f..7f70902 100644
      if (relay == null) {
          CompositionLocalProvider(LocalCallStarter provides null, content = content)
          return
-@@ -84,14 +92,13 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -84,14 +93,13 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
      val lifecycle = LocalLifecycleOwner.current.lifecycle
      var foreground by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
      var current by remember { mutableStateOf<YeChatVoiceCall?>(null) }
@@ -551,7 +555,7 @@ index ef8961f..7f70902 100644
      val openChat = LocalChatLauncher.current
      var history by remember { mutableStateOf<YeChatCallHistory?>(null) }
      var callPerson by remember { mutableStateOf<CallPerson?>(null) }
-@@ -99,6 +106,10 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -99,6 +107,10 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
      var callConnectedAt by remember { mutableStateOf(0L) }
  
      LaunchedEffect(auth) {
@@ -562,7 +566,7 @@ index ef8961f..7f70902 100644
          history = null
          if (auth == AuthState.Ready) {
              val id = (relay.send(TdApi.GetMe()) as? TdResult.Success)?.value?.id
-@@ -133,7 +144,11 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -133,7 +145,11 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
          val id = call.id
          record(call, local = true)
          deniedCall = id
@@ -575,7 +579,7 @@ index ef8961f..7f70902 100644
          current = null
          scope.launch {
              // Local audio stops now. If the network is already down, still deliver hang-up for
-@@ -180,8 +195,6 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -180,8 +196,6 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                  Lifecycle.Event.ON_RESUME -> foreground = true
                  Lifecycle.Event.ON_STOP -> {
                      foreground = false
@@ -584,7 +588,7 @@ index ef8961f..7f70902 100644
                  }
                  else -> Unit
              }
-@@ -195,19 +208,41 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -195,19 +209,41 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
          if (keepScreenOn) callView.keepScreenOn = true
          onDispose { if (keepScreenOn) callView.keepScreenOn = prior }
      }
@@ -632,7 +636,7 @@ index ef8961f..7f70902 100644
                          begin(call)
                      } else {
                          current = call
-@@ -219,7 +254,6 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -219,7 +255,6 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
              } catch (_: UnsupportedOperationException) {
                  if (current == null) {
                      serverSupportsCalls = false
@@ -640,7 +644,7 @@ index ef8961f..7f70902 100644
                      delay(30_000)
                  } else {
                      // A reverse proxy's temporary 404 is not an authoritative call state.
-@@ -243,12 +277,10 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -243,12 +278,10 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                  scope.launch {
                      try {
                          val call = relay.startVoiceCall(userId)
@@ -657,7 +661,7 @@ index ef8961f..7f70902 100644
                          }
                      } catch (cancelled: CancellationException) {
                          throw cancelled
-@@ -273,12 +305,38 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -273,12 +306,38 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
          current?.let { call ->
              key(call.id) {
                  YeChatCallTones(ringing = call.state == "ringing", incoming = call.incoming)
@@ -701,7 +705,7 @@ index ef8961f..7f70902 100644
                  var elapsed by remember { mutableStateOf(0L) }
                  val person = callPerson ?: CallPerson(0, "@" + call.peer, null)
                  LaunchedEffect(call.id, call.peer) {
-@@ -288,33 +346,10 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -288,33 +347,10 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                  LaunchedEffect(call.id, connected) {
                      if (!connected) return@LaunchedEffect
                      while (isActive) {
@@ -736,7 +740,7 @@ index ef8961f..7f70902 100644
                  val accept: () -> Unit = {
                      if (!working && permissionAction == null) {
                          requireMicrophone {
-@@ -323,9 +358,12 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -323,9 +359,12 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                                  scope.launch {
                                      try {
                                          val accepted = relay.voiceCallAction(call.id, "accept")
@@ -751,7 +755,7 @@ index ef8961f..7f70902 100644
                                          } else {
                                              relay.voiceCallAction(call.id, "end")
                                          }
-@@ -355,7 +393,6 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -355,7 +394,6 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                              decorFitsSystemWindows = false,
                          ),
                      ) {
@@ -759,7 +763,7 @@ index ef8961f..7f70902 100644
                          CallScreen(
                              state = CallUiState.InCall(
                                  person = person,
-@@ -372,10 +409,8 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -372,10 +410,8 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                                  duration = elapsed.takeIf { connected }?.let(::formatYeChatCallDuration),
                                  isMuted = muted,
                                  supportsHold = false,
@@ -772,7 +776,7 @@ index ef8961f..7f70902 100644
                                  statusOverride = if (call.state == "queued" && call.position > 0) {
                                      stringResource(R.string.yechat_call_queue_position, call.position)
                                  } else {
-@@ -386,10 +421,18 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -386,10 +422,18 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                                  when (event) {
                                      CallEvent.Answer -> accept()
                                      CallEvent.HangUp -> end()
@@ -794,7 +798,7 @@ index ef8961f..7f70902 100644
                                      }
                                      else -> Unit
                                  }
-@@ -399,7 +442,7 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -399,7 +443,7 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                              onOpenSettings = {},
                              onMessage = { userId ->
                                  if (userId > 0 && openChat != null) {
@@ -803,9 +807,12 @@ index ef8961f..7f70902 100644
                                      openChat(userId)
                                  }
                              },
-@@ -425,20 +468,49 @@ private fun YeChatCallTones(ringing: Boolean, incoming: Boolean) {
+@@ -424,107 +468,74 @@ private fun YeChatCallTones(ringing: Boolean, incoming: Boolean) {
+     val context = LocalContext.current
      DisposableEffect(context, ringing, incoming) {
          var ringtone: Ringtone? = null
++        var customAudio:MediaPlayer?=null
++        var disposed=false
          var ringback: ToneGenerator? = null
 +        var vibrator: Vibrator? = null
          if (ringing) {
@@ -824,7 +831,7 @@ index ef8961f..7f70902 100644
 +                    else context.getSystemService(Vibrator::class.java)
 +                    if (device?.hasVibrator() == true) {
 +                        vibrator = device
-+                        val effect = VibrationEffect.createWaveform(longArrayOf(0, 600, 900), 0)
++                        val effect = VibrationEffect.createWaveform(YeChatCallSoundSettings.vibrationWaveform(settings.vibrationPattern), 0)
 +                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
 +                            device.vibrate(effect, android.os.VibrationAttributes.createForUsage(android.os.VibrationAttributes.USAGE_RINGTONE))
 +                        } else {
@@ -842,6 +849,18 @@ index ef8961f..7f70902 100644
 +                if (!incoming && selected == YeChatCallSoundSettings.DEFAULT) {
 +                    ringback = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 45)
 +                    ringback.startTone(ToneGenerator.TONE_SUP_RINGTONE, 45_000)
++                } else if(selected.startsWith(YeChatCallSoundSettings.DOCUMENT_PREFIX)){
++                    val uri=YeChatCallSoundSettings.uri(selected)?:return@runCatching
++                    val player=MediaPlayer()
++                    customAudio=player
++                    player.setAudioAttributes(AudioAttributes.Builder()
++                        .setUsage(if(incoming)AudioAttributes.USAGE_NOTIFICATION_RINGTONE else AudioAttributes.USAGE_VOICE_COMMUNICATION_SIGNALLING)
++                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
++                    player.setDataSource(context,uri)
++                    player.isLooping=true
++                    player.setOnPreparedListener{if(!disposed)runCatching{it.start()}}
++                    player.setOnErrorListener{_,_,_->true}
++                    player.prepareAsync()
 +                } else {
 +                    val uri = YeChatCallSoundSettings.uri(selected) ?: return@runCatching
 +                    ringtone = RingtoneManager.getRingtone(context, uri)
@@ -859,7 +878,9 @@ index ef8961f..7f70902 100644
                  }
              }
          }
-@@ -446,85 +518,7 @@ private fun YeChatCallTones(ringing: Boolean, incoming: Boolean) {
+         onDispose {
++            disposed=true
++            runCatching { customAudio?.release() }
              runCatching { ringtone?.stop() }
              runCatching { ringback?.stopTone() }
              runCatching { ringback?.release() }

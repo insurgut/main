@@ -191,10 +191,10 @@ index 0000000..b9c4b01
 +}
 diff --git a/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatCallSoundPrefs.kt b/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatCallSoundPrefs.kt
 new file mode 100644
-index 0000000..fcd23e3
+index 0000000..76ddad2
 --- /dev/null
 +++ b/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatCallSoundPrefs.kt
-@@ -0,0 +1,45 @@
+@@ -0,0 +1,58 @@
 +package dev.kyralabs.pingogram.core.ui.component
 +
 +import android.content.Context
@@ -205,14 +205,24 @@ index 0000000..fcd23e3
 +    val incoming: String = DEFAULT,
 +    val outgoing: String = DEFAULT,
 +    val vibrate: Boolean = true,
++    val vibrationPattern: String = DEFAULT,
 +) {
 +    companion object {
 +        const val DEFAULT = "default"
 +        const val SILENT = "silent"
++        const val DOCUMENT_PREFIX = "document:"
++        val vibrationPatterns = listOf(DEFAULT,"short","long","double")
++        fun validPattern(value:String):String = value.takeIf{it in vibrationPatterns}?:DEFAULT
++        fun vibrationWaveform(value:String):LongArray=when(validPattern(value)){
++            "short"->longArrayOf(0,250,750)
++            "long"->longArrayOf(0,1200,900)
++            "double"->longArrayOf(0,200,180,200,950)
++            else->longArrayOf(0,600,900)
++        }
 +        fun uri(value: String): Uri? = when (value) {
 +            SILENT -> null
 +            DEFAULT -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-+            else -> Uri.parse(value)
++            else -> Uri.parse(value.removePrefix(DOCUMENT_PREFIX))
 +        }
 +    }
 +}
@@ -222,6 +232,7 @@ index 0000000..fcd23e3
 +    private const val INCOMING = "incoming"
 +    private const val OUTGOING = "outgoing"
 +    private const val VIBRATE = "vibrate"
++    private const val VIBRATION_PATTERN = "vibration_pattern"
 +
 +    fun read(context: Context): YeChatCallSoundSettings {
 +        val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
@@ -229,6 +240,7 @@ index 0000000..fcd23e3
 +            prefs.getString(INCOMING, YeChatCallSoundSettings.DEFAULT) ?: YeChatCallSoundSettings.DEFAULT,
 +            prefs.getString(OUTGOING, YeChatCallSoundSettings.DEFAULT) ?: YeChatCallSoundSettings.DEFAULT,
 +            prefs.getBoolean(VIBRATE, true),
++            YeChatCallSoundSettings.validPattern(prefs.getString(VIBRATION_PATTERN,YeChatCallSoundSettings.DEFAULT)?:YeChatCallSoundSettings.DEFAULT),
 +        )
 +    }
 +
@@ -237,7 +249,47 @@ index 0000000..fcd23e3
 +            .putString(INCOMING, settings.incoming)
 +            .putString(OUTGOING, settings.outgoing)
 +            .putBoolean(VIBRATE, settings.vibrate)
++            .putString(VIBRATION_PATTERN,YeChatCallSoundSettings.validPattern(settings.vibrationPattern))
 +            .apply()
++    }
++}
+diff --git a/core/ui/src/test/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatCallSoundPrefsTest.kt b/core/ui/src/test/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatCallSoundPrefsTest.kt
+new file mode 100644
+index 0000000..99bfdbf
+--- /dev/null
++++ b/core/ui/src/test/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatCallSoundPrefsTest.kt
+@@ -0,0 +1,33 @@
++package dev.kyralabs.pingogram.core.ui.component
++
++import org.junit.Assert.*
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.RuntimeEnvironment
++
++@RunWith(RobolectricTestRunner::class)
++class YeChatCallSoundPrefsTest {
++    @Test fun vibrationPatternsAreValidAndDistinct(){
++        val patterns=YeChatCallSoundSettings.vibrationPatterns
++        assertEquals(4,patterns.size)
++        assertEquals(4,patterns.map{YeChatCallSoundSettings.vibrationWaveform(it).toList()}.distinct().size)
++        patterns.forEach{pattern->
++            val waveform=YeChatCallSoundSettings.vibrationWaveform(pattern)
++            assertEquals(0L,waveform.first())
++            assertTrue(waveform.drop(1).all{it>0})
++        }
++        assertArrayEquals(YeChatCallSoundSettings.vibrationWaveform("default"),YeChatCallSoundSettings.vibrationWaveform("unknown"))
++    }
++    @Test fun soundAndVibrationPreferencesPersistWithoutBreakingDefault(){
++        val context=RuntimeEnvironment.getApplication()
++        val document=YeChatCallSoundSettings.DOCUMENT_PREFIX+"content://example/audio/12"
++        val chosen=YeChatCallSoundSettings(document,YeChatCallSoundSettings.SILENT,true,"double")
++        YeChatCallSoundPrefs.save(context,chosen)
++        assertEquals(chosen,YeChatCallSoundPrefs.read(context))
++        assertEquals("content://example/audio/12",YeChatCallSoundSettings.uri(document).toString())
++        assertNull(YeChatCallSoundSettings.uri(YeChatCallSoundSettings.SILENT))
++        YeChatCallSoundPrefs.save(context,chosen.copy(vibrationPattern="invalid"))
++        assertEquals("default",YeChatCallSoundPrefs.read(context).vibrationPattern)
 +    }
 +}
 diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/NotificationSettingsScreen.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/NotificationSettingsScreen.kt
@@ -254,27 +306,33 @@ index c1704bd..4e6c632 100644
              contactJoined = state.contactJoined,
 diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/YeChatCallSoundGroup.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/YeChatCallSoundGroup.kt
 new file mode 100644
-index 0000000..5372c6e
+index 0000000..0327156
 --- /dev/null
 +++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/YeChatCallSoundGroup.kt
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,160 @@
 +package dev.kyralabs.pingogram.feature.settings.ui
 +
 +import android.app.Activity
 +import android.content.Intent
 +import android.media.RingtoneManager
 +import android.net.Uri
++import android.provider.OpenableColumns
 +import androidx.activity.compose.rememberLauncherForActivityResult
 +import androidx.activity.result.contract.ActivityResultContracts
-+import androidx.compose.material3.Text
-+import androidx.compose.runtime.Composable
-+import androidx.compose.runtime.getValue
-+import androidx.compose.runtime.mutableStateOf
-+import androidx.compose.runtime.remember
-+import androidx.compose.runtime.setValue
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.*
++import androidx.compose.material3.*
++import androidx.compose.runtime.*
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
 +import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.res.painterResource
 +import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.semantics.Role
++import androidx.compose.ui.unit.dp
 +import androidx.core.content.IntentCompat
++import dev.kyralabs.pingogram.core.ui.R as UiR
 +import dev.kyralabs.pingogram.core.ui.component.YeChatCallSoundPrefs
 +import dev.kyralabs.pingogram.core.ui.component.YeChatCallSoundSettings
 +import dev.kyralabs.pingogram.feature.settings.R
@@ -283,10 +341,35 @@ index 0000000..5372c6e
 +internal fun YeChatCallSoundGroup() {
 +    val context = LocalContext.current
 +    var state by remember { mutableStateOf(YeChatCallSoundPrefs.read(context)) }
-+    var selectingIncoming by remember { mutableStateOf(true) }
++    var selectingIncoming by rememberSaveable { mutableStateOf(true) }
++    var patternExpanded by rememberSaveable { mutableStateOf(false) }
++    var fileError by remember { mutableStateOf(false) }
 +    fun save(next: YeChatCallSoundSettings) {
 +        state = next
 +        YeChatCallSoundPrefs.save(context, next)
++    }
++    fun setTone(value:String){
++        val old=if(selectingIncoming)state.incoming else state.outgoing
++        val next=if(selectingIncoming)state.copy(incoming=value) else state.copy(outgoing=value)
++        save(next)
++        if(old.startsWith(YeChatCallSoundSettings.DOCUMENT_PREFIX)&&old!=next.incoming&&old!=next.outgoing){
++            runCatching{context.contentResolver.releasePersistableUriPermission(
++                Uri.parse(old.removePrefix(YeChatCallSoundSettings.DOCUMENT_PREFIX)),Intent.FLAG_GRANT_READ_URI_PERMISSION)}
++        }
++    }
++    val audioFile=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()){uri->
++        if(uri!=null){
++            val granted=runCatching{
++                context.contentResolver.takePersistableUriPermission(uri,Intent.FLAG_GRANT_READ_URI_PERMISSION)
++            }.isSuccess
++            fileError=!granted
++            if(granted)setTone(YeChatCallSoundSettings.DOCUMENT_PREFIX+uri)
++        }
++    }
++    fun chooseFile(incoming:Boolean){
++        selectingIncoming=incoming
++        fileError=false
++        if(runCatching{audioFile.launch(arrayOf("audio/*"))}.isFailure)fileError=true
 +    }
 +    val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
 +        if (result.resultCode == Activity.RESULT_OK) {
@@ -298,32 +381,51 @@ index 0000000..5372c6e
 +                RingtoneManager.isDefault(uri) -> YeChatCallSoundSettings.DEFAULT
 +                else -> uri.toString()
 +            }
-+            save(if (selectingIncoming) state.copy(incoming = value) else state.copy(outgoing = value))
++            setTone(value)
 +        }
 +    }
 +    fun pick(incoming: Boolean) {
 +        selectingIncoming = incoming
++        fileError=false
 +        val current = if (incoming) state.incoming else state.outgoing
++        val existing=if(current.startsWith(YeChatCallSoundSettings.DOCUMENT_PREFIX))null else YeChatCallSoundSettings.uri(current)
 +        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER)
 +            .putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_RINGTONE)
-+            .putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, YeChatCallSoundSettings.uri(current))
++            .putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, existing)
 +            .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
 +            .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
-+        runCatching { picker.launch(intent) }
++        if(runCatching { picker.launch(intent) }.isFailure)chooseFile(incoming)
 +    }
-+    @Composable fun label(value: String): String = when (value) {
-+        YeChatCallSoundSettings.DEFAULT -> stringResource(R.string.yechat_call_tone_default)
-+        YeChatCallSoundSettings.SILENT -> stringResource(R.string.yechat_call_tone_silent)
++    @Composable fun label(value: String,incoming:Boolean): String = when {
++        value==YeChatCallSoundSettings.DEFAULT -> stringResource(if(incoming)R.string.yechat_call_tone_default else R.string.yechat_call_ringback_default)
++        value==YeChatCallSoundSettings.SILENT -> stringResource(R.string.yechat_call_tone_silent)
++        value.startsWith(YeChatCallSoundSettings.DOCUMENT_PREFIX)->remember(value){
++            runCatching{
++                val uri=Uri.parse(value.removePrefix(YeChatCallSoundSettings.DOCUMENT_PREFIX))
++                context.contentResolver.query(uri,arrayOf(OpenableColumns.DISPLAY_NAME),null,null,null)?.use{row->
++                    if(row.moveToFirst())row.getString(0) else null
++                }
++            }.getOrNull()
++        }?:stringResource(R.string.yechat_call_tone_custom)
 +        else -> remember(value) {
 +            runCatching { RingtoneManager.getRingtone(context, Uri.parse(value))?.getTitle(context) }.getOrNull()
 +        } ?: stringResource(R.string.yechat_call_tone_custom)
 +    }
++    @Composable fun patternLabel(value:String)=stringResource(when(value){
++        "short"->R.string.yechat_call_vibration_short
++        "long"->R.string.yechat_call_vibration_long
++        "double"->R.string.yechat_call_vibration_double
++        else->R.string.yechat_call_tone_default
++    })
 +    SettingsGroup(title = stringResource(R.string.yechat_call_sound_group)) {
 +        item(key = "incoming_call_tone") { shapes ->
 +            SettingsRow(
 +                title = stringResource(R.string.yechat_call_incoming_tone),
 +                shapes = shapes,
-+                supportingContent = { Text(label(state.incoming)) },
++                supportingContent = { Text(label(state.incoming,true)) },
++                trailingContent={IconButton(onClick={chooseFile(true)}){
++                    Icon(painterResource(UiR.drawable.ic_folder),stringResource(R.string.yechat_call_audio_file))
++                }},
 +                onClick = { pick(true) },
 +            )
 +        }
@@ -331,7 +433,10 @@ index 0000000..5372c6e
 +            SettingsRow(
 +                title = stringResource(R.string.yechat_call_outgoing_tone),
 +                shapes = shapes,
-+                supportingContent = { Text(label(state.outgoing)) },
++                supportingContent = { Text(label(state.outgoing,false)) },
++                trailingContent={IconButton(onClick={chooseFile(false)}){
++                    Icon(painterResource(UiR.drawable.ic_folder),stringResource(R.string.yechat_call_audio_file))
++                }},
 +                onClick = { pick(false) },
 +            )
 +        }
@@ -341,13 +446,32 @@ index 0000000..5372c6e
 +                summary = stringResource(R.string.yechat_call_vibration_summary),
 +                checked = state.vibrate,
 +                shapes = shapes,
-+                onCheckedChange = { save(state.copy(vibrate = it)) },
++                onCheckedChange = { save(state.copy(vibrate = it));if(!it)patternExpanded=false },
 +            )
++        }
++        item(key="call_vibration_pattern"){shapes->
++            Column{
++                SettingsRow(title=stringResource(R.string.yechat_call_vibration_pattern),shapes=shapes,
++                    supportingContent={Text(patternLabel(state.vibrationPattern))},enabled=state.vibrate,
++                    onClick={patternExpanded=!patternExpanded})
++                if(patternExpanded&&state.vibrate)YeChatCallSoundSettings.vibrationPatterns.forEach{pattern->
++                    Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(role=Role.RadioButton){
++                        save(state.copy(vibrationPattern=pattern));patternExpanded=false
++                    }.padding(horizontal=16.dp),verticalAlignment=Alignment.CenterVertically){
++                        RadioButton(selected=state.vibrationPattern==pattern,onClick=null)
++                        Spacer(Modifier.width(10.dp));Text(patternLabel(pattern))
++                    }
++                }
++            }
++        }
++        if(fileError)item(key="call_audio_file_error"){shapes->
++            SettingsRow(title=stringResource(R.string.yechat_call_audio_file_error),shapes=shapes,
++                onClick={fileError=false})
 +        }
 +    }
 +}
 diff --git a/feature/settings/src/main/res/values-ru/strings.xml b/feature/settings/src/main/res/values-ru/strings.xml
-index 253c994..3220087 100644
+index 253c994..cf5971b 100644
 --- a/feature/settings/src/main/res/values-ru/strings.xml
 +++ b/feature/settings/src/main/res/values-ru/strings.xml
 @@ -61,9 +61,9 @@
@@ -363,7 +487,7 @@ index 253c994..3220087 100644
      <string name="settings_chat_text_size">Размер текста сообщений</string>
      <string name="settings_chat_bubble_corners">Углы пузырей</string>
      <string name="settings_chat_corners_medium">Слегка скруглённые</string>
-@@ -1664,4 +1664,12 @@
+@@ -1664,4 +1664,19 @@
          <item quantity="many">Проверьте, какие данные профиля видны другим. (%1$d)</item>
          <item quantity="other">Проверьте, какие данные профиля видны другим. (%1$d)</item>
      </plurals>
@@ -375,9 +499,16 @@ index 253c994..3220087 100644
 +    <string name="yechat_call_tone_silent">Без звука</string>
 +    <string name="yechat_call_tone_custom">Своя мелодия</string>
 +    <string name="yechat_call_vibration_summary">Учитывает звуковой режим и «Не беспокоить».</string>
++    <string name="yechat_call_ringback_default">Обычные гудки</string>
++    <string name="yechat_call_audio_file">Выбрать свой аудиофайл</string>
++    <string name="yechat_call_audio_file_error">Не удалось получить доступ к аудиофайлу.</string>
++    <string name="yechat_call_vibration_pattern">Рисунок вибрации</string>
++    <string name="yechat_call_vibration_short">Короткий</string>
++    <string name="yechat_call_vibration_long">Длинный</string>
++    <string name="yechat_call_vibration_double">Двойной</string>
  </resources>
 diff --git a/feature/settings/src/main/res/values/strings.xml b/feature/settings/src/main/res/values/strings.xml
-index 2ba8474..3602b81 100644
+index 2ba8474..ea5f768 100644
 --- a/feature/settings/src/main/res/values/strings.xml
 +++ b/feature/settings/src/main/res/values/strings.xml
 @@ -105,9 +105,9 @@
@@ -393,7 +524,7 @@ index 2ba8474..3602b81 100644
      <string name="settings_chat_text_size">Message text size</string>
      <string name="settings_chat_bubble_corners">Bubble corners</string>
      <!-- How round message bubbles are, from least to most: the steps of a slider -->
-@@ -2050,4 +2050,12 @@
+@@ -2050,4 +2050,19 @@
      <string name="backup_restored_other_account">Restored. Another account\'s data stays in the backup.</string>
      <string name="backup_restore_newer">This backup is from a newer yeчат. Update the app to restore it.</string>
      <string name="backup_restore_not_backup">This file isn\'t a yeчат backup, or it\'s damaged.</string>
@@ -405,4 +536,11 @@ index 2ba8474..3602b81 100644
 +    <string name="yechat_call_tone_silent">Silent</string>
 +    <string name="yechat_call_tone_custom">Custom ringtone</string>
 +    <string name="yechat_call_vibration_summary">Respects the phone’s sound and Do Not Disturb modes.</string>
++    <string name="yechat_call_ringback_default">Standard ringback</string>
++    <string name="yechat_call_audio_file">Choose your own audio file</string>
++    <string name="yechat_call_audio_file_error">Could not access the audio file.</string>
++    <string name="yechat_call_vibration_pattern">Vibration pattern</string>
++    <string name="yechat_call_vibration_short">Short</string>
++    <string name="yechat_call_vibration_long">Long</string>
++    <string name="yechat_call_vibration_double">Double</string>
  </resources>
