@@ -1452,6 +1452,18 @@ index f6912fe..001c4cf 100644
 +        assertNull(YeChatProfileLinks.parse("yechat://profile/100000000/ada"))
 +    }
  }
+diff --git a/core/tdlib/build.gradle.kts b/core/tdlib/build.gradle.kts
+index a19af41..8968e54 100644
+--- a/core/tdlib/build.gradle.kts
++++ b/core/tdlib/build.gradle.kts
+@@ -15,6 +15,7 @@ dependencies {
+ 
+     testImplementation(projects.core.testing)
+     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
++    testImplementation("org.json:json:20250107")
+     testImplementation(libs.kotlinx.coroutines.test)
+     testImplementation(libs.turbine)
+ }
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
 index f04b024..58220f3 100644
 --- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt

@@ -1219,10 +1219,10 @@ index 0000000..0e97b6f
 +}
 diff --git a/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionDrawerTest.kt b/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionDrawerTest.kt
 new file mode 100644
-index 0000000..beee983
+index 0000000..b0442b2
 --- /dev/null
 +++ b/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionDrawerTest.kt
-@@ -0,0 +1,62 @@
+@@ -0,0 +1,63 @@
 +package dev.kyralabs.pingogram.feature.chat.ui
 +
 +import androidx.activity.ComponentActivity
@@ -1271,8 +1271,9 @@ index 0000000..beee983
 +                }
 +            }
 +        }
-+        assertEquals(composeRule.onNodeWithTag("server-shell").getBoundsInRoot().width,
-+            composeRule.onNodeWithTag("full-conversation").getBoundsInRoot().width)
++        val shell=composeRule.onNodeWithTag("server-shell").getBoundsInRoot()
++        val conversation=composeRule.onNodeWithTag("full-conversation").getBoundsInRoot()
++        assertEquals(shell.right-shell.left,conversation.right-conversation.left)
 +        composeRule.onNodeWithTag("server-topic-2").assertIsNotDisplayed()
 +        composeRule.onNodeWithTag("all-topics").assertIsDisplayed().performClick()
 +        composeRule.onNodeWithTag("server-topic-2").assertIsDisplayed().performClick()

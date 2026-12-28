@@ -41,13 +41,28 @@ jobs:
           test -x "$sdkmanager_path"
           export PATH="$(dirname "$sdkmanager_path"):$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
           "$sdkmanager_path" --install "system-images;android-35;google_apis;x86_64" "platform-tools" "emulator"
-          printf 'no\n' | avdmanager create avd --force --name yechat-smoke --package "system-images;android-35;google_apis;x86_64"
+          export ANDROID_USER_HOME="$RUNNER_TEMP/yechat-android-home"
+          export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
+          printf 'no\n' | avdmanager create avd --force --name yechat-smoke --path "$ANDROID_AVD_HOME/yechat-smoke.avd" --package "system-images;android-35;google_apis;x86_64"
+          test -f "$ANDROID_AVD_HOME/yechat-smoke.avd/config.ini"
+          if ! test -f "$ANDROID_AVD_HOME/yechat-smoke.ini"; then
+            printf 'avd.ini.encoding=UTF-8\npath=%s/yechat-smoke.avd\ntarget=android-35\n' "$ANDROID_AVD_HOME" > "$ANDROID_AVD_HOME/yechat-smoke.ini"
+          fi
+          emulator -list-avds | grep -Fx yechat-smoke
           accel=()
           if test -c /dev/kvm && ! test -w /dev/kvm; then sudo chmod a+rw /dev/kvm; fi
           if ! test -r /dev/kvm || ! test -w /dev/kvm; then accel=(-accel off); fi
           emulator -avd yechat-smoke -no-window -no-audio -no-snapshot -no-boot-anim -gpu swiftshader_indirect "${accel[@]}" > emulator.log 2>&1 &
-          trap 'adb emu kill || true' EXIT
-          timeout 420 adb wait-for-device
+          emulator_pid=$!
+          trap 'adb emu kill || true; kill "$emulator_pid" 2>/dev/null || true' EXIT
+          for i in $(seq 1 90); do
+            kill -0 "$emulator_pid" 2>/dev/null || { cat emulator.log; exit 1; }
+            adb devices | grep -q '^emulator-' && break
+            sleep 3
+          done
+          timeout 60 adb wait-for-device
           for i in $(seq 1 120); do
             test "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 && break
             sleep 3
