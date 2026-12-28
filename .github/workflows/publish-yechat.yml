@@ -2,7 +2,7 @@ name: Publish verified yeчат APK
 on:
   push:
     branches: [build/overnight-yechat-0718]
-    paths: ['release/current.json']
+    paths: ['release/current.json', '.github/workflows/publish-yechat.yml']
 permissions:
   contents: write
   actions: read
@@ -10,7 +10,16 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Download exact release descriptor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/zipball/${{ github.sha }}" -o descriptor.zip
+          mkdir unpacked release
+          unzip -q descriptor.zip -d unpacked
+          cp unpacked/*/release/current.json release/current.json
       - name: Validate release, download tested artifact, publish APK
         env:
           GH_TOKEN: ${{ github.token }}

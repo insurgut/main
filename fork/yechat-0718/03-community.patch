@@ -642,6 +642,193 @@ index 57fd9be..e8cca14 100644
              switches = if (!member.banned) permissionLabels.map { (key, label) ->
                  RightSwitch(key, label, key in flags,
                      canSave && !busy && (owner || (key in mine && key !in ownerOnlyDelegation)))
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
+index a586c93..01fb08c 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
+@@ -11,6 +11,19 @@ import dev.kyralabs.pingogram.core.navigation.YechatServersRoute
+ import androidx.activity.compose.BackHandler
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.padding
++import androidx.compose.material3.DropdownMenu
++import androidx.compose.material3.DropdownMenuItem
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.CircularProgressIndicator
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.res.painterResource
++import dev.kyralabs.pingogram.core.ui.R as UiR
++import dev.kyralabs.pingogram.feature.settings.ui.SettingsPageFrame
++import dev.kyralabs.pingogram.feature.chat.ui.DiscussionChannelList
+ import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.material3.AlertDialog
+@@ -52,7 +65,6 @@ import dev.kyralabs.pingogram.feature.chat.ui.composer.ComposerUiState
+ import dev.kyralabs.pingogram.feature.chat.ui.topics.ForumTopicsEvent
+ import dev.kyralabs.pingogram.feature.chat.ui.topics.ForumTopicsUiState
+ import dev.kyralabs.pingogram.feature.chat.ui.topics.TopicEditorUiState
+-import dev.kyralabs.pingogram.feature.chat.ui.topics.TopicEvent
+ import dev.kyralabs.pingogram.feature.chat.ui.topics.TopicIcon
+ import dev.kyralabs.pingogram.feature.chat.ui.topics.TopicManagementUiState
+ import dev.kyralabs.pingogram.feature.chat.ui.topics.TopicRow
+@@ -74,7 +86,7 @@ import org.json.JSONObject
+ private enum class SpaceForm { Create, Join, Search, Admin, Channel, Thread, NoticeRecipient }
+ private data class SpaceDraft(val id: Long, val topic: Long, val body: String, val nonce: String)
+ private data class SpaceNav(val id: Long? = null, val topic: Long? = null, val title: String = "Серверы")
+-private data class SpaceTopic(val id: Long, val title: String, val announcement: Boolean = false, val tag: String = "", val kind:String="text", val parent:Long=0L)
++private data class SpaceTopic(val id: Long, val title: String, val announcement: Boolean = false, val tag: String = "", val kind:String="text", val parent:Long=0L, val isPrivate:Boolean=false)
+ private data class SpacePost(val id: Long, val user: String, val body: String, val created: Long,
+     val noticeSeconds: Int? = null) {
+     override fun toString() = "SpacePost"
+@@ -201,11 +213,10 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                         }
+                         // Clear plaintext notice data from the independently retained message page.
+                         fresh.remove("notices")
+-                        channelIndex = listOf(SpaceTopic(0L, "Объявления", true)) + fresh.rows("topics").map {
++                        channelIndex = listOf(SpaceTopic(0L, "Объявления", true, kind="announcement")) + fresh.rows("topics").map {
+                             val kind=it.optString("kind","text")
+-                            val label=(if(it.optBoolean("private"))"Закрытый · " else "")+
+-                                when(kind){"voice"->"Голос · ";"forum"->"Форум · ";else->""}+it.getString("title")
+-                            SpaceTopic(it.getLong("id"),label,tag=it.optString("tag"),kind=kind,parent=it.optLong("parent"))
++                            SpaceTopic(it.getLong("id"),it.getString("title"),tag=it.optString("tag"),
++                                kind=kind,parent=it.optLong("parent"),isPrivate=it.optBoolean("private"))
+                         }
+                         serverTitle = fresh.getJSONObject("space").getString("title")
+                         detail = fresh
+@@ -360,20 +371,45 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+             ForumRoom(focused.title,detail?.rows("topics").orEmpty().filter{it.optLong("parent")==topic},
+                 if("create_topics" in detail?.optJSONObject("permissions").discussionFlags()) ({form=SpaceForm.Thread}) else null,
+                 ::selectChannel,::back)
++        } else if (topic == null && id != null) {
++            var menuOpen by remember(id){mutableStateOf(false)}
++            val canCreate=detail!=null&&!busy&&"create_topics" in detail?.optJSONObject("permissions").discussionFlags()
++            val channels=remember(channelIndex){channelIndex.filter{it.parent==0L}.map{it.channel()}}
++            SettingsPageFrame(info?.optString("title")?.takeIf{it.isNotBlank()}?:selected.title,::back,
++                snackbarHostState=snackbar,actions={
++                    Box{
++                        IconButton(onClick={menuOpen=true},enabled=!busy&&detail!=null){Icon(painterResource(UiR.drawable.ic_more_vert),"Управление сервером")}
++                        DropdownMenu(expanded=menuOpen,onDismissRequest={menuOpen=false}){
++                            DropdownMenuItem(text={Text("О сервере")},onClick={menuOpen=false;openInfo=true})
++                            DropdownMenuItem(text={Text("Управление")},onClick={menuOpen=false;form=SpaceForm.Admin})
++                            if(canCreate)DropdownMenuItem(text={Text("Создать канал")},onClick={menuOpen=false;form=SpaceForm.Channel})
++                        }
++                    }
++                }){padding->
++                if(failed||detail==null){
++                    Box(Modifier.fillMaxSize().padding(padding),contentAlignment=Alignment.Center){
++                        if(failed)Column(horizontalAlignment=Alignment.CenterHorizontally){
++                            Text("Не удалось загрузить сервер.")
++                            TextButton(onClick={refresh++}){Text("Повторить")}
++                        }else CircularProgressIndicator()
++                    }
++                }else DiscussionChannelList(serverTitle,channels,current=null,
++                    select={key->if(!busy)channelIndex.firstOrNull{it.id==key}?.let{selectChannel(it.id,it.title)}},
++                    modifier=Modifier.padding(padding))
++            }
+         } else if (topic == null) {
+-            val payload = if (id == null) list else detail
+-            val rows = remember(payload, id) {
+-                if (id == null) payload?.rows("spaces").orEmpty().map {
++            val payload = list
++            val rows = remember(payload) {
++                payload?.rows("spaces").orEmpty().map {
+                     SpaceTopic(it.getLong("id"), it.getString("title"), tag = it.optString("tag"))
+-                } else channelIndex.filter{it.parent==0L}
++                }
+             }
+             // Stable keys keep the original forum list's item animations and click targets correct after polling.
+-            val ids = remember(id) { mutableMapOf<Long, Int>() }
++            val ids = remember { mutableMapOf<Long, Int>() }
+             val mapped = remember(rows, ids) {
+                 rows.associateBy { row -> ids.getOrPut(row.id) { ids.size + 1 } }
+             }
+-            val header = discussionHeader(id, info?.optString("title") ?: selected.title,
+-                if (id == null) null else "Обсуждения")
++            val header = discussionHeader(null, selected.title, null)
+             DiscussionTopicsSurface(
+                 state = ForumTopicsUiState(
+                     header = header,
+@@ -383,52 +419,27 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                         rows.isEmpty() -> TopicsContent.Empty
+                         else -> TopicsContent.Content(mapped.map { (key, row) -> mapDiscussionTopic(key, row) }.toImmutableList(), true)
+                     },
+-                    canCreate = id != null && payload != null && !busy &&
+-                        "create_topics" in payload.optJSONObject("permissions").discussionFlags(),
++                    canCreate = false,
+                     management = TopicManagementUiState(editor = editor),
+                 ),
+                 snackbar = snackbar,
+-                onManageServer = if (id == null) null else ({ if (!busy) form = SpaceForm.Admin }),
+-                shortcuts = if (id == null && relay != null) ({
++                onManageServer = null,
++                shortcuts = if (relay != null) ({
+                     DiscussionShortcuts({ input = ""; form = SpaceForm.Join }, !busy)
+                 }) else null,
+                 onEvent = { if (it == ForumTopicsEvent.Retry) refresh++ },
+-                onTopicEvent = { event ->
+-                    if (id != null && !busy) when (event) {
+-                        TopicEvent.NewTopic -> form = SpaceForm.Channel
+-                        TopicEvent.DismissEditor -> editor = null
+-                        is TopicEvent.NameChanged -> editor = editor?.copy(name = event.name.take(80), error = null)
+-                        is TopicEvent.ColorPicked -> editor = editor?.copy(color = event.color)
+-                        TopicEvent.Save -> {
+-                            val name = editor?.name?.trim().orEmpty()
+-                            if (name.isNotBlank()) run {
+-                                editor = editor?.copy(isSaving = true)
+-                                try {
+-                                    val payload = JSONObject().put("action", "topic").put("title", name)
+-                                    val created = checkNotNull(relay).discussionRequest("POST", id, body = payload)
+-                                    editor = null
+-                                    nav = SpaceNav(id, created.getLong("id"), name)
+-                                } catch (cancelled: CancellationException) {
+-                                    throw cancelled
+-                                } catch (_: Exception) {
+-                                    editor = editor?.copy(isSaving = false, error = DomainError.Network)
+-                                }
+-                            }
+-                        }
+-                        else -> Unit
+-                    }
+-                },
++                onTopicEvent = {},
+                 onOpenTopic = { topicId ->
+                     if (!busy) mapped[topicId]?.let { row ->
+-                        nav = if (id == null) SpaceNav(row.id, title = row.title) else SpaceNav(id, row.id, row.title)
++                        nav = SpaceNav(row.id, title = row.title)
+                     }
+                 },
+                 onBack = ::back,
+                 onOpenInfo = { if (!busy) openInfo = true },
+-                onFindSpace = if (id == null && relay != null && !busy) {
++                onFindSpace = if (relay != null && !busy) {
+                     { lookupSlug = null; form = SpaceForm.Search }
+                 } else null,
+-                onCreateSpace = if (id == null && relay != null && !busy) {
++                onCreateSpace = if (relay != null && !busy) {
+                     { input = ""; form = SpaceForm.Create }
+                 } else null,
+             )
+@@ -458,7 +469,7 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+             val target = noticeTarget
+             val activeComposer = if (target != null) noticeComposer else composer
+             val channels = remember(channelIndex) { channelIndex.map {
+-                DiscussionChannel(it.id, it.title, it.tag, it.badge())
++                it.channel()
+             } }
+             val changeAllowed = !busy && target == null && detail != null
+             DiscussionChannels(
+@@ -598,6 +609,8 @@ private fun discussionHeader(id: Long?, title: String, status: String?) = ChatHe
+     opensChatInfo = true,
+ )
+ 
++private fun SpaceTopic.channel() = DiscussionChannel(id,title,tag,badge(),kind,isPrivate,parent)
++
+ private fun SpaceTopic.badge() = TopicIcon(
+     color = TopicColor.entries[Math.floorMod(if (tag.isBlank()) id.hashCode() else tag.hashCode(), TopicColor.entries.size)],
+     isGeneral = announcement,
 diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/ChannelTreeTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/ChannelTreeTest.kt
 index 5696eaa..d2bd6f6 100644
 --- a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/ChannelTreeTest.kt
@@ -656,3 +843,219 @@ index 5696eaa..d2bd6f6 100644
 +        assertEquals(tree,tree.move(Placement(123,"A"),b,false))
 +    }
  }
+diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannels.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannels.kt
+index 8051ac2..b36b1f4 100644
+--- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannels.kt
++++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannels.kt
+@@ -2,6 +2,12 @@ package dev.kyralabs.pingogram.feature.chat.ui
+ 
+ import androidx.activity.compose.BackHandler
+ import androidx.compose.foundation.layout.*
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.background
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.ui.semantics.Role
++import androidx.compose.ui.semantics.selected
++import androidx.compose.ui.semantics.semantics
+ import androidx.compose.foundation.lazy.LazyColumn
+ import androidx.compose.foundation.lazy.items
+ import androidx.compose.foundation.lazy.rememberLazyListState
+@@ -19,10 +25,34 @@ import androidx.compose.ui.unit.dp
+ import dev.kyralabs.pingogram.core.ui.R as UiR
+ import dev.kyralabs.pingogram.feature.chat.ui.saved.LocalConversationTabs
+ import dev.kyralabs.pingogram.feature.chat.ui.topics.TopicIcon
+-import dev.kyralabs.pingogram.feature.chat.ui.topics.TopicIconBadge
+ import kotlinx.coroutines.launch
+ 
+-data class DiscussionChannel(val id: Long, val name: String, val tag: String, val icon: TopicIcon)
++data class DiscussionChannel(
++    val id:Long,val name:String,val tag:String,val icon:TopicIcon,
++    val kind:String="text",val isPrivate:Boolean=false,val parent:Long=0L,
++)
++
++internal data class DiscussionChannelSection(val key:String,val label:String,val channels:List<DiscussionChannel>)
++
++internal fun groupDiscussionChannels(channels:List<DiscussionChannel>,filter:String):List<DiscussionChannelSection>{
++    val lookup=channels.associateBy{it.id}
++    val query=filter.trim().removePrefix("#")
++    val grouped=linkedMapOf<String,Pair<String,MutableList<DiscussionChannel>>>()
++    for(channel in channels){
++        val key=if(channel.parent>0)"forum:${channel.parent}" else "category:${channel.tag.trim()}"
++        val label=if(channel.parent>0)"Обсуждения · "+(lookup[channel.parent]?.name?:"Форум") else channel.tag.trim().ifEmpty{"Каналы"}
++        if(!channel.name.contains(query,true)&&!label.contains(query,true)&&!channel.tag.contains(query,true))continue
++        grouped.getOrPut(key){label to mutableListOf()}.second.add(channel)
++    }
++    return grouped.map{(key,value)->DiscussionChannelSection(key,value.first,value.second)}
++}
++
++private fun discussionChannelIcon(channel:DiscussionChannel):Int=when(channel.kind){
++    "voice"->UiR.drawable.ic_mic
++    "forum"->UiR.drawable.ic_group
++    "announcement"->UiR.drawable.ic_chat_filled
++    else->UiR.drawable.ic_tag
++}
+ 
+ @Composable
+ private fun ChannelAction(label: String, icon: Int, onClick: () -> Unit) {
+@@ -34,51 +64,66 @@ private fun ChannelAction(label: String, icon: Int, onClick: () -> Unit) {
+ }
+ 
+ @Composable
+-private fun ChannelDirectory(
+-    server: String, channels: List<DiscussionChannel>, current: Long,
+-    select: (Long) -> Unit, info: () -> Unit, manage: (() -> Unit)?, create: (() -> Unit)?,
++fun DiscussionChannelList(
++    server:String,channels:List<DiscussionChannel>,current:Long?,
++    select:(Long)->Unit,info:(()->Unit)?=null,manage:(()->Unit)?=null,create:(()->Unit)?=null,
++    modifier:Modifier=Modifier,
+ ) {
+-    var filter by remember { mutableStateOf("") }
+-    val sections = remember(channels, filter) {
+-        val key = filter.trim().removePrefix("#")
+-        channels.filter { it.name.contains(key,true) || it.tag.contains(key,true) }
+-            .groupBy { it.tag.trim() }
+-    }
+-    Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 12.dp)) {
+-        ListItem(onClick = info, content = { Text(server, style = MaterialTheme.typography.titleLarge,
+-            maxLines = 2, overflow = TextOverflow.Ellipsis) },
+-            trailingContent = { Icon(painterResource(UiR.drawable.ic_chevron_right), null) })
+-        OutlinedTextField(value = filter, onValueChange = { filter = it.take(80) },
+-            modifier = Modifier.fillMaxWidth().testTag("server-filter"),
+-            placeholder = { Text("Тема или метка") }, singleLine = true,
+-            leadingIcon = { Icon(painterResource(UiR.drawable.ic_search), null) },
+-            trailingIcon = if (filter.isEmpty()) null else ({
+-                IconButton(onClick = { filter = "" }) { Icon(painterResource(UiR.drawable.ic_close), "Очистить") }
+-            }), shape = MaterialTheme.shapes.extraLarge)
+-        LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 8.dp),
+-            verticalArrangement = Arrangement.spacedBy(3.dp)) {
+-            if (sections.isEmpty()) item { Text("Темы не найдены", Modifier.padding(16.dp)) }
+-            sections.forEach { (tag, rows) ->
+-                item(key = "tag:$tag") {
+-                    Text(tag.ifEmpty { "Темы" }, Modifier.padding(start = 16.dp, top = 14.dp, bottom = 6.dp),
+-                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
++    var filter by rememberSaveable { mutableStateOf("") }
++    var collapsed by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
++    val sections=remember(channels,filter){groupDiscussionChannels(channels,filter)}
++    Column(modifier.fillMaxSize().imePadding().padding(horizontal=12.dp)){
++        if(info!=null){
++            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(onClick=info).padding(horizontal=8.dp),
++                verticalAlignment=Alignment.CenterVertically){
++                Text(server,Modifier.weight(1f),style=MaterialTheme.typography.titleLarge,maxLines=2,overflow=TextOverflow.Ellipsis)
++                Icon(painterResource(UiR.drawable.ic_chevron_right),null)
++            }
++        }
++        OutlinedTextField(filter,{filter=it.take(80)},Modifier.fillMaxWidth().testTag("server-filter"),
++            placeholder={Text("Найти канал или категорию")},singleLine=true,
++            leadingIcon={Icon(painterResource(UiR.drawable.ic_search),null)},
++            trailingIcon=if(filter.isEmpty())null else ({IconButton(onClick={filter=""}){Icon(painterResource(UiR.drawable.ic_close),"Очистить")}}),
++            shape=MaterialTheme.shapes.extraLarge)
++        LazyColumn(Modifier.weight(1f),contentPadding=PaddingValues(vertical=8.dp)){
++            if(sections.isEmpty())item{Text("Каналы не найдены",Modifier.padding(16.dp),color=MaterialTheme.colorScheme.onSurfaceVariant)}
++            sections.forEach{section->
++                val open=filter.isNotBlank()||section.key !in collapsed
++                item(key="section:${section.key}"){
++                    Row(Modifier.fillMaxWidth().heightIn(min=40.dp).testTag("server-category-${section.key}")
++                        .clickable(role=Role.Button){
++                            collapsed=ArrayList(if(section.key in collapsed)collapsed-section.key else collapsed+section.key)
++                        }.padding(horizontal=8.dp),verticalAlignment=Alignment.CenterVertically){
++                        Icon(painterResource(if(open)UiR.drawable.ic_keyboard_arrow_down else UiR.drawable.ic_chevron_right),
++                            if(open)"Свернуть" else "Развернуть",Modifier.size(20.dp))
++                        Spacer(Modifier.width(6.dp))
++                        Text(section.label,Modifier.weight(1f),style=MaterialTheme.typography.labelLarge,
++                            color=MaterialTheme.colorScheme.onSurfaceVariant,maxLines=1,overflow=TextOverflow.Ellipsis)
++                        Text(section.channels.size.toString(),style=MaterialTheme.typography.labelSmall,
++                            color=MaterialTheme.colorScheme.onSurfaceVariant)
++                    }
+                 }
+-                items(rows, key = { it.id }) { row ->
+-                    NavigationDrawerItem(
+-                        selected = row.id == current,
+-                        onClick = { select(row.id) },
+-                        icon = { TopicIconBadge(row.icon, size = 34.dp, onSelection = row.id == current) },
+-                        label = { Text(row.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
+-                        modifier = Modifier.testTag("server-topic-${row.id}"),
+-                    )
++                if(open)items(section.channels,key={it.id}){row->
++                    val active=row.id==current
++                    val tint=if(active)MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
++                    Row(Modifier.fillMaxWidth().heightIn(min=46.dp).testTag("server-topic-${row.id}")
++                        .semantics{selected=active}.clickable(role=Role.Button){select(row.id)}
++                        .then(if(active)Modifier.background(MaterialTheme.colorScheme.primary.copy(alpha=.08f)) else Modifier)
++                        .padding(start=if(row.parent>0)30.dp else 22.dp,end=12.dp),verticalAlignment=Alignment.CenterVertically){
++                        Icon(painterResource(discussionChannelIcon(row)),null,Modifier.size(21.dp),tint=tint)
++                        Spacer(Modifier.width(10.dp))
++                        Text(row.name,Modifier.weight(1f),style=MaterialTheme.typography.bodyLarge,
++                            color=if(active)tint else MaterialTheme.colorScheme.onSurface,maxLines=1,overflow=TextOverflow.Ellipsis)
++                        if(row.isPrivate)Icon(painterResource(UiR.drawable.ic_lock),"Приватный канал",Modifier.size(15.dp),tint=tint)
++                    }
+                 }
+             }
+         }
+-        if (create != null || manage != null) {
++        if(create!=null||manage!=null){
+             HorizontalDivider()
+-            androidx.compose.foundation.layout.FlowRow(Modifier.fillMaxWidth()) {
+-                if (create != null) ChannelAction("Создать канал", UiR.drawable.ic_add, create)
+-                if (manage != null) ChannelAction("Настройки", UiR.drawable.ic_settings, manage)
++            FlowRow(Modifier.fillMaxWidth()){
++                if(create!=null)ChannelAction("Создать канал",UiR.drawable.ic_add,create)
++                if(manage!=null)ChannelAction("Настройки",UiR.drawable.ic_settings,manage)
+             }
+         }
+     }
+@@ -99,7 +144,7 @@ fun DiscussionChannels(
+         val wide = maxWidth >= 820.dp
+         val rail = !wide && maxWidth >= 390.dp && LocalDensity.current.fontScale <= 1.2f
+         val panel: @Composable () -> Unit = {
+-            ChannelDirectory(server, channels, current,
++            DiscussionChannelList(server, channels, current,
+                 select = { if (!wide) close(); if (enabled && it != current) onSelect(it) },
+                 info = { if (!wide) close(); if (enabled) onInfo() },
+                 manage = onManage?.let { action -> { if (!wide) close(); if (enabled) action() } },
+@@ -127,7 +172,7 @@ fun DiscussionChannels(
+                                     val selected = current == channel.id
+                                     NavigationRailItem(selected = selected, enabled = enabled,
+                                         onClick = { if (selected) open() else onSelect(channel.id) },
+-                                        icon = { TopicIconBadge(channel.icon, size = 28.dp, onSelection = selected) },
++                                        icon = { Icon(painterResource(discussionChannelIcon(channel)), if(channel.isPrivate)"Приватный канал" else null, Modifier.size(24.dp)) },
+                                         label = { Text(channel.name, maxLines = 1, overflow = TextOverflow.Ellipsis) })
+                                 }
+                             }
+diff --git a/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannelGroupingTest.kt b/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannelGroupingTest.kt
+new file mode 100644
+index 0000000..e07e49f
+--- /dev/null
++++ b/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannelGroupingTest.kt
+@@ -0,0 +1,32 @@
++package dev.kyralabs.pingogram.feature.chat.ui
++
++import dev.kyralabs.pingogram.core.domain.model.TopicColor
++import dev.kyralabs.pingogram.feature.chat.ui.topics.TopicIcon
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class DiscussionChannelGroupingTest {
++    private val icon=TopicIcon(TopicColor.Green,isGeneral=false)
++    private val channels=listOf(
++        DiscussionChannel(1,"Новости","",icon,"announcement"),
++        DiscussionChannel(2,"Общий","Текст",icon),
++        DiscussionChannel(3,"Закрытый","Текст",icon,isPrivate=true),
++        DiscussionChannel(4,"Голос","Аудио",icon,"voice"),
++        DiscussionChannel(5,"Техника","Форумы",icon,"forum"),
++        DiscussionChannel(6,"Обсуждение","Текст",icon,parent=5),
++    )
++    @Test fun categoriesRetainOrderAndForumChildrenStaySeparate(){
++        val groups=groupDiscussionChannels(channels,"")
++        assertEquals(listOf("Каналы","Текст","Аудио","Форумы","Обсуждения · Техника"),groups.map{it.label})
++        assertEquals(listOf(2L,3L),groups[1].channels.map{it.id})
++        assertTrue(groups[1].channels.last().isPrivate)
++        assertEquals(listOf(6L),groups.last().channels.map{it.id})
++    }
++    @Test fun searchMatchesNameCategoryAndForumParent(){
++        assertEquals(listOf(3L),groupDiscussionChannels(channels,"#закрытый").flatMap{it.channels}.map{it.id})
++        assertEquals(listOf(2L,3L,6L),groupDiscussionChannels(channels,"текст").flatMap{it.channels}.map{it.id})
++        assertEquals(listOf(5L,6L),groupDiscussionChannels(channels,"техника").flatMap{it.channels}.map{it.id})
++        assertTrue(groupDiscussionChannels(channels,"missing").isEmpty())
++    }
++}

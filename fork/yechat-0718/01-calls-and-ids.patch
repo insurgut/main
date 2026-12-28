@@ -1807,10 +1807,18 @@ index e0b9f30..862670a 100644
      }
  }
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
-index b2fd7f1..1f92145 100644
+index b2fd7f1..fcbd65b 100644
 --- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
-@@ -205,11 +205,14 @@ class MainRelayClient internal constructor(
+@@ -68,6 +68,7 @@ class MainRelayClient internal constructor(
+     private val started = AtomicBoolean()
+     private val syncWake = Channel<Unit>(Channel.CONFLATED)
+     private val syncSession = MutableStateFlow<String?>(null)
++    private val callSessionToken = MutableStateFlow<String?>(null)
+     private val socketReady = AtomicBoolean()
+     private val syncEvents = MainSyncEvents()
+     private val events = MutableSharedFlow<TdApi.Update>(extraBufferCapacity = 64)
+@@ -205,11 +206,14 @@ class MainRelayClient internal constructor(
      }
  
      suspend fun startVoiceCall(userId: Long): YeChatVoiceCall {
@@ -1828,18 +1836,64 @@ index b2fd7f1..1f92145 100644
          return withContext(Dispatchers.IO) { YeChatVoiceCall.read(callWire("POST", "/v1/calls", token, body)) }
      }
  
-@@ -468,8 +471,8 @@ class MainRelayClient internal constructor(
+@@ -229,7 +233,7 @@ class MainRelayClient internal constructor(
+     }
+ 
+     suspend fun pollVoiceCall(id: String?, after: Long): YeChatVoiceCall? {
+-        val token = onRelay { if (snapshot == null) null else relay.callToken() } ?: return null
++        val token = callSessionToken.value ?: return null
+         require(id == null || voiceCallId.matches(id))
+         val query = if (id == null) "" else "?id=$id&after=$after"
+         return withContext(Dispatchers.IO) {
+@@ -240,13 +244,13 @@ class MainRelayClient internal constructor(
+                 throw error
+             }
+             require(answer.has("call")) { "Missing call state" }
+-            if (answer.isNull("call")) null else YeChatVoiceCall.read(answer.getJSONObject("call"))
++            if (callSessionToken.value != token || answer.isNull("call")) null else YeChatVoiceCall.read(answer.getJSONObject("call"))
+         }
+     }
+ 
+     suspend fun voiceCallAction(id: String, action: String, type: String = "", data: String = ""): YeChatVoiceCall {
+         require(voiceCallId.matches(id))
+-        val token = onRelay { relay.callToken() }
++        val token = checkNotNull(callSessionToken.value) { "Войди в аккаунт" }
+         val body = JSONObject().put("action", action).put("type", type).put("data", data)
+         return withContext(Dispatchers.IO) { YeChatVoiceCall.read(callWire("POST", "/v1/calls/$id", token, body)) }
+     }
+@@ -468,8 +472,9 @@ class MainRelayClient internal constructor(
          check(sent.historyFor(id).any{it.mine && it.id==key})
      }
  
 -    suspend fun communityAudio(id:Long,topic:Long):CommunityAudio = onRelay {
 -        CommunityAudio(server+MainRoutes.path("/v1/server-voice/$id?topic=$topic"),relay.callToken())
-+    suspend fun communityAudio(context:Context,id:Long,topic:Long):CommunityAudio = onRelay {
-+        CommunityAudio(context.applicationContext,server+MainRoutes.path("/v1/server-voice/$id?topic=$topic"),relay.callToken())
++    fun communityAudio(context:Context,id:Long,topic:Long):CommunityAudio {
++        val token=checkNotNull(callSessionToken.value) { "Войди в аккаунт" }
++        return CommunityAudio(context.applicationContext,server+MainRoutes.path("/v1/server-voice/$id?topic=$topic"),token)
      }
  
      suspend fun discussionUsername(): String = onRelay { snapshot?.me?.username.orEmpty() }
-@@ -969,7 +972,7 @@ class MainRelayClient internal constructor(
+@@ -502,9 +507,11 @@ class MainRelayClient internal constructor(
+     private suspend fun setAuth(state: TdApi.AuthorizationState) {
+         authorization.value = requireNotNull(AuthState.from(state))
+         if (state is TdApi.AuthorizationStateReady) {
++            callSessionToken.value = if (snapshot != null) relay.callToken() else null
+             updateSyncSession()
+             syncWake.trySend(Unit)
+         } else {
++            callSessionToken.value = null
+             syncSession.value = null
+             socketReady.set(false)
+         }
+@@ -526,6 +533,7 @@ class MainRelayClient internal constructor(
+     private suspend fun publish(view: AccountView) {
+         val old = snapshot
+         snapshot = view
++        if (authorization.value == AuthState.Ready) callSessionToken.value = relay.callToken()
+         downloads.attach(view, ::startDownload)
+         if (syncSession.value != null) updateSyncSession()
+         if (old?.me != view.me) emitIdentity(view.me)
+@@ -969,7 +977,7 @@ class MainRelayClient internal constructor(
                  if (function.blockList != null && function.blockList !is TdApi.BlockListMain) {
                      return TdApi.Error(422, "Отдельный список блокировок для историй не поддерживается.")
                  }
@@ -1848,7 +1902,7 @@ index b2fd7f1..1f92145 100644
                      return TdApi.Error(400, "Неверный ID пользователя.")
                  }
                  changePersonBlock(user.userId, function.blockList != null)
-@@ -1005,12 +1008,20 @@ class MainRelayClient internal constructor(
+@@ -1005,12 +1013,20 @@ class MainRelayClient internal constructor(
              }
              is TdApi.SearchPublicChat -> lookupChat(function.username)
              is TdApi.SearchPublicChats -> {
