@@ -1,5 +1,5 @@
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ChannelTree.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ChannelTree.kt
-index 2a03655..7a83370 100644
+index 2a03655..a7f8ee5 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ChannelTree.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ChannelTree.kt
 @@ -38,9 +38,13 @@ internal data class TreeOrder(val groups:List<String>,val items:List<Placement>)
@@ -111,7 +111,7 @@ index 2a03655..7a83370 100644
 +                            }
 +                            DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
 +                                if(removeCategory)DropdownMenuItem(text={Text("Убрать категорию")},onClick={menu=false;confirm(action("category_remove").put("title",g))})
-+                                if(editChannel&&row!=null)DropdownMenuItem(text={Text("Изменить")},onClick={menu=false;edit(row)})
++                                if(editChannel)DropdownMenuItem(text={Text("Изменить")},onClick={menu=false;edit(row)})
 +                                if(archiveChannel)DropdownMenuItem(text={Text("В архив")},onClick={menu=false;confirm(action("archive").put("topic",node.id).put("enabled",true))})
 +                            }
                          }

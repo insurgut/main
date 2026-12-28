@@ -23,7 +23,7 @@ index 24388d2..b8f493f 100644
              android:name=".tile.FocusTileService"
              android:exported="true"
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
-index ef8961f..3cb1ee8 100644
+index ef8961f..77455d5 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
 @@ -1,7 +1,12 @@
@@ -345,7 +345,9 @@ index ef8961f..3cb1ee8 100644
 +            val allowVibration = interruptions == NotificationManager.INTERRUPTION_FILTER_ALL ||
 +                interruptions == NotificationManager.INTERRUPTION_FILTER_UNKNOWN
 +            val selected = if (incoming) settings.incoming else settings.outgoing
-+            runCatching {
+             runCatching {
+-                if (incoming) {
+-                    ringtone = RingtoneManager.getRingtone(context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
 +                if (incoming && settings.vibrate && ringerMode != AudioManager.RINGER_MODE_SILENT && allowVibration) {
 +                    @Suppress("DEPRECATION")
 +                    val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
@@ -357,14 +359,12 @@ index ef8961f..3cb1ee8 100644
 +                    }
 +                }
 +            }
-             runCatching {
--                if (incoming) {
--                    ringtone = RingtoneManager.getRingtone(context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
++            runCatching {
 +                if (selected == YeChatCallSoundSettings.SILENT) return@runCatching
 +                if (incoming && ringerMode != AudioManager.RINGER_MODE_NORMAL) return@runCatching
 +                if (!incoming && selected == YeChatCallSoundSettings.DEFAULT) {
 +                    ringback = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 45)
-+                    ringback?.startTone(ToneGenerator.TONE_SUP_RINGTONE, 45_000)
++                    ringback.startTone(ToneGenerator.TONE_SUP_RINGTONE, 45_000)
 +                } else {
 +                    val uri = YeChatCallSoundSettings.uri(selected) ?: return@runCatching
 +                    ringtone = RingtoneManager.getRingtone(context, uri)
