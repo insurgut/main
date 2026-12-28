@@ -23,7 +23,7 @@ index 24388d2..b8f493f 100644
              android:name=".tile.FocusTileService"
              android:exported="true"
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
-index ef8961f..da94cf0 100644
+index ef8961f..3cb1ee8 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
 @@ -1,7 +1,12 @@
@@ -186,7 +186,7 @@ index ef8961f..da94cf0 100644
                          }
                      } catch (cancelled: CancellationException) {
                          throw cancelled
-@@ -273,12 +301,31 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -273,12 +301,38 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
          current?.let { call ->
              key(call.id) {
                  YeChatCallTones(ringing = call.state == "ringing", incoming = call.incoming)
@@ -203,6 +203,13 @@ index ef8961f..da94cf0 100644
 +                val engine = active?.engine
 +                var routes by remember { mutableStateOf(persistentListOf<AudioRoute>()) }
 +                var routeId by remember { mutableStateOf<Int?>(null) }
++                var pendingBluetooth by remember { mutableStateOf<Int?>(null) }
++                val bluetoothPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
++                    val id = pendingBluetooth
++                    pendingBluetooth = null
++                    if (allowed && id != null && engine?.selectAudioDevice(id) == true) routeId = id
++                    else if (!allowed) error = "Разреши доступ к Bluetooth, чтобы выбрать гарнитуру."
++                }
 +                LaunchedEffect(engine) {
 +                    val audio = engine ?: return@LaunchedEffect
 +                    while (isActive) {
@@ -223,7 +230,12 @@ index ef8961f..da94cf0 100644
                  var elapsed by remember { mutableStateOf(0L) }
                  val person = callPerson ?: CallPerson(0, "@" + call.peer, null)
                  LaunchedEffect(call.id, call.peer) {
-@@ -292,29 +339,6 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -288,33 +342,10 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+                 LaunchedEffect(call.id, connected) {
+                     if (!connected) return@LaunchedEffect
+                     while (isActive) {
+-                        elapsed = (SystemClock.elapsedRealtime() - callConnectedAt) / 1000
++                        elapsed = ((SystemClock.elapsedRealtime() - (active?.connectedAt ?: SystemClock.elapsedRealtime())) / 1000).coerceAtLeast(0)
                          delay(500)
                      }
                  }
@@ -253,7 +265,7 @@ index ef8961f..da94cf0 100644
                  val accept: () -> Unit = {
                      if (!working && permissionAction == null) {
                          requireMicrophone {
-@@ -323,9 +347,12 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -323,9 +354,12 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                                  scope.launch {
                                      try {
                                          val accepted = relay.voiceCallAction(call.id, "accept")
@@ -268,7 +280,7 @@ index ef8961f..da94cf0 100644
                                          } else {
                                              relay.voiceCallAction(call.id, "end")
                                          }
-@@ -355,7 +382,6 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -355,7 +389,6 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                              decorFitsSystemWindows = false,
                          ),
                      ) {
@@ -276,7 +288,7 @@ index ef8961f..da94cf0 100644
                          CallScreen(
                              state = CallUiState.InCall(
                                  person = person,
-@@ -372,10 +398,8 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -372,10 +405,8 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                                  duration = elapsed.takeIf { connected }?.let(::formatYeChatCallDuration),
                                  isMuted = muted,
                                  supportsHold = false,
@@ -289,7 +301,7 @@ index ef8961f..da94cf0 100644
                                  statusOverride = if (call.state == "queued" && call.position > 0) {
                                      stringResource(R.string.yechat_call_queue_position, call.position)
                                  } else {
-@@ -386,10 +410,10 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -386,10 +417,18 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                                  when (event) {
                                      CallEvent.Answer -> accept()
                                      CallEvent.HangUp -> end()
@@ -299,11 +311,19 @@ index ef8961f..da94cf0 100644
 -                                        val enable = event.route.type == AudioRouteType.Speaker
 -                                        if (engine?.setSpeakerEnabled(enable) == true) speaker = enable
 +                                        val id = event.route.id.toIntOrNull()
-+                                        if (id != null && engine?.selectAudioDevice(id) == true) routeId = id
++                                        if (id != null) {
++                                            if (event.route.type == AudioRouteType.Bluetooth && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
++                                                ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED
++                                            ) {
++                                                pendingBluetooth = id
++                                                bluetoothPermission.launch(Manifest.permission.BLUETOOTH_CONNECT)
++                                            } else if (engine?.selectAudioDevice(id) == true) routeId = id
++                                            else error = "Не удалось переключить устройство звука."
++                                        }
                                      }
                                      else -> Unit
                                  }
-@@ -399,7 +423,7 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -399,7 +438,7 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                              onOpenSettings = {},
                              onMessage = { userId ->
                                  if (userId > 0 && openChat != null) {
@@ -312,7 +332,7 @@ index ef8961f..da94cf0 100644
                                      openChat(userId)
                                  }
                              },
-@@ -425,20 +449,43 @@ private fun YeChatCallTones(ringing: Boolean, incoming: Boolean) {
+@@ -425,20 +464,43 @@ private fun YeChatCallTones(ringing: Boolean, incoming: Boolean) {
      DisposableEffect(context, ringing, incoming) {
          var ringtone: Ringtone? = null
          var ringback: ToneGenerator? = null
@@ -325,9 +345,7 @@ index ef8961f..da94cf0 100644
 +            val allowVibration = interruptions == NotificationManager.INTERRUPTION_FILTER_ALL ||
 +                interruptions == NotificationManager.INTERRUPTION_FILTER_UNKNOWN
 +            val selected = if (incoming) settings.incoming else settings.outgoing
-             runCatching {
--                if (incoming) {
--                    ringtone = RingtoneManager.getRingtone(context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
++            runCatching {
 +                if (incoming && settings.vibrate && ringerMode != AudioManager.RINGER_MODE_SILENT && allowVibration) {
 +                    @Suppress("DEPRECATION")
 +                    val device = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
@@ -339,7 +357,9 @@ index ef8961f..da94cf0 100644
 +                    }
 +                }
 +            }
-+            runCatching {
+             runCatching {
+-                if (incoming) {
+-                    ringtone = RingtoneManager.getRingtone(context, RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE))
 +                if (selected == YeChatCallSoundSettings.SILENT) return@runCatching
 +                if (incoming && ringerMode != AudioManager.RINGER_MODE_NORMAL) return@runCatching
 +                if (!incoming && selected == YeChatCallSoundSettings.DEFAULT) {
@@ -362,7 +382,7 @@ index ef8961f..da94cf0 100644
                  }
              }
          }
-@@ -446,85 +493,7 @@ private fun YeChatCallTones(ringing: Boolean, incoming: Boolean) {
+@@ -446,85 +508,7 @@ private fun YeChatCallTones(ringing: Boolean, incoming: Boolean) {
              runCatching { ringtone?.stop() }
              runCatching { ringback?.stopTone() }
              runCatching { ringback?.release() }
@@ -934,7 +954,7 @@ index 9ed632f..e80566b 100644
      }
  
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
-index 08a4abf..2e24c53 100644
+index 08a4abf..13da30b 100644
 --- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
 @@ -77,6 +77,9 @@ class YeChatNativeAudio internal constructor(
@@ -947,7 +967,7 @@ index 08a4abf..2e24c53 100644
      @Volatile var failureReason: String? = null
          private set
  
-@@ -304,11 +307,9 @@ class YeChatNativeAudio internal constructor(
+@@ -304,12 +307,11 @@ class YeChatNativeAudio internal constructor(
                          if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(input.audioSessionId) else null
                      }.getOrNull()
                      runCatching { echo?.let { if (!it.enabled) it.setEnabled(true) } }
@@ -960,9 +980,19 @@ index 08a4abf..2e24c53 100644
 +                        noise = runCatching { NoiseSuppressor.create(input.audioSessionId) }.getOrNull()
 +                        runCatching { noise?.let { if (!it.enabled) it.setEnabled(true) } }
                      }
++                    val softwareNoise = if (runCatching { noise?.enabled == true }.getOrDefault(false)) null else YeChatVoiceNoiseGate()
                      input.startRecording()
                      check(input.recordingState == AudioRecord.RECORDSTATE_RECORDING)
-@@ -432,7 +433,7 @@ class YeChatNativeAudio internal constructor(
+                     val samples = ShortArray(samplesPerFrame)
+@@ -358,6 +360,7 @@ class YeChatNativeAudio internal constructor(
+                             repeat(samples.size) { frame.putShort(0) }
+                         } else {
+                             echoGuard.reduce(samples, SystemClock.elapsedRealtime())
++                            softwareNoise?.process(samples)
+                             frame.asShortBuffer().put(samples)
+                         }
+                         val metering = socketMeters[link]
+@@ -432,7 +435,7 @@ class YeChatNativeAudio internal constructor(
                      phase = "write"
                      while (!stopped.get()) {
                          val frame = pending ?: speakerQueue.poll(160, TimeUnit.MILLISECONDS) ?: continue
@@ -971,6 +1001,61 @@ index 08a4abf..2e24c53 100644
                              pending = null
                              continue
                          }
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatVoiceNoiseGate.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatVoiceNoiseGate.kt
+new file mode 100644
+index 0000000..8f46346
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatVoiceNoiseGate.kt
+@@ -0,0 +1,49 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import kotlin.math.roundToInt
++import kotlin.math.sqrt
++
++internal class YeChatVoiceNoiseGate {
++    private var priorInput = 0.0
++    private var priorOutput = 0.0
++    private var floor = 70.0
++    private var windowMin = Double.POSITIVE_INFINITY
++    private var windowFrames = 0
++    private var gain = 1.0
++
++    fun process(samples: ShortArray) {
++        if (samples.isEmpty()) return
++        var energy = 0.0
++        for (i in samples.indices) {
++            val input = samples[i].toDouble()
++            val filtered = input - priorInput + 0.97 * priorOutput
++            priorInput = input
++            priorOutput = filtered
++            val sample = filtered.roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
++            samples[i] = sample.toShort()
++            energy += sample.toDouble() * sample
++        }
++        val rms = sqrt(energy / samples.size)
++        windowMin = minOf(windowMin, rms)
++        if (++windowFrames >= 50) {
++            floor = (0.90 * floor + 0.10 * windowMin.coerceIn(15.0, 450.0)).coerceIn(15.0, 450.0)
++            windowFrames = 0
++            windowMin = Double.POSITIVE_INFINITY
++        } else if (rms < floor * 1.6) {
++            floor = (0.97 * floor + 0.03 * rms.coerceAtLeast(15.0)).coerceIn(15.0, 450.0)
++        }
++
++        val ratio = rms / floor
++        val target = when {
++            ratio <= 1.2 -> 0.18
++            ratio >= 3.2 -> 1.0
++            else -> 0.18 + (ratio - 1.2) / 2.0 * 0.82
++        }
++        val oldGain = gain
++        gain += (target - gain) * if (target > gain) 0.85 else 0.25
++        for (i in samples.indices) {
++            val smooth = oldGain + (gain - oldGain) * (i + 1).toDouble() / samples.size
++            samples[i] = (samples[i] * smooth).roundToInt().toShort()
++        }
++    }
++}
 diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAudioHardwareTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAudioHardwareTest.kt
 index 781305d..75ccea6 100644
 --- a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAudioHardwareTest.kt
@@ -986,3 +1071,38 @@ index 781305d..75ccea6 100644
      }
  
      @Test
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatVoiceNoiseGateTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatVoiceNoiseGateTest.kt
+new file mode 100644
+index 0000000..12496f8
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatVoiceNoiseGateTest.kt
+@@ -0,0 +1,29 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import kotlin.math.PI
++import kotlin.math.sin
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class YeChatVoiceNoiseGateTest {
++    private fun energy(samples: ShortArray) = samples.sumOf { it.toLong()*it }
++
++    @Test
++    fun attenuatesQuietNoiseAndRecoversForSpeech() {
++        val gate = YeChatVoiceNoiseGate()
++        val noise = ShortArray(320) { if (it % 2 == 0) 55 else -55 }
++        var result = noise.copyOf()
++        repeat(70) {
++            result = noise.copyOf()
++            gate.process(result)
++        }
++        assertTrue("quiet noise should be attenuated", energy(result) < energy(noise) / 2)
++        val voiced = ShortArray(320) { (3000 * sin(2 * PI * 440 * it / 16000)).toInt().toShort() }
++        var speech = voiced.copyOf()
++        repeat(5) {
++            speech = voiced.copyOf()
++            gate.process(speech)
++        }
++        assertTrue("speech should remain audible", energy(speech) > energy(voiced) * 0.85)
++    }
++}

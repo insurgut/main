@@ -285,3 +285,17 @@ index c9b36ec..13a8277 100644
      }
  }
  @Composable private fun Limits(h:Community) {
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/ChannelTreeTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/ChannelTreeTest.kt
+index 5696eaa..d2bd6f6 100644
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/ChannelTreeTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/ChannelTreeTest.kt
+@@ -22,4 +22,9 @@ class ChannelTreeTest {
+         assertEquals(tree.items,moved.items)
+         assertEquals(tree,tree.move(b,b,true))
+     }
++    @Test fun staleDragTargetsAreIgnored(){
++        assertEquals(tree,tree.move(a,Placement(999,"A"),false))
++        assertEquals(tree,tree.move(Placement(0,"A"),Placement(0,"missing"),true))
++        assertEquals(tree,tree.move(Placement(123,"A"),b,false))
++    }
+ }

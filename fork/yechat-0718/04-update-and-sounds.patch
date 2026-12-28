@@ -149,6 +149,31 @@ index 0000000..4f9553d
 +    if (offered[firstChange] <= installed[firstChange]) return@withContext null
 +    YeChatAppUpdate(latest, url)
 +}
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAppUpdateTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAppUpdateTest.kt
+new file mode 100644
+index 0000000..b9c4b01
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAppUpdateTest.kt
+@@ -0,0 +1,19 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class YeChatAppUpdateTest {
++    @Test
++    fun onlyTrustedHttpsApkLinks() {
++        assertTrue(validUpdateUrl("https://ye-chat.ru/download/yechat-0.7.18.apk"))
++        assertTrue(validUpdateUrl("https://github.com/insurgut/main/releases/download/v0.7.18/yechat.apk"))
++        assertFalse(validUpdateUrl("http://ye-chat.ru/yechat.apk"))
++        assertFalse(validUpdateUrl("https://ye-chat.ru.evil.example/yechat.apk"))
++        assertFalse(validUpdateUrl("https://evil.example/yechat.apk"))
++        assertFalse(validUpdateUrl("https://ye-chat.ru@evil.example/yechat.apk"))
++        assertFalse(validUpdateUrl("https://github.com/other/project/releases/download/v1/evil.apk"))
++        assertFalse(validUpdateUrl("https://ye-chat.ru/web-page"))
++    }
++}
 diff --git a/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatCallSoundPrefs.kt b/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatCallSoundPrefs.kt
 new file mode 100644
 index 0000000..fcd23e3
