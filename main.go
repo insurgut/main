@@ -43,6 +43,8 @@ import (
 	_ "modernc.org/sqlite"
 )
 
+const serviceVersion = "0.7.18"
+
 const schema = `
 CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, secret BLOB NOT NULL, password BLOB, last_step INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS enrollments (ticket BLOB PRIMARY KEY, name TEXT NOT NULL, secret BLOB NOT NULL, expires INTEGER NOT NULL);
@@ -282,7 +284,7 @@ func openService(root, domain, origin string) (*service, error) {
 		}
 	}()
 	db.SetMaxOpenConns(1)
-	if _, err = db.Exec(schema + storySchema + identityRecoverySchema + spaceSchema + discussionEncryptedSchema + discussionDirectorySchema + discussionCustomPermissionsSchema + namedRoleSchema + communitySchema + discussionNoticeSchema + paletteSourceSchema); err != nil {
+	if _, err = db.Exec(schema + storySchema + identityRecoverySchema + spaceSchema + discussionEncryptedSchema + discussionDirectorySchema + discussionCustomPermissionsSchema + namedRoleSchema + communitySchema + discussionNoticeSchema + paletteSourceSchema + publicProfileIDSchema); err != nil {
 		return nil, err
 	}
 	if err = migrateUsernameAliasState(db); err != nil {
@@ -292,6 +294,9 @@ func openService(root, domain, origin string) (*service, error) {
 	if _, err = db.Exec(`INSERT INTO profiles(id,owner)
         SELECT (SELECT COALESCE(max(id),99) FROM profiles) + row_number() OVER (ORDER BY a.rowid), a.name
         FROM accounts a WHERE NOT EXISTS(SELECT 1 FROM profiles p WHERE p.owner=a.name)`); err != nil {
+		return nil, err
+	}
+	if err = migratePublicProfileIDs(context.Background(), db); err != nil {
 		return nil, err
 	}
 	if err = migrateProfilePrivacy(context.Background(), db); err != nil {
@@ -366,6 +371,7 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 	s.bindDiscussionNoticeRoutes(route)
 	s.bindDiscussionDirectoryRoutes(route)
 	s.bindCallRoutes(route)
+	route("GET /v1/app-update", s.handleAppUpdate)
 	route("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		if err := s.db.PingContext(r.Context()); err != nil {
 			reject(w, 503, "unavailable")
@@ -380,10 +386,10 @@ func (s *service) bindRoutes(route func(string, http.HandlerFunc)) {
 					matches[username] = len(options.Palettes)
 				}
 			}
-			write(w, 200, map[string]any{"status": "ok", "version": "0.7.17", "city_palettes": matches})
+			write(w, 200, map[string]any{"status": "ok", "version": serviceVersion, "city_palettes": matches})
 			return
 		}
-		write(w, 200, map[string]string{"status": "ok", "version": "0.7.17"})
+		write(w, 200, map[string]string{"status": "ok", "version": serviceVersion})
 	})
 	route("POST /v1/auth/enroll", s.enroll)
 	route("POST /v1/auth/activate", s.activate)
@@ -810,6 +816,15 @@ func (s *service) activate(w http.ResponseWriter, r *http.Request) {
 	}
 	if changed != 1 {
 		reject(w, 409, "account_id_capacity")
+		return
+	}
+	var newProfileID int64
+	if err := tx.QueryRowContext(r.Context(), "SELECT id FROM profiles WHERE owner=?", name).Scan(&newProfileID); err != nil {
+		internal(w, err)
+		return
+	}
+	if _, err := assignPublicProfileID(r.Context(), tx, newProfileID); err != nil {
+		internal(w, err)
 		return
 	}
 	s.commitSession(w, r, tx, name, 201)
@@ -1773,6 +1788,7 @@ func (s *service) changeChatMessageState(w http.ResponseWriter, r *http.Request,
 
 type outgoingMessage struct {
 	Recipient    string `json:"recipient"`
+	RecipientID  string `json:"recipient_id"`
 	ClientID     string `json:"client_id"`
 	Ciphertext   []byte `json:"ciphertext"`
 	Attachment   string `json:"attachment_id"`
@@ -1793,6 +1809,9 @@ func (s *service) sendMessage(w http.ResponseWriter, r *http.Request) {
 	}
 	var in outgoingMessage
 	if !readJSON(w, r, 100<<10, &in) {
+		return
+	}
+	if !s.resolveMessageRecipient(w, r.Context(), &in) {
 		return
 	}
 	if !in.valid(sender) {
@@ -2275,6 +2294,7 @@ type profileInfo struct {
 	PortraitDetails           *portraitLicense        `json:"portrait_details,omitempty"`
 	StyledPortrait            bool                    `json:"styled_portrait,omitempty"`
 	ID                        int                     `json:"id"`
+	PublicID                  string                  `json:"public_id"`
 	Username                  string                  `json:"username"`
 	Online                    *bool                   `json:"online"`
 	HasChat                   bool                    `json:"has_chat"`
@@ -2293,11 +2313,11 @@ type profileInfo struct {
 	UsernameX                 *float64                `json:"username_x,omitempty"`
 	UsernameY                 *float64                `json:"username_y,omitempty"`
 	Status                    string                  `json:"status,omitempty"`
-	StatusPhoto string `json:"status_photo,omitempty"`
-	StatusCards map[string]statusCard `json:"status_cards,omitempty"`
-	StatusMode string `json:"status_mode,omitempty"`
-	StatusText string `json:"status_text,omitempty"`
-	StatusIcon string `json:"status_icon,omitempty"`
+	StatusPhoto               string                  `json:"status_photo,omitempty"`
+	StatusCards               map[string]statusCard   `json:"status_cards,omitempty"`
+	StatusMode                string                  `json:"status_mode,omitempty"`
+	StatusText                string                  `json:"status_text,omitempty"`
+	StatusIcon                string                  `json:"status_icon,omitempty"`
 	StatusEmoji               string                  `json:"status_emoji,omitempty"`
 	LastSeen                  int64                   `json:"last_seen,omitempty"`
 	About                     string                  `json:"about,omitempty"`
@@ -2319,7 +2339,7 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 	if !s.limit(w, r, "profiles:"+owner, 180, 60) {
 		return
 	}
-	const fields = `SELECT p.id,p.owner,p.show_online,
+	const fields = `SELECT p.id,COALESCE((SELECT public_id FROM public_profile_ids WHERE profile_id=p.id),''),p.owner,p.show_online,
         EXISTS(SELECT 1 FROM presence_sessions live JOIN sessions token ON token.token=live.token
             WHERE token.owner=p.owner AND token.expires>? AND live.expires>?),
         EXISTS(SELECT 1 FROM messages WHERE sender=? AND recipient=p.owner) OR
@@ -2336,11 +2356,14 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 	var row *sql.Row
 	id, parseErr := strconv.Atoi(target)
 	if strings.HasPrefix(r.Pattern, "GET /v1/users/id/") {
-		if len(target) != 3 || parseErr != nil || id < 100 || id > 999 {
+		if publicID, ok := normalizePublicProfileID(target); ok {
+			row = s.db.QueryRowContext(r.Context(), fields+"p.id=(SELECT profile_id FROM public_profile_ids WHERE public_id=?)", now, now, owner, owner, publicID)
+		} else if len(target) == 3 && parseErr == nil && id >= 100 && id <= 999 {
+			row = s.db.QueryRowContext(r.Context(), fields+"p.id=?", now, now, owner, owner, id)
+		} else {
 			reject(w, 400, "invalid_identifier")
 			return
 		}
-		row = s.db.QueryRowContext(r.Context(), fields+"p.id=?", now, now, owner, owner, id)
 	} else if usernamePattern.MatchString(target) {
 		row = s.db.QueryRowContext(r.Context(), fields+`p.owner=COALESCE((SELECT pa.owner FROM username_aliases u JOIN profiles pa ON pa.id=u.profile_id WHERE u.alias=? AND u.active=1),?)
  AND (? OR p.owner<>? OR NOT EXISTS(SELECT 1 FROM hidden_canonical_usernames h WHERE h.profile_id=p.id))`, now, now, owner, owner, target, target, self, target)
@@ -2356,7 +2379,7 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 	var lastActive int64
 	var layout, statusPresent bool
 	var avatarX, avatarY, nameX, nameY, usernameX, usernameY float64
-	err := row.Scan(&reply.ID, &reply.Username, &visible, &online, &reply.HasChat, &reply.KeysReady, &reply.Nickname, &avatar, &password, &colors, &styledPortrait, &portraitCredit, &background, &appearance, &textX, &textY,
+	err := row.Scan(&reply.ID, &reply.PublicID, &reply.Username, &visible, &online, &reply.HasChat, &reply.KeysReady, &reply.Nickname, &avatar, &password, &colors, &styledPortrait, &portraitCredit, &background, &appearance, &textX, &textY,
 		&layout, &statusPresent, &avatarX, &avatarY, &nameX, &nameY, &usernameX, &usernameY, &mode, &reply.StatusEmoji, &lastActive, &reply.AvatarRadius, &reply.CoverRadius, &reply.NameFont, &reply.UsernameFont, &reply.UsernameContrast)
 	if errors.Is(err, sql.ErrNoRows) {
 		reject(w, 404, "user_unavailable")
@@ -2439,24 +2462,30 @@ func (s *service) userProfile(w http.ResponseWriter, r *http.Request) {
 		if allowed[prefs.Status] || reply.Username == owner {
 			var cards map[string]statusCard
 			if json.Unmarshal([]byte(raw), &cards) == nil {
-				key := strings.TrimPrefix(mode,"cards:")
+				key := strings.TrimPrefix(mode, "cards:")
 				if reply.Username == owner {
-					reply.StatusMode,reply.StatusCards = key,cards
+					reply.StatusMode, reply.StatusCards = key, cards
 				}
-				if key=="auto" {
-					key=""
-					if reply.Online!=nil {
-						key="offline"
-						if *reply.Online { key="online" }
+				if key == "auto" {
+					key = ""
+					if reply.Online != nil {
+						key = "offline"
+						if *reply.Online {
+							key = "online"
+						}
 					}
 				}
-				if card,ok:=cards[key];ok {
-					reply.StatusIcon,reply.StatusText,reply.StatusPhoto=key,card.Text,card.Photo
-					if key=="dnd" {reply.Status="dnd"}
+				if card, ok := cards[key]; ok {
+					reply.StatusIcon, reply.StatusText, reply.StatusPhoto = key, card.Text, card.Photo
+					if key == "dnd" {
+						reply.Status = "dnd"
+					}
 				}
 			}
 		}
-		if reply.Status!="dnd" && reply.Online!=nil && *reply.Online {reply.Status="online"}
+		if reply.Status != "dnd" && reply.Online != nil && *reply.Online {
+			reply.Status = "online"
+		}
 	} else if statusPresent && allowed[prefs.Status] && strings.HasPrefix(mode, "card:") {
 		reply.StatusText = reply.StatusEmoji
 		reply.StatusEmoji = ""
@@ -3017,10 +3046,10 @@ func (s *service) setProfileLayout(w http.ResponseWriter, r *http.Request) {
 func (s *service) setProfileStatus(w http.ResponseWriter, r *http.Request) {
 	owner := active(r).owner
 	var in struct {
-		Mode  string `json:"mode"`
-		Text string `json:"text"`
-		Icon string `json:"icon"`
-		Emoji string `json:"emoji"`
+		Mode  string                `json:"mode"`
+		Text  string                `json:"text"`
+		Icon  string                `json:"icon"`
+		Emoji string                `json:"emoji"`
 		Cards map[string]statusCard `json:"cards"`
 	}
 	if !readJSON(w, r, 65536, &in) {
@@ -3028,10 +3057,13 @@ func (s *service) setProfileStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	in.Emoji = strings.TrimSpace(in.Emoji)
 	if in.Mode == "cards" {
-		if !validCardStatus("",in.Icon) || !validStatusCards(in.Cards) {reject(w,400,"invalid_status");return}
-		body,_:=json.Marshal(in.Cards)
-		in.Mode="cards:"+in.Icon
-		in.Emoji=string(body)
+		if !validCardStatus("", in.Icon) || !validStatusCards(in.Cards) {
+			reject(w, 400, "invalid_status")
+			return
+		}
+		body, _ := json.Marshal(in.Cards)
+		in.Mode = "cards:" + in.Icon
+		in.Emoji = string(body)
 	} else if in.Mode == "card" {
 		if !validCardStatus(in.Text, in.Icon) {
 			reject(w, 400, "invalid_status")
@@ -3064,7 +3096,10 @@ func (s *service) setProfileStatus(w http.ResponseWriter, r *http.Request) {
 		write(w, 200, map[string]string{"status_text": in.Emoji, "status_icon": in.Icon})
 		return
 	}
-	if strings.HasPrefix(in.Mode,"cards:") {write(w,200,map[string]string{"status_mode":in.Icon});return}
+	if strings.HasPrefix(in.Mode, "cards:") {
+		write(w, 200, map[string]string{"status_mode": in.Icon})
+		return
+	}
 	write(w, 200, map[string]string{"status": in.Mode, "status_emoji": in.Emoji})
 }
 
@@ -3351,6 +3386,6 @@ func (s *service) messageChanges(w http.ResponseWriter, r *http.Request) {
 func validCardStatus(text, icon string) bool {
 	return (icon == "auto" || icon == "online" || icon == "offline" || icon == "dnd") &&
 		len([]rune(text)) <= 64 && !strings.ContainsFunc(text, func(c rune) bool {
-			return unicode.IsControl(c) || unicode.In(c, unicode.Cf, unicode.Zl, unicode.Zp)
-		})
+		return unicode.IsControl(c) || unicode.In(c, unicode.Cf, unicode.Zl, unicode.Zp)
+	})
 }

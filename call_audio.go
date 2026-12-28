@@ -16,10 +16,21 @@ import (
 // (16kHz mono) protected with a client-generated AES-GCM key the relay never receives.
 const encryptedAudioFrameBytes = 8 + 640 + 16
 const audioAttemptHeader = "X-YeChat-Audio-Attempt"
+const maxRelayFrameAge = 120 * time.Millisecond
+const audioWriteTimeout = 500 * time.Millisecond
+
+type relayAudioFrame struct {
+	payload  []byte
+	received time.Time
+}
+
+func (f relayAudioFrame) fresh(now time.Time) bool {
+	return now.Sub(f.received) <= maxRelayFrameAge
+}
 
 type callAudioPipe struct {
 	// Tiny queue: prioritize current speech instead of replaying stale audio.
-	inbox  chan []byte
+	inbox  chan relayAudioFrame
 	cancel context.CancelFunc
 }
 
@@ -113,7 +124,7 @@ func (s *service) handleCallAudio(w http.ResponseWriter, r *http.Request) {
 	if attempt > 0 {
 		c.audioAttempts[p.ID] = attempt
 	}
-	pipe := &callAudioPipe{inbox: make(chan []byte, 5), cancel: cancel}
+	pipe := &callAudioPipe{inbox: make(chan relayAudioFrame, 5), cancel: cancel}
 	c.audioPeers[p.ID] = pipe
 	c.touch(p, s.stamp())
 	done := c.audioDone
@@ -182,7 +193,7 @@ func (s *service) handleCallAudio(w http.ResponseWriter, r *http.Request) {
 			target := c.audioPeers[other]
 			if target != nil {
 				select {
-				case target.inbox <- frame:
+				case target.inbox <- relayAudioFrame{payload: frame, received: now}:
 				default:
 					// Drop the oldest packet when the listener cannot keep up.
 					select {
@@ -190,7 +201,7 @@ func (s *service) handleCallAudio(w http.ResponseWriter, r *http.Request) {
 					default:
 					}
 					select {
-					case target.inbox <- frame:
+					case target.inbox <- relayAudioFrame{payload: frame, received: now}:
 					default:
 					}
 				}
@@ -205,8 +216,11 @@ func (s *service) handleCallAudio(w http.ResponseWriter, r *http.Request) {
 		case <-done:
 			return
 		case frame := <-pipe.inbox:
-			op, stop := context.WithTimeout(ctx, time.Second)
-			err := conn.Write(op, websocket.MessageBinary, frame)
+			if !frame.fresh(time.Now()) {
+				continue
+			}
+			op, stop := context.WithTimeout(ctx, audioWriteTimeout)
+			err := conn.Write(op, websocket.MessageBinary, frame.payload)
 			stop()
 			if err != nil {
 				return

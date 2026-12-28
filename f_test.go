@@ -511,7 +511,7 @@ func TestPublicProfiles(t *testing.T) {
 	f.request("GET", "/v1/users/no_such_user", alice, nil, 404, nil)
 	var data map[string]any
 	f.request("GET", "/v1/users/bob", alice, nil, 200, &data)
-	if data["id"] != float64(101) || data["online"] != nil || data["has_chat"] != false || len(data) != 12 ||
+	if data["id"] != float64(101) || data["online"] != nil || data["has_chat"] != false || len(data) != 13 ||
 		data["primary_username"] != "bob" ||
 		data["avatar_radius"] != float64(46) || data["cover_radius"] != float64(36) ||
 		data["name_font"] != float64(0) || data["username_font"] != float64(0) || data["username_contrast"] != float64(0) {

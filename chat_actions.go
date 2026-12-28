@@ -21,6 +21,11 @@ func (s *service) sendMessageBatch(w http.ResponseWriter, r *http.Request) {
 		reject(w, 400, "invalid_message_batch")
 		return
 	}
+	for i := range in.Items {
+		if !s.resolveMessageRecipient(w, ctx, &in.Items[i]) {
+			return
+		}
+	}
 	recipient := in.Items[0].Recipient
 	clientIDs := make(map[string]bool, len(in.Items))
 	for _, item := range in.Items {

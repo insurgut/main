@@ -177,7 +177,8 @@ func (b *callBroker) view(c *rtcCall, p callAccount, after, now int64) rtcCallVi
 
 func (s *service) handleCallStart(w http.ResponseWriter, r *http.Request) {
 	var in struct {
-		Recipient string `json:"recipient"`
+		Recipient   string `json:"recipient"`
+		RecipientID string `json:"recipient_id"`
 	}
 	if !readJSON(w, r, 1024, &in) {
 		return
@@ -189,6 +190,24 @@ func (s *service) handleCallStart(w http.ResponseWriter, r *http.Request) {
 	}
 	if !s.limit(w, r, "call-start:"+caller.Name, 15, 60) {
 		return
+	}
+	if in.RecipientID != "" {
+		resolved, err := s.ownerByPublicProfileID(r.Context(), in.RecipientID)
+		switch {
+		case errors.Is(err, errInvalidPublicProfileID):
+			reject(w, 400, "invalid_recipient")
+			return
+		case errors.Is(err, sql.ErrNoRows):
+			reject(w, 404, "call_unavailable")
+			return
+		case err != nil:
+			internal(w, err)
+			return
+		case in.Recipient != "" && resolved != in.Recipient:
+			reject(w, 400, "invalid_recipient")
+			return
+		}
+		in.Recipient = resolved
 	}
 	if !usernamePattern.MatchString(in.Recipient) || in.Recipient == caller.Name {
 		reject(w, 400, "invalid_recipient")
@@ -320,6 +339,11 @@ func (s *service) handleCallAction(w http.ResponseWriter, r *http.Request) {
 	}
 	switch in.Action {
 	case "accept":
+		if c.state == "active" && p.ID == c.recipient.ID && c.recipient.Key == p.Key {
+			c.touch(p, now)
+			write(w, 200, b.view(c, p, 0, now))
+			return
+		}
 		if c.state != "ringing" || p.ID != c.recipient.ID {
 			reject(w, 409, "call_state")
 			return

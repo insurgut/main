@@ -183,3 +183,14 @@ func TestEncryptedCallHeartbeatGrace(t *testing.T) {
 		t.Fatal("unfinished encrypted handshake deadline changed")
 	}
 }
+
+func TestRelayAudioFrameFreshness(t *testing.T) {
+	now := time.Now()
+	frame := relayAudioFrame{payload: []byte{1, 2}, received: now}
+	if !frame.fresh(now.Add(20 * time.Millisecond)) {
+		t.Fatal("fresh frame dropped")
+	}
+	if frame.fresh(now.Add(maxRelayFrameAge + time.Millisecond)) {
+		t.Fatal("stale frame must not be replayed")
+	}
+}

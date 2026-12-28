@@ -5,6 +5,11 @@
     "path": "/v1/15a9"
   },
   {
+    "method": "GET",
+    "operation": "/v1/app-update",
+    "path": "/v1/f3ad"
+  },
+  {
     "method": "POST",
     "operation": "/v1/auth/enroll",
     "path": "/v1/02d5"
