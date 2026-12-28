@@ -1,4 +1,4 @@
-name: Publish verified yeчат APK
+name: Publish verified yeчат APK distribution
 on:
   push:
     branches: [build/overnight-yechat-0718]
@@ -45,5 +45,21 @@ jobs:
           printf '%s  %s\n' "$digest" "$apk" | sha256sum -c
           signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
           "$signer" verify --print-certs "$apk" | grep -F 'certificate SHA-256 digest: 0a706aa51b7335b8847de1dc9eebe86c10bd38ee5a2a6941c817cb294d814011'
-          jq -er '.notes' release/current.json > release-notes.txt
-          gh release create "v$version" "$apk" --repo "$GITHUB_REPOSITORY" --target "$commit" --title "yeчат $version" --notes-file release-notes.txt
+          # Publish the checked APK to a separate immutable distribution branch.
+          # The application/server source branches do not receive the binary.
+          python3 - "$apk" <<'PYDATA'
+          import base64,json,sys
+          with open(sys.argv[1],"rb") as f:
+              payload={"content":base64.b64encode(f.read()).decode("ascii"),"encoding":"base64"}
+          with open("apk-blob.json","w") as f: json.dump(payload,f,separators=(",",":"))
+          PYDATA
+          blob="$(gh api --method POST "repos/$GITHUB_REPOSITORY/git/blobs" --input apk-blob.json --jq .sha)"
+          [[ "$blob" =~ ^[a-f0-9]{64}$|^[a-f0-9]{40}$ ]]
+          base="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$commit" --jq .tree.sha)"
+          jq -n --arg base "$base" --arg name "release/$apk" --arg blob "$blob" '{base_tree:$base,tree:[{path:$name,mode:"100644",type:"blob",sha:$blob}]}' > tree.json
+          tree="$(gh api --method POST "repos/$GITHUB_REPOSITORY/git/trees" --input tree.json --jq .sha)"
+          jq -n --arg tree "$tree" --arg parent "$commit" --arg msg "Verified yechat APK $version" '{message:$msg,tree:$tree,parents:[$parent]}' > commit.json
+          published="$(gh api --method POST "repos/$GITHUB_REPOSITORY/git/commits" --input commit.json --jq .sha)"
+          jq -n --arg ref "refs/heads/apk/$version" --arg sha "$published" '{ref:$ref,sha:$sha}' > ref.json
+          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" --input ref.json --jq .ref
+          printf 'APK_URL=https://raw.githubusercontent.com/%s/%s/release/%s\n' "$GITHUB_REPOSITORY" "$published" "$apk"

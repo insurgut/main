@@ -643,7 +643,7 @@ index 57fd9be..e8cca14 100644
                  RightSwitch(key, label, key in flags,
                      canSave && !busy && (owner || (key in mine && key !in ownerOnlyDelegation)))
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
-index a586c93..01fb08c 100644
+index a586c93..4cb662f 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionSpacesScreen.kt
 @@ -11,6 +11,19 @@ import dev.kyralabs.pingogram.core.navigation.YechatServersRoute
@@ -679,11 +679,28 @@ index a586c93..01fb08c 100644
  private data class SpaceDraft(val id: Long, val topic: Long, val body: String, val nonce: String)
  private data class SpaceNav(val id: Long? = null, val topic: Long? = null, val title: String = "Серверы")
 -private data class SpaceTopic(val id: Long, val title: String, val announcement: Boolean = false, val tag: String = "", val kind:String="text", val parent:Long=0L)
-+private data class SpaceTopic(val id: Long, val title: String, val announcement: Boolean = false, val tag: String = "", val kind:String="text", val parent:Long=0L, val isPrivate:Boolean=false)
++private data class SpaceTopic(val id: Long, val title: String, val announcement: Boolean = false, val tag: String = "", val kind:String="text", val parent:Long=0L, val isPrivate:Boolean=false, val voiceCount:Int=0)
  private data class SpacePost(val id: Long, val user: String, val body: String, val created: Long,
      val noticeSeconds: Int? = null) {
      override fun toString() = "SpacePost"
-@@ -201,11 +213,10 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+@@ -118,6 +130,7 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+         val drafts = remember(nav.id) { mutableMapOf<Long, ComposerText>() }
+         val composer = remember(nav) { drafts.getOrPut(nav.topic ?: -1L) { ComposerText() } }
+         var channelIndex by remember(nav.id) { mutableStateOf(emptyList<SpaceTopic>()) }
++        var channelCategories by remember(nav.id) { mutableStateOf(emptyList<String>()) }
+         var serverTitle by remember(nav.id) { mutableStateOf("") }
+         val noticeComposer = remember(nav) { ComposerText() }
+         var noticeTarget by remember(nav) { mutableStateOf<NoticeTarget?>(null) }
+@@ -190,7 +203,7 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+             while (true) {
+                 try {
+                     val requestStarted = SystemClock.elapsedRealtime()
+-                    val fresh = relay.discussionRequest("GET", id, topic ?: 0L)
++                    val fresh = relay.discussionRequest("GET", id, topic ?: 0L,directoryOnly=id!=null&&topic==null)
+                     if (id == null) list = fresh else {
+                         if (topic != null && fresh.optBoolean("sealed")) {
+                             clock = SystemClock.elapsedRealtime()
+@@ -201,12 +214,12 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
                          }
                          // Clear plaintext notice data from the independently retained message page.
                          fresh.remove("notices")
@@ -694,11 +711,28 @@ index a586c93..01fb08c 100644
 -                                when(kind){"voice"->"Голос · ";"forum"->"Форум · ";else->""}+it.getString("title")
 -                            SpaceTopic(it.getLong("id"),label,tag=it.optString("tag"),kind=kind,parent=it.optLong("parent"))
 +                            SpaceTopic(it.getLong("id"),it.getString("title"),tag=it.optString("tag"),
-+                                kind=kind,parent=it.optLong("parent"),isPrivate=it.optBoolean("private"))
++                                kind=kind,parent=it.optLong("parent"),isPrivate=it.optBoolean("private"),voiceCount=it.optInt("voice_count"))
                          }
++                        channelCategories=fresh.optJSONArray("categories")?.let{array->List(array.length()){index->array.optString(index)}}.orEmpty()
                          serverTitle = fresh.getJSONObject("space").getString("title")
                          detail = fresh
-@@ -360,20 +371,45 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                     }
+@@ -216,7 +229,7 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                 } catch (_: Exception) {
+                     failed = true
+                     // Membership might have been revoked. Do not show previously loaded data after a failed check.
+-                    if (id == null) list = null else { detail = null; older = emptyList(); cursor = null; notices = emptyList(); channelIndex = emptyList() }
++                    if (id == null) list = null else { detail = null; older = emptyList(); cursor = null; notices = emptyList(); channelIndex = emptyList(); channelCategories=emptyList() }
+                 }
+                 delay(if (id == null) 12000L else 4000L)
+             }
+@@ -355,25 +368,50 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                 onBack = ::back,
+             )
+         } else if(id!=null && topic!=null && relay!=null && focused?.kind=="voice"){
+-            key(id,topic){VoiceRoom(relay,id,topic,focused.title,::back)}
++            key(id,topic){VoiceRoom(relay,id,topic,focused.title,::back,focused.voiceCount)}
+         } else if(topic!=null && focused?.kind=="forum"){
              ForumRoom(focused.title,detail?.rows("topics").orEmpty().filter{it.optLong("parent")==topic},
                  if("create_topics" in detail?.optJSONObject("permissions").discussionFlags()) ({form=SpaceForm.Thread}) else null,
                  ::selectChannel,::back)
@@ -726,7 +760,7 @@ index a586c93..01fb08c 100644
 +                    }
 +                }else DiscussionChannelList(serverTitle,channels,current=null,
 +                    select={key->if(!busy)channelIndex.firstOrNull{it.id==key}?.let{selectChannel(it.id,it.title)}},
-+                    modifier=Modifier.padding(padding))
++                    modifier=Modifier.padding(padding),categories=channelCategories)
 +            }
          } else if (topic == null) {
 -            val payload = if (id == null) list else detail
@@ -751,7 +785,7 @@ index a586c93..01fb08c 100644
              DiscussionTopicsSurface(
                  state = ForumTopicsUiState(
                      header = header,
-@@ -383,52 +419,27 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+@@ -383,52 +421,27 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
                          rows.isEmpty() -> TopicsContent.Empty
                          else -> TopicsContent.Content(mapped.map { (key, row) -> mapDiscussionTopic(key, row) }.toImmutableList(), true)
                      },
@@ -811,7 +845,7 @@ index a586c93..01fb08c 100644
                      { input = ""; form = SpaceForm.Create }
                  } else null,
              )
-@@ -458,7 +469,7 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+@@ -458,7 +471,7 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
              val target = noticeTarget
              val activeComposer = if (target != null) noticeComposer else composer
              val channels = remember(channelIndex) { channelIndex.map {
@@ -820,11 +854,19 @@ index a586c93..01fb08c 100644
              } }
              val changeAllowed = !busy && target == null && detail != null
              DiscussionChannels(
-@@ -598,6 +609,8 @@ private fun discussionHeader(id: Long?, title: String, status: String?) = ChatHe
+@@ -472,6 +485,7 @@ internal fun YechatDiscussionSpacesScreen(route: YechatServersRoute, onClose: ()
+                 onCreate = if ("create_topics" in permissions) ({
+                     form = SpaceForm.Channel
+                 }) else null,
++                categories=channelCategories,
+             ) {
+                 key(id, topic) {
+                     DiscussionConversationSurface(
+@@ -598,6 +612,8 @@ private fun discussionHeader(id: Long?, title: String, status: String?) = ChatHe
      opensChatInfo = true,
  )
  
-+private fun SpaceTopic.channel() = DiscussionChannel(id,title,tag,badge(),kind,isPrivate,parent)
++private fun SpaceTopic.channel() = DiscussionChannel(id,title,tag,badge(),kind,isPrivate,parent,voiceCount)
 +
  private fun SpaceTopic.badge() = TopicIcon(
      color = TopicColor.entries[Math.floorMod(if (tag.isBlank()) id.hashCode() else tag.hashCode(), TopicColor.entries.size)],
@@ -844,7 +886,7 @@ index 5696eaa..d2bd6f6 100644
 +    }
  }
 diff --git a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannels.kt b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannels.kt
-index 8051ac2..b36b1f4 100644
+index 8051ac2..db44c05 100644
 --- a/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannels.kt
 +++ b/feature/chat/src/main/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannels.kt
 @@ -2,6 +2,12 @@ package dev.kyralabs.pingogram.feature.chat.ui
@@ -860,7 +902,7 @@ index 8051ac2..b36b1f4 100644
  import androidx.compose.foundation.lazy.LazyColumn
  import androidx.compose.foundation.lazy.items
  import androidx.compose.foundation.lazy.rememberLazyListState
-@@ -19,10 +25,34 @@ import androidx.compose.ui.unit.dp
+@@ -19,10 +25,38 @@ import androidx.compose.ui.unit.dp
  import dev.kyralabs.pingogram.core.ui.R as UiR
  import dev.kyralabs.pingogram.feature.chat.ui.saved.LocalConversationTabs
  import dev.kyralabs.pingogram.feature.chat.ui.topics.TopicIcon
@@ -870,15 +912,19 @@ index 8051ac2..b36b1f4 100644
 -data class DiscussionChannel(val id: Long, val name: String, val tag: String, val icon: TopicIcon)
 +data class DiscussionChannel(
 +    val id:Long,val name:String,val tag:String,val icon:TopicIcon,
-+    val kind:String="text",val isPrivate:Boolean=false,val parent:Long=0L,
++    val kind:String="text",val isPrivate:Boolean=false,val parent:Long=0L,val voiceCount:Int=0,
 +)
 +
 +internal data class DiscussionChannelSection(val key:String,val label:String,val channels:List<DiscussionChannel>)
 +
-+internal fun groupDiscussionChannels(channels:List<DiscussionChannel>,filter:String):List<DiscussionChannelSection>{
++internal fun groupDiscussionChannels(channels:List<DiscussionChannel>,filter:String,declaredCategories:List<String> = emptyList()):List<DiscussionChannelSection>{
 +    val lookup=channels.associateBy{it.id}
 +    val query=filter.trim().removePrefix("#")
 +    val grouped=linkedMapOf<String,Pair<String,MutableList<DiscussionChannel>>>()
++    for(category in declaredCategories.distinct()){
++        val label=category.ifEmpty{"Каналы"}
++        if(query.isBlank()||label.contains(query,true))grouped["category:$category"]=label to mutableListOf()
++    }
 +    for(channel in channels){
 +        val key=if(channel.parent>0)"forum:${channel.parent}" else "category:${channel.tag.trim()}"
 +        val label=if(channel.parent>0)"Обсуждения · "+(lookup[channel.parent]?.name?:"Форум") else channel.tag.trim().ifEmpty{"Каналы"}
@@ -897,7 +943,7 @@ index 8051ac2..b36b1f4 100644
  
  @Composable
  private fun ChannelAction(label: String, icon: Int, onClick: () -> Unit) {
-@@ -34,51 +64,66 @@ private fun ChannelAction(label: String, icon: Int, onClick: () -> Unit) {
+@@ -34,51 +68,68 @@ private fun ChannelAction(label: String, icon: Int, onClick: () -> Unit) {
  }
  
  @Composable
@@ -907,7 +953,7 @@ index 8051ac2..b36b1f4 100644
 +fun DiscussionChannelList(
 +    server:String,channels:List<DiscussionChannel>,current:Long?,
 +    select:(Long)->Unit,info:(()->Unit)?=null,manage:(()->Unit)?=null,create:(()->Unit)?=null,
-+    modifier:Modifier=Modifier,
++    modifier:Modifier=Modifier,categories:List<String> = emptyList(),
  ) {
 -    var filter by remember { mutableStateOf("") }
 -    val sections = remember(channels, filter) {
@@ -935,7 +981,7 @@ index 8051ac2..b36b1f4 100644
 -                        style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
 +    var filter by rememberSaveable { mutableStateOf("") }
 +    var collapsed by rememberSaveable { mutableStateOf(arrayListOf<String>()) }
-+    val sections=remember(channels,filter){groupDiscussionChannels(channels,filter)}
++    val sections=remember(channels,filter,categories){groupDiscussionChannels(channels,filter,categories)}
 +    Column(modifier.fillMaxSize().imePadding().padding(horizontal=12.dp)){
 +        if(info!=null){
 +            Row(Modifier.fillMaxWidth().heightIn(min=48.dp).clickable(onClick=info).padding(horizontal=8.dp),
@@ -986,6 +1032,8 @@ index 8051ac2..b36b1f4 100644
 +                        Spacer(Modifier.width(10.dp))
 +                        Text(row.name,Modifier.weight(1f),style=MaterialTheme.typography.bodyLarge,
 +                            color=if(active)tint else MaterialTheme.colorScheme.onSurface,maxLines=1,overflow=TextOverflow.Ellipsis)
++                        if(row.kind=="voice")Text("${row.voiceCount.coerceIn(0,12)}/12",style=MaterialTheme.typography.labelSmall,
++                            color=MaterialTheme.colorScheme.onSurfaceVariant,modifier=Modifier.padding(end=8.dp))
 +                        if(row.isPrivate)Icon(painterResource(UiR.drawable.ic_lock),"Приватный канал",Modifier.size(15.dp),tint=tint)
 +                    }
                  }
@@ -1003,7 +1051,16 @@ index 8051ac2..b36b1f4 100644
              }
          }
      }
-@@ -99,7 +144,7 @@ fun DiscussionChannels(
+@@ -89,7 +140,7 @@ private fun ChannelDirectory(
+ fun DiscussionChannels(
+     server: String, channels: List<DiscussionChannel>, current: Long, readOnly: Boolean,
+     enabled: Boolean, onSelect: (Long) -> Unit, onInfo: () -> Unit, onManage: (() -> Unit)?,
+-    onCreate: (() -> Unit)?, content: @Composable () -> Unit,
++    onCreate: (() -> Unit)?, categories:List<String> = emptyList(), content: @Composable () -> Unit,
+ ) {
+     val drawer = rememberDrawerState(DrawerValue.Closed)
+     val scope = rememberCoroutineScope()
+@@ -99,11 +150,11 @@ fun DiscussionChannels(
          val wide = maxWidth >= 820.dp
          val rail = !wide && maxWidth >= 390.dp && LocalDensity.current.fontScale <= 1.2f
          val panel: @Composable () -> Unit = {
@@ -1012,7 +1069,12 @@ index 8051ac2..b36b1f4 100644
                  select = { if (!wide) close(); if (enabled && it != current) onSelect(it) },
                  info = { if (!wide) close(); if (enabled) onInfo() },
                  manage = onManage?.let { action -> { if (!wide) close(); if (enabled) action() } },
-@@ -127,7 +172,7 @@ fun DiscussionChannels(
+-                create = onCreate?.let { action -> { if (!wide) close(); if (enabled) action() } })
++                create = onCreate?.let { action -> { if (!wide) close(); if (enabled) action() } },categories=categories)
+         }
+         val body: @Composable () -> Unit = {
+             Row(Modifier.fillMaxSize()) {
+@@ -127,7 +178,7 @@ fun DiscussionChannels(
                                      val selected = current == channel.id
                                      NavigationRailItem(selected = selected, enabled = enabled,
                                          onClick = { if (selected) open() else onSelect(channel.id) },
@@ -1023,10 +1085,10 @@ index 8051ac2..b36b1f4 100644
                              }
 diff --git a/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannelGroupingTest.kt b/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannelGroupingTest.kt
 new file mode 100644
-index 0000000..e07e49f
+index 0000000..0e97b6f
 --- /dev/null
 +++ b/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/DiscussionChannelGroupingTest.kt
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,38 @@
 +package dev.kyralabs.pingogram.feature.chat.ui
 +
 +import dev.kyralabs.pingogram.core.domain.model.TopicColor
@@ -1051,6 +1113,12 @@ index 0000000..e07e49f
 +        assertEquals(listOf(2L,3L),groups[1].channels.map{it.id})
 +        assertTrue(groups[1].channels.last().isPrivate)
 +        assertEquals(listOf(6L),groups.last().channels.map{it.id})
++    }
++    @Test fun declaredEmptyCategoriesStayVisibleAndOrdered(){
++        val groups=groupDiscussionChannels(channels,"",listOf("Аудио","Пустая","Текст"))
++        assertEquals(listOf("Аудио","Пустая","Текст"),groups.take(3).map{it.label})
++        assertTrue(groups[1].channels.isEmpty())
++        assertEquals("Пустая",groupDiscussionChannels(channels,"пустая",listOf("Пустая")).single().label)
 +    }
 +    @Test fun searchMatchesNameCategoryAndForumParent(){
 +        assertEquals(listOf(3L),groupDiscussionChannels(channels,"#закрытый").flatMap{it.channels}.map{it.id})
