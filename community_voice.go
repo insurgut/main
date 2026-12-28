@@ -21,6 +21,12 @@ type listener struct {
 	output chan []byte
 }
 
+func (v *communityMixer) count(topic int64) int {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	return len(v.rooms[topic])
+}
+
 func (v *communityMixer) enter(topic int64, actor int) *listener {
 	v.mu.Lock()
 	defer v.mu.Unlock()

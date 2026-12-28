@@ -262,3 +262,67 @@ func TestCommunityPublicMemberIDsAndInviteHistory(t *testing.T) {
 	update(owner, obj{"action": "ban", "member_id": memberProfile.PublicID}, 200)
 	f.request("GET", detail, member, nil, 404, nil)
 }
+
+func TestCommunityDirectoryFastPathPrivacyAndVoiceCounts(t *testing.T) {
+	f := newChatActionFixture(t)
+	owner, _ := f.signup("directoryowner", "")
+	member, _ := f.signup("directorymember", "")
+	var ownerID, memberID int
+	if err := f.s.db.QueryRow("SELECT id FROM profiles WHERE owner='directoryowner'").Scan(&ownerID); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.db.QueryRow("SELECT id FROM profiles WHERE owner='directorymember'").Scan(&memberID); err != nil {
+		t.Fatal(err)
+	}
+	outsider, _ := f.signup("directoryoutside", "")
+	var room discussionSpace
+	f.request("POST", "/v1/spaces", owner, obj{"action": "create", "title": "Directory test"}, 201, &room)
+	root := fmt.Sprintf("/v1/spaces/%d", room.ID)
+	admin := fmt.Sprintf("/v1/spaces/metadata/%d", room.ID)
+	f.request("POST", "/v1/spaces", member, obj{"action": "join", "invite": room.Invite}, 200, nil)
+	for _, title := range []string{"Public", "Secret", "Empty"} {
+		f.request("POST", admin, owner, obj{"action": "category", "title": title}, 200, nil)
+	}
+	var public, private obj
+	f.request("POST", admin, owner, obj{"action": "channel", "kind": "voice", "title": "General voice", "tag": "Public"}, 200, &public)
+	f.request("POST", admin, owner, obj{"action": "channel", "kind": "voice", "title": "Private voice", "tag": "Secret", "private": true}, 200, &private)
+	publicID, privateID := int64(public["id"].(float64)), int64(private["id"].(float64))
+	if f.s.voiceRooms.enter(publicID, memberID) == nil || f.s.voiceRooms.enter(privateID, ownerID) == nil {
+		t.Fatal("mixer registration failed")
+	}
+	defer f.s.voiceRooms.leave(publicID, memberID)
+	defer f.s.voiceRooms.leave(privateID, ownerID)
+	// A valid legacy announcement is readable through the regular feed but not the directory route.
+	legacy, err := f.s.db.Exec(`INSERT INTO discussion_posts(space,topic,writer,nonce,body,created) VALUES(?,0,?,'legacy-dir',x'',?)`, room.ID, ownerID, f.s.stamp())
+	if err != nil {
+		t.Fatal(err)
+	}
+	legacyID, err := legacy.LastInsertId()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.s.db.Exec("UPDATE discussion_posts SET body=? WHERE id=?", f.s.sealSecret(fmt.Sprintf("discussion-post:%d", legacyID), []byte("visible announcement")), legacyID); err != nil {
+		t.Fatal(err)
+	}
+	type directoryReply struct {
+		Categories []string
+		Topics     []discussionTopic
+		Posts      []discussionPost
+		Directory  bool
+	}
+	var normal, memberDir, ownerDir directoryReply
+	f.request("GET", root, member, nil, 200, &normal)
+	f.request("GET", root+"?directory=1", member, nil, 200, &memberDir)
+	f.request("GET", root+"?directory=1", owner, nil, 200, &ownerDir)
+	f.request("GET", root+"?directory=1", outsider, nil, 404, nil)
+	if len(normal.Posts) != 1 || len(memberDir.Posts) != 0 || !memberDir.Directory {
+		t.Fatalf("directory must not fetch posts: %+v", memberDir)
+	}
+	if len(memberDir.Categories) != 1 || memberDir.Categories[0] != "Public" || len(memberDir.Topics) != 1 ||
+		memberDir.Topics[0].ID != publicID || memberDir.Topics[0].VoiceCount != 1 {
+		t.Fatalf("member privacy: %+v", memberDir)
+	}
+	if len(ownerDir.Categories) != 3 || len(ownerDir.Topics) != 2 || ownerDir.Topics[1].VoiceCount != 1 {
+		t.Fatalf("owner directory: %+v", ownerDir)
+	}
+}

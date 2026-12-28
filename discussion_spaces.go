@@ -58,12 +58,13 @@ type discussionSpace struct {
 	Invite string `json:"invite,omitempty"`
 }
 type discussionTopic struct {
-	Parent  int64  `json:"parent,omitempty"`
-	Kind    string `json:"kind,omitempty"`
-	Private bool   `json:"private,omitempty"`
-	ID      int64  `json:"id"`
-	Title   string `json:"title"`
-	Tag     string `json:"tag,omitempty"`
+	Parent     int64  `json:"parent,omitempty"`
+	Kind       string `json:"kind,omitempty"`
+	Private    bool   `json:"private,omitempty"`
+	VoiceCount int    `json:"voice_count,omitempty"`
+	ID         int64  `json:"id"`
+	Title      string `json:"title"`
+	Tag        string `json:"tag,omitempty"`
 }
 type discussionPost struct {
 	ID         int64  `json:"id"`
@@ -305,6 +306,11 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 			*dst = n
 		}
 	}
+	directoryOnly := r.URL.Query().Get("directory") == "1"
+	if directoryOnly && (topic != 0 || before != 0) {
+		reject(w, 400, "invalid_space_page")
+		return
+	}
 	ctx := r.Context()
 	// A single snapshot prevents access and pagination from racing.
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -360,6 +366,9 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 				internal(w, e)
 				return
 			}
+			if item.Kind == "voice" {
+				item.VoiceCount = s.voiceRooms.count(item.ID)
+			}
 			topics = append(topics, item)
 		}
 	}
@@ -367,6 +376,32 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 	rows.Close()
 	if err != nil {
 		internal(w, err)
+		return
+	}
+	flags := []string{}
+	for _, k := range extraNames {
+		if d.Owner || granted(tx, id, actor, k) {
+			flags = append(flags, k)
+		}
+	}
+	var icon string
+	if e := tx.QueryRow("SELECT icon FROM community_config WHERE space=?", id).Scan(&icon); e != nil && !errors.Is(e, sql.ErrNoRows) {
+		internal(w, e)
+		return
+	}
+	categories, err := discussionVisibleCategories(tx, id, d.Owner || granted(tx, id, actor, "manage_categories"), topics)
+	if err != nil {
+		internal(w, err)
+		return
+	}
+	feed := map[string]any{"icon": icon, "extras": flags, "space": d, "topics": topics, "categories": categories, "posts": []discussionPost{}, "next": 0, "sealed": true, "role": role, "permissions": caps.wire()}
+	if directoryOnly {
+		feed["directory"] = true
+		if err = tx.Commit(); err != nil {
+			internal(w, err)
+			return
+		}
+		write(w, 200, feed)
 		return
 	}
 	sealedOK := discussionSealedQuery(r)
@@ -414,18 +449,7 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 		posts = posts[:50]
 		next = posts[len(posts)-1].ID
 	}
-	flags := []string{}
-	for _, k := range extraNames {
-		if d.Owner || granted(tx, id, actor, k) {
-			flags = append(flags, k)
-		}
-	}
-	var icon string
-	if e := tx.QueryRow("SELECT icon FROM community_config WHERE space=?", id).Scan(&icon); e != nil && !errors.Is(e, sql.ErrNoRows) {
-		internal(w, e)
-		return
-	}
-	feed := map[string]any{"icon": icon, "extras": flags, "space": d, "topics": topics, "posts": posts, "next": next, "sealed": true, "role": role, "permissions": caps.wire()}
+	feed["posts"], feed["next"] = posts, next
 	if r.URL.Query().Get("notices") == "1" && sealedOK && before == 0 {
 		now := s.stamp()
 		notices, err := discussionReadNotices(ctx, tx, id, topic, actor, now)
@@ -441,6 +465,46 @@ func (s *service) readDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 	}
 	write(w, 200, feed)
 }
+func discussionVisibleCategories(tx *sql.Tx, id int64, manage bool, topics []discussionTopic) ([]string, error) {
+	visible := map[string]bool{}
+	for _, topic := range topics {
+		if topic.Parent == 0 {
+			visible[topic.Tag] = true
+		}
+	}
+	rows, err := tx.Query(`SELECT c.title FROM (SELECT space,title,rowid AS seq FROM community_categories WHERE space=?1 UNION ALL SELECT space,title,9999 FROM category_positions WHERE space=?1 AND title='') c LEFT JOIN category_positions p USING(space,title) ORDER BY coalesce(p.pos,999),c.seq`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []string{}
+	seen := map[string]bool{}
+	appendCategory := func(title string) {
+		if !seen[title] {
+			seen[title] = true
+			result = append(result, title)
+		}
+	}
+	for rows.Next() {
+		var title string
+		if err = rows.Scan(&title); err != nil {
+			return nil, err
+		}
+		if manage || visible[title] {
+			appendCategory(title)
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, topic := range topics {
+		if topic.Parent == 0 {
+			appendCategory(topic.Tag)
+		}
+	}
+	return result, nil
+}
+
 func (s *service) changeDiscussionSpace(w http.ResponseWriter, r *http.Request) {
 	id, ok := discussionID(w, r)
 	if !ok {

@@ -56,9 +56,9 @@ jobs:
               (root / f'x{i:02d}.xz').write_bytes(lzma.compress(chunk))
           assert b''.join(lzma.decompress(p.read_bytes()) for p in sorted(root.glob('x*.xz'))) == binary
           PY
-          (cd dist && zip -qr yechat-0.7.22-server-linux-amd64.zip run.py x*.xz catalog-assets client-release.json)
+          (cd dist && zip -qr yechat-0.7.23-server-linux-amd64.zip run.py x*.xz catalog-assets client-release.json)
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-0.7.22-server-linux-amd64
-          path: dist/yechat-0.7.22-server-linux-amd64.zip
+          name: yechat-0.7.23-server-linux-amd64
+          path: dist/yechat-0.7.23-server-linux-amd64.zip
           if-no-files-found: error
