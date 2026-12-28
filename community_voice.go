@@ -73,20 +73,45 @@ func (v *communityMixer) mix(topic int64) {
 			if len(frames) == 0 || own != nil && len(frames) == 1 {
 				continue
 			}
-			data := make([]byte, 640)
-			for i, sample := range sum {
-				if own != nil {
-					sample -= int(int16(binary.LittleEndian.Uint16(own[2*i:])))
-				}
-				binary.LittleEndian.PutUint16(data[2*i:], uint16(max(-32768, min(32767, sample))))
-			}
-			select {
-			case p.output <- data:
-			default:
-			}
+			data := mixCommunityVoice(sum, own)
+			pushLatestVoiceFrame(p.output, data)
 		}
 		v.mu.Unlock()
 	}
+}
+func pushLatestVoiceFrame(q chan []byte, frame []byte) {
+	select {
+	case q <- frame:
+		return
+	default:
+	}
+	select {
+	case <-q:
+	default:
+	}
+	select {
+	case q <- frame:
+	default:
+	}
+}
+
+func mixCommunityVoice(sum [320]int, own []byte) []byte {
+	peak := 0
+	for i, sample := range sum {
+		if own != nil {
+			sample -= int(int16(binary.LittleEndian.Uint16(own[2*i:])))
+		}
+		sum[i] = sample
+		peak = max(peak, sample, -sample)
+	}
+	data := make([]byte, 640)
+	for i, sample := range sum {
+		if peak > 32768 {
+			sample = sample * 32767 / peak
+		}
+		binary.LittleEndian.PutUint16(data[2*i:], uint16(max(-32768, min(32767, sample))))
+	}
+	return data
 }
 func (s *service) voiceAccess(ctx context.Context, sess session, id, topic int64) (int, bool) {
 	tx, err := s.db.BeginTx(ctx, nil)
@@ -163,15 +188,14 @@ func (s *service) roomVoice(w http.ResponseWriter, r *http.Request) {
 			if n > 80 {
 				return
 			}
-			select {
-			case rx <- b:
-			case <-ctx.Done():
+			if ctx.Err() != nil {
 				return
 			}
+			pushLatestVoiceFrame(rx, b)
 		}
 	}()
 	writeFrame := func(t websocket.MessageType, b []byte) bool {
-		short, end := context.WithTimeout(ctx, 2*time.Second)
+		short, end := context.WithTimeout(ctx, 500*time.Millisecond)
 		defer end()
 		return conn.Write(short, t, b) == nil
 	}
@@ -197,16 +221,21 @@ func (s *service) roomVoice(w http.ResponseWriter, r *http.Request) {
 			}
 			if speak != allowed {
 				speak = allowed
+				if !speak {
+					for len(l.input) > 0 {
+						select {
+						case <-l.input:
+						default:
+						}
+					}
+				}
 				if !status() {
 					return
 				}
 			}
 		case b := <-rx:
 			if speak {
-				select {
-				case l.input <- b:
-				default:
-				}
+				pushLatestVoiceFrame(l.input, b)
 			}
 		case out := <-l.output:
 			if !writeFrame(websocket.MessageBinary, out) {
