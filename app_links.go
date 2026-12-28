@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-var appPath = regexp.MustCompile("^/([a-z0-9_]{3,32}|i/~?[a-z0-9][a-z0-9-]{1,46}[a-z0-9]|(i|invite)/[A-Za-z0-9_-]{24}|server/[a-z0-9][a-z0-9-]{1,46}[a-z0-9]|profile/[1-9][0-9]{2,7}/[a-z0-9_]{3,32})$")
+var appPath = regexp.MustCompile("^/([a-z0-9_]{3,32}|i/~?[a-z0-9][a-z0-9-]{1,46}[a-z0-9]|(i|invite)/[A-Za-z0-9_-]{24}|server/[a-z0-9][a-z0-9-]{1,46}[a-z0-9]|profile/[A-Za-z0-9]{5}|profile/[1-9][0-9]{2,7}/[a-z0-9_]{3,32})$")
 
 func (s *service) publicLink(w http.ResponseWriter, r *http.Request) bool {
 	if r.Method != "GET" && r.Method != "HEAD" || r.URL.RawQuery != "" || r.URL.ForceQuery || r.URL.RawPath != "" {
@@ -27,6 +27,25 @@ func (s *service) publicLink(w http.ResponseWriter, r *http.Request) bool {
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'sha256-t12Zjq70k7vnpIiS9uJLHAGyg0m8/yQf2uqkDkmU6jo='; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	path := strings.TrimPrefix(r.URL.Path, "/")
+	if value, ok := strings.CutPrefix(path, "profile/"); ok && !strings.Contains(value, "/") {
+		if !s.limit(w, r, "public-link:"+peerAddress(r), 120, 60) {
+			return true
+		}
+		id, valid := normalizePublicProfileID(value)
+		if !valid {
+			http.Error(w, "Профиль не найден. Проверь ID.", http.StatusNotFound)
+			return true
+		}
+		if _, err := s.ownerByPublicProfileID(r.Context(), id); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				http.Error(w, "Профиль не найден. Проверь ID.", http.StatusNotFound)
+			} else {
+				internal(w, err)
+			}
+			return true
+		}
+		path = "profile/" + id
+	}
 	if !strings.Contains(path, "/") {
 		if !s.limit(w, r, "public-link:"+peerAddress(r), 120, 60) {
 			return true
