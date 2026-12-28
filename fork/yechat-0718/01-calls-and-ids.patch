@@ -788,7 +788,7 @@ index b2fd7f1..90ccbbb 100644
                  val ids = chat?.let { longArrayOf(it.id) } ?: longArrayOf()
                  TdApi.Chats(ids.size, ids)
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatCallAudioRoute.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatCallAudioRoute.kt
-index 9ed632f..3df2dee 100644
+index 9ed632f..e80566b 100644
 --- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatCallAudioRoute.kt
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatCallAudioRoute.kt
 @@ -12,7 +12,7 @@ internal fun yeChatCallAttributes(): AudioAttributes =
@@ -800,7 +800,17 @@ index 9ed632f..3df2dee 100644
  
  private fun YeChatAudioRouteOption.external(): Boolean = type in setOf(
      AudioDeviceInfo.TYPE_WIRED_HEADSET,
-@@ -44,6 +44,7 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
+@@ -28,7 +28,9 @@ internal fun selectYeChatAudioRoute(
+     available: List<YeChatAudioRouteOption>,
+     systemCurrentId: Int?,
+     loudspeaker: Boolean,
++    preferredId: Int? = null,
+ ): YeChatAudioRouteOption? {
++    available.firstOrNull { it.id == preferredId }?.let { return it }
+     if (loudspeaker) return available.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+     val current = available.firstOrNull { it.id == systemCurrentId && it.external() }
+     return current
+@@ -44,6 +46,7 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
      private var focus: AudioFocusRequest? = null
      private var explicitlyLoud = false
      private var selectedByUs = false
@@ -808,7 +818,7 @@ index 9ed632f..3df2dee 100644
  
      val speakerEnabled: Boolean
          get() = synchronized(monitor) {
-@@ -58,6 +59,48 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
+@@ -58,6 +61,48 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
              }.getOrDefault(explicitlyLoud)
          }
  
@@ -857,7 +867,7 @@ index 9ed632f..3df2dee 100644
      fun start() = synchronized(monitor) {
          if (owner === this) return@synchronized
          owner?.release()
-@@ -79,9 +122,12 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
+@@ -79,9 +124,12 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
          if (owner !== this) return@synchronized false
          val prior = explicitlyLoud
          explicitlyLoud = enabled
@@ -870,16 +880,15 @@ index 9ed632f..3df2dee 100644
              false
          }
      }
-@@ -90,7 +136,7 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
-         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-             val available = manager.availableCommunicationDevices
-             val current = manager.communicationDevice
--            val selected = selectYeChatAudioRoute(
-+            val selected = available.firstOrNull { it.id == preferredDeviceId }?.let { YeChatAudioRouteOption(it.id, it.type) } ?: selectYeChatAudioRoute(
+@@ -94,6 +142,7 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
                  available.map { YeChatAudioRouteOption(it.id, it.type) },
                  current?.id,
                  explicitlyLoud,
-@@ -124,6 +170,7 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
++                preferredDeviceId,
+             ) ?: return@runCatching false
+             val device = available.first { it.id == selected.id }
+             // Selecting an already active device pins it as a communication route, too.
+@@ -124,6 +173,7 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
          priorMode = null
          priorSpeaker = null
          selectedByUs = false
@@ -925,6 +934,21 @@ index 08a4abf..2e24c53 100644
                              pending = null
                              continue
                          }
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAudioHardwareTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAudioHardwareTest.kt
+index 781305d..75ccea6 100644
+--- a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAudioHardwareTest.kt
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAudioHardwareTest.kt
+@@ -20,6 +20,10 @@ class YeChatAudioHardwareTest {
+         assertEquals(speaker, selectYeChatAudioRoute(listOf(earpiece, wired, speaker), 3, true))
+         assertEquals(wired, selectYeChatAudioRoute(listOf(earpiece, wired, speaker), 2, false))
+         assertNull(selectYeChatAudioRoute(listOf(earpiece), 1, true))
++        val all = listOf(earpiece, wired, speaker, bluetooth)
++        assertEquals(earpiece, selectYeChatAudioRoute(all, 3, false, preferredId = 1))
++        assertEquals(bluetooth, selectYeChatAudioRoute(all, 1, false, preferredId = 4))
++        assertEquals(wired, selectYeChatAudioRoute(all, 3, false, preferredId = 999))
+     }
+ 
+     @Test
 diff --git a/feature/settings/src/main/res/values-ru/strings.xml b/feature/settings/src/main/res/values-ru/strings.xml
 index 253c994..9fdbd9b 100644
 --- a/feature/settings/src/main/res/values-ru/strings.xml
