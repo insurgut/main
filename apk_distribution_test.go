@@ -99,7 +99,7 @@ func TestHostedAPKRangeAndBannerBeforeVerification(t *testing.T) {
 	f.s.apkCache.mu.Unlock()
 	var reply appUpdateReply
 	f.request("GET", "/v1/app-update?version=0.7.22", "", nil, 200, &reply)
-	if !reply.Available || reply.URL != r.URL {
+	if !reply.Available || reply.URL != r.URL || reply.SHA256 != r.APKSHA256 {
 		t.Fatalf("update banner: %+v", reply)
 	}
 	f.request("GET", "/v1/app-update?version=0.7.23", "", nil, 200, &reply)

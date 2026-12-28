@@ -35,6 +35,7 @@ type appUpdateReply struct {
 	Available bool   `json:"available"`
 	Version   string `json:"version,omitempty"`
 	URL       string `json:"url,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
 }
 
 func appUpdateFor(client, latest, download, domain string) appUpdateReply {
@@ -107,5 +108,9 @@ func (s *service) handleAppUpdate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	write(w, 200, appUpdateFor(version, release.Version, release.URL, s.domain))
+	offer := appUpdateFor(version, release.Version, release.URL, s.domain)
+	if offer.Available && release.hasAPKParts() {
+		offer.SHA256 = release.APKSHA256
+	}
+	write(w, 200, offer)
 }

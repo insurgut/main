@@ -16,8 +16,21 @@ func (s *service) publicLink(w http.ResponseWriter, r *http.Request) bool {
 		return false
 	}
 	if r.URL.Path == "/.well-known/assetlinks.json" {
-		write(w, 200, []any{map[string]any{"relation": []string{"delegate_permission/common.handle_all_urls"}, "target": map[string]any{
-			"namespace": "android_app", "package_name": "dev.lisurgut.yechat.debug", "sha256_cert_fingerprints": []string{"0A:70:6A:A5:1B:73:35:B8:84:7D:E1:DC:9E:EB:E8:6C:10:BD:38:EE:5A:2A:69:41:C8:17:CB:29:4D:81:40:11"}}}})
+		write(w, 200, []any{map[string]any{
+			"relation": []string{"delegate_permission/common.handle_all_urls"},
+			"target": map[string]any{
+				"namespace": "android_app", "package_name": "dev.lisurgut.yechat.debug",
+				"sha256_cert_fingerprints": []string{"0A:70:6A:A5:1B:73:35:B8:84:7D:E1:DC:9E:EB:E8:6C:10:BD:38:EE:5A:2A:69:41:C8:17:CB:29:4D:81:40:11"},
+			},
+			"relation_extensions": map[string]any{
+				"delegate_permission/common.handle_all_urls": map[string]any{
+					"dynamic_app_link_components": []any{
+						map[string]any{"/": "/downloads/*", "exclude": true},
+						map[string]any{"/": "*"},
+					},
+				},
+			},
+		}})
 		return true
 	}
 	if r.URL.Path == "/healthz" || !appPath.MatchString(r.URL.Path) {

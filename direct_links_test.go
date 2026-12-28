@@ -31,6 +31,13 @@ func TestDirectYeLinks(t *testing.T) {
 	f.request("PUT", "/v1/me/usernames", owner, map[string]string{"revoke_username": "linkowner"}, 200, nil)
 	f.request("GET", "/linkowner", "", nil, 404, nil)
 	f.request("GET", "/profile/"+publicID, "", nil, 200, nil)
+	var links []map[string]any
+	f.request("GET", "/.well-known/assetlinks.json", "", nil, 200, &links)
+	ext := links[0]["relation_extensions"].(map[string]any)["delegate_permission/common.handle_all_urls"].(map[string]any)
+	rules := ext["dynamic_app_link_components"].([]any)
+	if rules[0].(map[string]any)["/"] != "/downloads/*" || rules[0].(map[string]any)["exclude"] != true || rules[1].(map[string]any)["/"] != "*" {
+		t.Fatalf("download App Links rules: %+v", rules)
+	}
 
 	if strings.Contains(landingPage, "intent:") || strings.Contains(landingPage, "package=") {
 		t.Fatal("store fallback")

@@ -43,7 +43,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const serviceVersion = "0.7.25"
+const serviceVersion = "0.7.26"
 
 const schema = `
 CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, secret BLOB NOT NULL, password BLOB, last_step INTEGER NOT NULL);
