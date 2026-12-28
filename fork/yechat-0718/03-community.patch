@@ -1,0 +1,287 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ChannelTree.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ChannelTree.kt
+index 2a03655..7a83370 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ChannelTree.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ChannelTree.kt
+@@ -38,9 +38,13 @@ internal data class TreeOrder(val groups:List<String>,val items:List<Placement>)
+     }
+     fun move(src:Placement,to:Placement,after:Boolean):TreeOrder {
+         if(src==to)return this
++        if(to.group !in groups || src.group !in groups) return this
++        if(src.id!=0L && src !in items || to.id!=0L && to !in items) return this
+         if(src.id==0L){
+             val list=groups-src.group
+-            return copy(groups=list.toMutableList().apply{add(indexOf(to.group)+(if(after)1 else 0),src.group)})
++            val targetIndex=list.indexOf(to.group)
++            if(targetIndex<0)return this
++            return copy(groups=list.toMutableList().apply{add(targetIndex+(if(after)1 else 0),src.group)})
+         }
+         val list=(items-src).toMutableList()
+         val at=if(to.id==0L)list.indexOfFirst{it.group==to.group}.let{if(it<0)list.size else it}
+@@ -53,15 +57,26 @@ internal data class TreeOrder(val groups:List<String>,val items:List<Placement>)
+ @OptIn(ExperimentalFoundationApi::class)
+ @Composable internal fun ChannelTree(h:Community,order:TreeOrder,topics:List<JSONObject>,
+     preview:Boolean,selected:String?,onPick:(String)->Unit,onMove:(TreeOrder)->Unit,
+-    open:(Long,String)->Unit={_,_->},edit:(JSONObject)->Unit={},confirm:(JSONObject)->Unit={}){
++    open:(Long,String)->Unit={_,_->},edit:(JSONObject)->Unit={},confirm:(JSONObject)->Unit={},query:String=""){
+     var expanded by remember{mutableStateOf(emptySet<String>())}
+     var drag by remember{mutableStateOf<Placement?>(null)}
+     var target by remember{mutableStateOf<Placement?>(null)}
+     var below by remember{mutableStateOf(false)}
+     var dy by remember{mutableFloatStateOf(0f)}
+     val bounds=remember{mutableMapOf<Placement,LayoutCoordinates>()}
+-    val nodes=order.groups.flatMap{g->listOf(Placement(0,g))+order.items.filter{it.group==g && g in expanded}}
+     val rows=topics.associateBy{it.getLong("id")}
++    val search=query.trim()
++    val nodes=order.groups.flatMap{g->
++        val own=order.items.filter{it.group==g}
++        if(search.isBlank()) listOf(Placement(0,g))+own.filter{g in expanded}
++        else {
++            val matching=if(g.contains(search,ignoreCase=true))own else own.filter{
++                rows[it.id]?.optString("title")?.contains(search,ignoreCase=true)==true
++            }
++            if(matching.isEmpty()&&!g.contains(search,ignoreCase=true))emptyList()
++            else listOf(Placement(0,g))+matching
++        }
++    }
+     val colors=MaterialTheme.colorScheme
+     fun finish(save:Boolean){
+         val a=drag
+@@ -74,9 +89,10 @@ internal data class TreeOrder(val groups:List<String>,val items:List<Placement>)
+         target=null
+         dy=0f
+     }
+-    Text(if(preview && selected==null)"Выбери категорию для канала" else "Удерживай строку, чтобы переместить",
++    Text(if(search.isNotBlank())"Результаты поиска" else if(preview && selected==null)"Выбери категорию для канала" else "Удерживай строку, чтобы переместить",
+         color=colors.onSurfaceVariant,style=MaterialTheme.typography.bodyMedium)
+-    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(3.dp)){
++    if(nodes.isEmpty()&&search.isNotBlank())Text("Ничего не найдено",color=colors.onSurfaceVariant)
++    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(1.dp)){
+         nodes.forEach{node->key(node){
+             val g=node.group
+             val header=node.id==0L
+@@ -84,7 +100,8 @@ internal data class TreeOrder(val groups:List<String>,val items:List<Placement>)
+             val active=drag==node
+             val highlight=if(header)preview && selected==g else node.id<0
+             val label=if(header)g.ifEmpty{"Без категории"} else row?.optString("title").orEmpty()
+-            val canDrag=if(header)h.can("manage_categories") else node.id<0||h.can("edit_topics")
++            val canDrag=search.isBlank()&&(if(header)h.can("manage_categories") else node.id<0||h.can("edit_topics"))
++            var menu by remember{mutableStateOf(false)}
+             val requester=remember{BringIntoViewRequester()}
+             DisposableEffect(node){onDispose{bounds.remove(node)}}
+             LaunchedEffect(target,below){
+@@ -94,8 +111,7 @@ internal data class TreeOrder(val groups:List<String>,val items:List<Placement>)
+             val bg=when{
+                 active->androidx.compose.ui.graphics.lerp(colors.primaryContainer,androidx.compose.ui.graphics.Color.White,.28f)
+                 highlight->colors.secondaryContainer
+-                header->colors.surfaceContainerHigh
+-                else->colors.surfaceContainerLow
++                else->androidx.compose.ui.graphics.Color.Transparent
+             }
+             Box(Modifier.fillMaxWidth().bringIntoViewRequester(requester).onGloballyPositioned{bounds[node]=it}
+                 .zIndex(if(active)2f else 0f)){
+@@ -130,10 +146,10 @@ internal data class TreeOrder(val groups:List<String>,val items:List<Placement>)
+                                 onPick(g)
+                             }else expanded=if(g in expanded)expanded-g else expanded+g
+                         }else open(node.id,label)
+-                    }.heightIn(min=56.dp).padding(start=if(header)14.dp else 24.dp,end=8.dp),
++                    }.heightIn(min=44.dp).padding(start=if(header)4.dp else 16.dp,end=2.dp),
+                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(8.dp)){
+                     if(header){
+-                        Icon(painterResource(if(g in expanded)UiR.drawable.ic_keyboard_arrow_down else UiR.drawable.ic_chevron_right),null)
++                        Icon(painterResource(if(g in expanded||search.isNotBlank())UiR.drawable.ic_keyboard_arrow_down else UiR.drawable.ic_chevron_right),null)
+                     }else{
+                         val icon=when(row?.optString("kind")){
+                             "voice"->UiR.drawable.ic_mic
+@@ -146,12 +162,18 @@ internal data class TreeOrder(val groups:List<String>,val items:List<Placement>)
+                     Text(label,Modifier.weight(1f),style=if(header)MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyLarge)
+                     if(header)Text(order.items.count{it.group==g}.toString(),style=MaterialTheme.typography.labelMedium)
+                     if(!preview){
+-                        if(header && g.isNotBlank() && h.can("manage_categories"))IconButton(onClick={confirm(action("category_remove").put("title",g))},enabled=!h.busy){
+-                            Icon(painterResource(UiR.drawable.ic_close),"Убрать категорию")
+-                        }
+-                        if(row!=null && h.can("edit_topics"))IconButton(onClick={edit(row)},enabled=!h.busy){Icon(painterResource(UiR.drawable.ic_edit),"Изменить")}
+-                        if(row!=null && h.can("archive_channels"))IconButton(onClick={confirm(action("archive").put("topic",node.id).put("enabled",true))},enabled=!h.busy){
+-                            Icon(painterResource(UiR.drawable.ic_history),"В архив")
++                        val removeCategory=header&&g.isNotBlank()&&h.can("manage_categories")
++                        val editChannel=row!=null&&h.can("edit_topics")
++                        val archiveChannel=row!=null&&h.can("archive_channels")
++                        if(removeCategory||editChannel||archiveChannel)Box{
++                            IconButton(onClick={menu=true},enabled=!h.busy){
++                                Icon(painterResource(UiR.drawable.ic_more_vert),"Действия")
++                            }
++                            DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
++                                if(removeCategory)DropdownMenuItem(text={Text("Убрать категорию")},onClick={menu=false;confirm(action("category_remove").put("title",g))})
++                                if(editChannel&&row!=null)DropdownMenuItem(text={Text("Изменить")},onClick={menu=false;edit(row)})
++                                if(archiveChannel)DropdownMenuItem(text={Text("В архив")},onClick={menu=false;confirm(action("archive").put("topic",node.id).put("enabled",true))})
++                            }
+                         }
+                     }
+                 }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt
+index 824faf9..3fa15a1 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt
+@@ -95,6 +95,7 @@ import org.json.JSONArray
+     var channel by remember{mutableStateOf(h.channelTitle)}
+     var name by remember{mutableStateOf("")}
+     var placing by remember(h.data){mutableStateOf(false)}
++    var search by remember{mutableStateOf("")}
+     BackHandler(placing){if(!h.busy){placing=false;order=base}}
+     if(!placing){
+         if(h.can("create_topics")){
+@@ -114,10 +115,13 @@ import org.json.JSONArray
+             }
+         }
+     }
++    if(!placing)OutlinedTextField(search,{search=it},modifier=Modifier.fillMaxWidth(),singleLine=true,
++        placeholder={Text("Найти канал или категорию")},leadingIcon={Icon(painterResource(UiR.drawable.ic_search),null)},
++        trailingIcon={if(search.isNotEmpty())IconButton(onClick={search=""}){Icon(painterResource(UiR.drawable.ic_close),"Очистить")}})
+     ChannelTree(h,order,topics,placing,if(placing)name.trim() else null,{}, {next->
+         if(placing)order=next
+         else if(next!=base)h.save(next.attach(action("layout"),base,h))
+-    },open,{current=it},{confirm=it})
++    },open,{current=it},{confirm=it},query=if(placing)"" else search)
+     if(placing){
+         Primary("Создать категорию",!h.busy){
+             h.save(order.attach(action("category").put("title",name.trim()),base,h)){name="";placing=false}
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
+index c9b36ec..13a8277 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
+@@ -59,16 +59,17 @@ internal class Community(val api:MainRelayClient,val id:Long,val scope:Coroutine
+         val fresh=api.discussionAdmin(id)
+         data=fresh
+         if(can("list_members")) {
+-            val rows=mutableListOf<JSONObject>()
++            val rows=linkedMapOf<Long,JSONObject>()
++            var response=fresh
+             var after=0L
+             do {
+-                val response=api.discussionAdmin(id,after)
+-                rows.addAll(response.cards("members"))
++                response.cards("members").forEach { member -> rows[member.getLong("id")]=member }
+                 val next=response.optLong("next")
+-                if(next<=after) break
++                if(next<=after||rows.size>=5000) break
+                 after=next
+-            } while(rows.size<100)
+-            people=rows
++                response=api.discussionAdmin(id,after)
++            } while(true)
++            people=rows.values.toList()
+         } else people=emptyList()
+     }
+     fun fetch() {
+@@ -176,40 +177,87 @@ internal fun SettingsGroupScope.toggle(label:String,value:Boolean,enabled:Boolea
+         link(HubPage.Audit,h.can("view_audit"))
+     }
+ }
++internal fun SettingsGroupScope.inlineSetting(
++    label:String,value:String,expanded:Boolean,enabled:Boolean,onOpen:()->Unit,
++    onChange:(String)->Unit,onApply:()->Unit,valid:Boolean=true,onClose:()->Unit,
++) {
++    item { shapes ->
++        Column {
++            SettingsListItem(onClick=onOpen,shapes=shapes,enabled=enabled,
++                supportingContent={Text(value.ifBlank{"Не задано"})},
++                trailingContent={Icon(painterResource(if(expanded)UiR.drawable.ic_keyboard_arrow_down else UiR.drawable.ic_chevron_right),null)}) {Text(label)}
++            if(expanded)dev.kyralabs.pingogram.core.ui.component.YeChatInlineTextEditor(
++                value,label,onChange,onApply,valid,Modifier.padding(vertical=4.dp),
++                enabled=enabled,onClose=onClose,
++            )
++        }
++    }
++}
++
+ @Composable private fun Overview(h:Community){
+-    var title by remember(h.info.optString("title")){mutableStateOf(h.info.optString("title"))}
+-    var public by remember(h.info.optBoolean("is_public")){mutableStateOf(h.info.optBoolean("is_public"))}
+-    var slug by remember(h.info.optString("slug")){mutableStateOf(h.info.optString("slug"))}
+-    if(h.can("edit_icon"))ServerPhoto(h.data.optString("icon"),title,!h.busy){h.save(action("icon").put("icon",it))}
+-    else ServerMark(h.data.optString("icon"),title)
+-    ProfileTextField(title,{title=it.take(64)},"Название сервера",h.can("manage_settings")&&!h.busy)
+-    if(h.owner) SettingsGroup { toggle("Публичный сервер",public,!h.busy){public=it} }
+-    if(h.owner || public)ProfileTextField(slug,{slug=it.lowercase().take(48)},"Адрес",h.owner&&!h.busy,prefix="ye-chat.ru/i/")
+-    if(h.can("manage_settings")) Primary("Сохранить",!h.busy&&title.isNotBlank()&&(!h.owner||
+-        (!public&&slug.isEmpty())||YeChatServerLinks.slugPattern.matches(slug))){
++    val savedTitle=h.info.optString("title")
++    val savedPublic=h.info.optBoolean("is_public")
++    val savedSlug=h.info.optString("slug")
++    var title by remember(savedTitle){mutableStateOf(savedTitle)}
++    var public by remember(savedPublic){mutableStateOf(savedPublic)}
++    var slug by remember(savedSlug){mutableStateOf(savedSlug)}
++    var field by remember{mutableStateOf("")}
++    fun updateTitle(){
+         val body=action("settings").put("title",title.trim())
+-        if(h.owner)body.put("slug",slug).put("is_public",public)
+-        h.save(body)
++        if(h.owner)body.put("slug",savedSlug).put("is_public",savedPublic)
++        h.save(body){field=""}
++    }
++    fun updateAccess(nextSlug:String,nextPublic:Boolean){
++        h.save(action("settings").put("title",savedTitle).put("slug",nextSlug).put("is_public",nextPublic)){field=""}
++    }
++    if(h.can("edit_icon"))ServerPhoto(h.data.optString("icon"),savedTitle,!h.busy){h.save(action("icon").put("icon",it))}
++    else ServerMark(h.data.optString("icon"),savedTitle)
++    SettingsGroup(title="Информация"){
++        inlineSetting("Название сервера",if(field=="title")title else savedTitle,field=="title",h.can("manage_settings")&&!h.busy,
++            {title=savedTitle;field=if(field=="title")"" else "title"},{title=it.take(64)},::updateTitle,
++            title.isNotBlank()&&title.trim()!=savedTitle,{field="";title=savedTitle})
++        if(h.owner||savedPublic)inlineSetting("Адрес",if(field=="slug")slug else savedSlug,field=="slug",h.owner&&!h.busy,
++            {slug=savedSlug;public=savedPublic;field=if(field=="slug")"" else "slug"},{slug=it.lowercase().take(48)},
++            {updateAccess(slug,public)},((!public&&slug.isEmpty())||YeChatServerLinks.slugPattern.matches(slug))&&(slug!=savedSlug||public!=savedPublic),
++            {field="";slug=savedSlug;public=savedPublic})
++        if(h.owner)toggle("Публичный сервер",public,!h.busy){
++            public=it
++            if(it&&!YeChatServerLinks.slugPattern.matches(savedSlug)){
++                slug=savedSlug
++                field="slug"
++            }else updateAccess(savedSlug,it)
++        }
+     }
+ }
+ @Composable private fun AutoMod(h:Community){
+-    var paused by remember(h.data.optBoolean("paused")){mutableStateOf(h.data.optBoolean("paused"))}
+-    var quota by remember(h.data.optInt("burst")){mutableStateOf(h.data.optInt("burst").toString())}
+-    var delay by remember(h.data.optInt("delay")){mutableStateOf(h.data.optInt("delay").toString())}
++    val savedPause=h.data.optBoolean("paused")
++    val savedQuota=h.data.optInt("burst")
++    val savedDelay=h.data.optInt("delay")
++    var paused by remember(savedPause){mutableStateOf(savedPause)}
++    var quota by remember(savedQuota){mutableStateOf(savedQuota.toString())}
++    var delay by remember(savedDelay){mutableStateOf(savedDelay.toString())}
++    var field by remember{mutableStateOf("")}
+     if(h.can("manage_automod")){
+         SettingsGroup(title="Защита от спама",footer="До 100 сообщений за 10 секунд от участника. 0 отключает лимит."){
+-            toggle("Приостановить вступление",paused,!h.busy){paused=it}
+-        }
+-        ProfileTextField(quota,{quota=it.filter(Char::isDigit).take(3)},"Лимит сообщений",!h.busy)
+-        Primary("Сохранить правила",!h.busy&&(quota.toIntOrNull()?:-1) in 0..100){
+-            h.save(action("automod").put("enabled",paused).put("quota",quota.toInt()))
++            toggle("Приостановить вступление",paused,!h.busy){
++                paused=it
++                h.save(action("automod").put("enabled",it).put("quota",savedQuota))
++            }
++            inlineSetting("Лимит сообщений",if(field=="quota")quota else savedQuota.toString(),field=="quota",!h.busy,
++                {quota=savedQuota.toString();field=if(field=="quota")"" else "quota"},
++                {quota=it.filter(Char::isDigit).take(3)},
++                {quota.toIntOrNull()?.let { h.save(action("automod").put("enabled",savedPause).put("quota",it)){field=""} }},
++                (quota.toIntOrNull()?:-1) in 0..100 && quota.toIntOrNull()!=savedQuota,
++                {field="";quota=savedQuota.toString()})
+         }
+     }
+-    if(h.can("manage_slowmode")){
+-        ProfileTextField(delay,{delay=it.filter(Char::isDigit).take(4)},"Пауза в секундах · 0–3600",!h.busy)
+-        Primary("Сохранить паузу",!h.busy&&(delay.toIntOrNull()?:-1) in 0..3600){
+-            h.save(action("slowmode").put("seconds",delay.toInt()))
+-        }
++    if(h.can("manage_slowmode"))SettingsGroup(title="Медленный режим"){
++        inlineSetting("Пауза в секундах",if(field=="delay")delay else savedDelay.toString(),field=="delay",!h.busy,
++            {delay=savedDelay.toString();field=if(field=="delay")"" else "delay"},
++            {delay=it.filter(Char::isDigit).take(4)},
++            {delay.toIntOrNull()?.let{h.save(action("slowmode").put("seconds",it)){field=""}}},
++            (delay.toIntOrNull()?:-1) in 0..3600 && delay.toIntOrNull()!=savedDelay,
++            {field="";delay=savedDelay.toString()})
+     }
+ }
+ @Composable private fun Limits(h:Community) {

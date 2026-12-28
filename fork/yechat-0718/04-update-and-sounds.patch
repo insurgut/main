@@ -1,0 +1,368 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
+index 5718c09..022b7a6 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
+@@ -261,7 +261,8 @@ fun PingogramApp(
+                             LocalMessageLauncher provides openMessage,
+                         ) {
+                             YeChatCallHost(activeMainRelay()) {
+-                                AppContent(uiState, search) {
++                                YeChatUpdateBanner {
++                                    AppContent(uiState, search) {
+                                     PingogramNavHost(
+                                         navController = navController,
+                                         uiState = uiState,
+@@ -275,6 +276,7 @@ fun PingogramApp(
+                                         shares = shares,
+                                         chatComing = chatComing,
+                                     )
++                                    }
+                                 }
+                             }
+                         }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/YeChatUpdateBanner.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/YeChatUpdateBanner.kt
+new file mode 100644
+index 0000000..2ef5589
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/YeChatUpdateBanner.kt
+@@ -0,0 +1,73 @@
++package dev.kyralabs.pingogram.ui
++
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.WindowInsets
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.statusBars
++import androidx.compose.foundation.layout.windowInsetsPadding
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Surface
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalUriHandler
++import androidx.compose.ui.unit.dp
++import dev.kyralabs.pingogram.BuildConfig
++import dev.kyralabs.pingogram.core.tdlib.main.YeChatAppUpdate
++import dev.kyralabs.pingogram.core.tdlib.main.checkYeChatAppUpdate
++import kotlinx.coroutines.CancellationException
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.isActive
++
++@Composable
++internal fun YeChatUpdateBanner(content: @Composable () -> Unit) {
++    var update by remember { mutableStateOf<YeChatAppUpdate?>(null) }
++    var dismissed by rememberSaveable { mutableStateOf("") }
++    val uri = LocalUriHandler.current
++    LaunchedEffect(Unit) {
++        while (isActive) {
++            try {
++                update = checkYeChatAppUpdate(BuildConfig.VERSION_NAME)
++            } catch (cancelled: CancellationException) {
++                throw cancelled
++            } catch (_: Exception) {
++                // Older servers and transient failures must not block chat.
++            }
++            delay(6 * 60 * 60 * 1000L)
++        }
++    }
++    val candidate = update?.takeIf { it.version != dismissed }
++    Column(
++        Modifier.fillMaxSize().then(
++            if (candidate == null) Modifier else Modifier.windowInsetsPadding(WindowInsets.statusBars),
++        ),
++    ) {
++        if (candidate != null) {
++            Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
++                Row(
++                    Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
++                    horizontalArrangement = Arrangement.spacedBy(4.dp),
++                    verticalAlignment = Alignment.CenterVertically,
++                ) {
++                    Text("Доступна версия yeчат ${candidate.version}", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
++                    TextButton(onClick = { runCatching { uri.openUri(candidate.url) } }) { Text("Обновить") }
++                    TextButton(onClick = { dismissed = candidate.version }) { Text("Позже") }
++                }
++            }
++        }
++        Box(Modifier.weight(1f).fillMaxWidth()) { content() }
++    }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt
+index 7c00526..c5f1b24 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRoutes.kt
+@@ -5,6 +5,7 @@ internal object MainRoutes {
+     private val exact = mapOf(
+         "/v1/gifs/search" to "3be1",
+         "/v1/calls" to "7bc7",
++        "/v1/app-update" to "f3ad",
+         "/healthz" to "15a9",
+         "/v1/auth/activate" to "ff78",
+         "/v1/auth/enroll" to "02d5",
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatAppUpdate.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatAppUpdate.kt
+new file mode 100644
+index 0000000..4f9553d
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatAppUpdate.kt
+@@ -0,0 +1,32 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import java.net.URI
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.withContext
++
++data class YeChatAppUpdate(val version: String, val url: String)
++
++private val releaseVersion = Regex("[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}")
++
++internal fun validUpdateUrl(raw: String): Boolean = runCatching {
++    val uri = URI(raw)
++    val host = uri.host?.lowercase()
++    uri.scheme == "https" && uri.userInfo == null && uri.fragment == null && uri.port == -1 &&
++        uri.path.endsWith(".apk", ignoreCase = true) &&
++        (host == "ye-chat.ru" || (host == "github.com" && uri.path.startsWith("/insurgut/main/releases/download/")))
++}.getOrDefault(false)
++
++suspend fun checkYeChatAppUpdate(installedVersion: String): YeChatAppUpdate? = withContext(Dispatchers.IO) {
++    val version = installedVersion.substringBefore('-')
++    if (!releaseVersion.matches(version)) return@withContext null
++    val reply = callWire("GET", "/v1/app-update?version=$version", "")
++    if (!reply.optBoolean("available")) return@withContext null
++    val latest = reply.optString("version")
++    val url = reply.optString("url")
++    if (!releaseVersion.matches(latest) || !validUpdateUrl(url)) return@withContext null
++    val installed = version.split('.').map(String::toInt)
++    val offered = latest.split('.').map(String::toInt)
++    val firstChange = offered.indices.firstOrNull { offered[it] != installed[it] } ?: return@withContext null
++    if (offered[firstChange] <= installed[firstChange]) return@withContext null
++    YeChatAppUpdate(latest, url)
++}
+diff --git a/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatCallSoundPrefs.kt b/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatCallSoundPrefs.kt
+new file mode 100644
+index 0000000..fcd23e3
+--- /dev/null
++++ b/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatCallSoundPrefs.kt
+@@ -0,0 +1,45 @@
++package dev.kyralabs.pingogram.core.ui.component
++
++import android.content.Context
++import android.media.RingtoneManager
++import android.net.Uri
++
++data class YeChatCallSoundSettings(
++    val incoming: String = DEFAULT,
++    val outgoing: String = DEFAULT,
++    val vibrate: Boolean = true,
++) {
++    companion object {
++        const val DEFAULT = "default"
++        const val SILENT = "silent"
++        fun uri(value: String): Uri? = when (value) {
++            SILENT -> null
++            DEFAULT -> RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
++            else -> Uri.parse(value)
++        }
++    }
++}
++
++object YeChatCallSoundPrefs {
++    private const val FILE = "yechat_call_sounds"
++    private const val INCOMING = "incoming"
++    private const val OUTGOING = "outgoing"
++    private const val VIBRATE = "vibrate"
++
++    fun read(context: Context): YeChatCallSoundSettings {
++        val prefs = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
++        return YeChatCallSoundSettings(
++            prefs.getString(INCOMING, YeChatCallSoundSettings.DEFAULT) ?: YeChatCallSoundSettings.DEFAULT,
++            prefs.getString(OUTGOING, YeChatCallSoundSettings.DEFAULT) ?: YeChatCallSoundSettings.DEFAULT,
++            prefs.getBoolean(VIBRATE, true),
++        )
++    }
++
++    fun save(context: Context, settings: YeChatCallSoundSettings) {
++        context.getSharedPreferences(FILE, Context.MODE_PRIVATE).edit()
++            .putString(INCOMING, settings.incoming)
++            .putString(OUTGOING, settings.outgoing)
++            .putBoolean(VIBRATE, settings.vibrate)
++            .apply()
++    }
++}
+diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/NotificationSettingsScreen.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/NotificationSettingsScreen.kt
+index c1704bd..4e6c632 100644
+--- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/NotificationSettingsScreen.kt
++++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/NotificationSettingsScreen.kt
+@@ -220,6 +220,7 @@ internal fun NotificationSettingsScreen(
+                 onChange = { onEvent(NotificationSettingsEvent.SetFromAllAccounts(it)) },
+             )
+         }
++        if (LocalPrivateChatBackend.current) YeChatCallSoundGroup()
+         DailyDigestGroup(dailyDigest, onDailyDigestEvent)
+         ReactionsGroup(
+             contactJoined = state.contactJoined,
+diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/YeChatCallSoundGroup.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/YeChatCallSoundGroup.kt
+new file mode 100644
+index 0000000..5372c6e
+--- /dev/null
++++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/YeChatCallSoundGroup.kt
+@@ -0,0 +1,88 @@
++package dev.kyralabs.pingogram.feature.settings.ui
++
++import android.app.Activity
++import android.content.Intent
++import android.media.RingtoneManager
++import android.net.Uri
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.res.stringResource
++import androidx.core.content.IntentCompat
++import dev.kyralabs.pingogram.core.ui.component.YeChatCallSoundPrefs
++import dev.kyralabs.pingogram.core.ui.component.YeChatCallSoundSettings
++import dev.kyralabs.pingogram.feature.settings.R
++
++@Composable
++internal fun YeChatCallSoundGroup() {
++    val context = LocalContext.current
++    var state by remember { mutableStateOf(YeChatCallSoundPrefs.read(context)) }
++    var selectingIncoming by remember { mutableStateOf(true) }
++    fun save(next: YeChatCallSoundSettings) {
++        state = next
++        YeChatCallSoundPrefs.save(context, next)
++    }
++    val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
++        if (result.resultCode == Activity.RESULT_OK) {
++            val uri = result.data?.let {
++                IntentCompat.getParcelableExtra(it, RingtoneManager.EXTRA_RINGTONE_PICKED_URI, Uri::class.java)
++            }
++            val value = when {
++                uri == null -> YeChatCallSoundSettings.SILENT
++                RingtoneManager.isDefault(uri) -> YeChatCallSoundSettings.DEFAULT
++                else -> uri.toString()
++            }
++            save(if (selectingIncoming) state.copy(incoming = value) else state.copy(outgoing = value))
++        }
++    }
++    fun pick(incoming: Boolean) {
++        selectingIncoming = incoming
++        val current = if (incoming) state.incoming else state.outgoing
++        val intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER)
++            .putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_RINGTONE)
++            .putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, YeChatCallSoundSettings.uri(current))
++            .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
++            .putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
++        runCatching { picker.launch(intent) }
++    }
++    @Composable fun label(value: String): String = when (value) {
++        YeChatCallSoundSettings.DEFAULT -> stringResource(R.string.yechat_call_tone_default)
++        YeChatCallSoundSettings.SILENT -> stringResource(R.string.yechat_call_tone_silent)
++        else -> remember(value) {
++            runCatching { RingtoneManager.getRingtone(context, Uri.parse(value))?.getTitle(context) }.getOrNull()
++        } ?: stringResource(R.string.yechat_call_tone_custom)
++    }
++    SettingsGroup(title = stringResource(R.string.yechat_call_sound_group)) {
++        item(key = "incoming_call_tone") { shapes ->
++            SettingsRow(
++                title = stringResource(R.string.yechat_call_incoming_tone),
++                shapes = shapes,
++                supportingContent = { Text(label(state.incoming)) },
++                onClick = { pick(true) },
++            )
++        }
++        item(key = "outgoing_call_tone") { shapes ->
++            SettingsRow(
++                title = stringResource(R.string.yechat_call_outgoing_tone),
++                shapes = shapes,
++                supportingContent = { Text(label(state.outgoing)) },
++                onClick = { pick(false) },
++            )
++        }
++        item(key = "call_vibration") { shapes ->
++            SwitchItem(
++                title = stringResource(R.string.yechat_call_vibration),
++                summary = stringResource(R.string.yechat_call_vibration_summary),
++                checked = state.vibrate,
++                shapes = shapes,
++                onCheckedChange = { save(state.copy(vibrate = it)) },
++            )
++        }
++    }
++}
+diff --git a/feature/settings/src/main/res/values-ru/strings.xml b/feature/settings/src/main/res/values-ru/strings.xml
+index 253c994..3220087 100644
+--- a/feature/settings/src/main/res/values-ru/strings.xml
++++ b/feature/settings/src/main/res/values-ru/strings.xml
+@@ -61,9 +61,9 @@
+     <string name="settings_group_bubbles_tinted">Подкрашенные</string>
+     <string name="settings_group_bubbles_tinted_summary">Едва подкрашенные пузыри, имена цветом каждого участника</string>
+     <string name="settings_chat_preview">Предпросмотр переписки с этими настройками</string>
+-    <string name="settings_chat_sample_first">Придёшь в воскресенье на скалодром?</string>
+-    <string name="settings_chat_sample_second">Начинаем в девять 🧗</string>
+-    <string name="settings_chat_sample_reply">Я с вами! Принесу перекус.</string>
++    <string name="settings_chat_sample_first">Какое пиво есть в меню?</string>
++    <string name="settings_chat_sample_second">Светлое, тёмное и безалкогольное 🍺</string>
++    <string name="settings_chat_sample_reply">А к нему какие закуски есть?</string>
+     <string name="settings_chat_text_size">Размер текста сообщений</string>
+     <string name="settings_chat_bubble_corners">Углы пузырей</string>
+     <string name="settings_chat_corners_medium">Слегка скруглённые</string>
+@@ -1664,4 +1664,12 @@
+         <item quantity="many">Проверьте, какие данные профиля видны другим. (%1$d)</item>
+         <item quantity="other">Проверьте, какие данные профиля видны другим. (%1$d)</item>
+     </plurals>
++    <string name="yechat_call_sound_group">Звонки</string>
++    <string name="yechat_call_incoming_tone">Мелодия входящего звонка</string>
++    <string name="yechat_call_outgoing_tone">Звук исходящего звонка</string>
++    <string name="yechat_call_vibration">Вибрация при входящем звонке</string>
++    <string name="yechat_call_tone_default">По умолчанию</string>
++    <string name="yechat_call_tone_silent">Без звука</string>
++    <string name="yechat_call_tone_custom">Своя мелодия</string>
++    <string name="yechat_call_vibration_summary">Учитывает звуковой режим и «Не беспокоить».</string>
+ </resources>
+diff --git a/feature/settings/src/main/res/values/strings.xml b/feature/settings/src/main/res/values/strings.xml
+index 2ba8474..3602b81 100644
+--- a/feature/settings/src/main/res/values/strings.xml
++++ b/feature/settings/src/main/res/values/strings.xml
+@@ -105,9 +105,9 @@
+     <!-- Screen readers' description of the page's sample conversation -->
+     <string name="settings_chat_preview">Preview of a conversation with these settings</string>
+     <!-- The sample conversation: two messages from a friend and the user's reply -->
+-    <string name="settings_chat_sample_first">Are you coming to the climbing wall on Sunday?</string>
+-    <string name="settings_chat_sample_second">We start at nine 🧗</string>
+-    <string name="settings_chat_sample_reply">Count me in! I\'ll bring snacks.</string>
++    <string name="settings_chat_sample_first">What beer is on the menu?</string>
++    <string name="settings_chat_sample_second">Light, dark and alcohol-free 🍺</string>
++    <string name="settings_chat_sample_reply">What snacks do they have?</string>
+     <string name="settings_chat_text_size">Message text size</string>
+     <string name="settings_chat_bubble_corners">Bubble corners</string>
+     <!-- How round message bubbles are, from least to most: the steps of a slider -->
+@@ -2050,4 +2050,12 @@
+     <string name="backup_restored_other_account">Restored. Another account\'s data stays in the backup.</string>
+     <string name="backup_restore_newer">This backup is from a newer yeчат. Update the app to restore it.</string>
+     <string name="backup_restore_not_backup">This file isn\'t a yeчат backup, or it\'s damaged.</string>
++    <string name="yechat_call_sound_group">Calls</string>
++    <string name="yechat_call_incoming_tone">Incoming ringtone</string>
++    <string name="yechat_call_outgoing_tone">Outgoing ringing sound</string>
++    <string name="yechat_call_vibration">Vibrate on incoming calls</string>
++    <string name="yechat_call_tone_default">Default</string>
++    <string name="yechat_call_tone_silent">Silent</string>
++    <string name="yechat_call_tone_custom">Custom ringtone</string>
++    <string name="yechat_call_vibration_summary">Respects the phone’s sound and Do Not Disturb modes.</string>
+ </resources>

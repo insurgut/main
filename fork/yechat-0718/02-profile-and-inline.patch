@@ -1,0 +1,440 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+index ef06857..2f49ad6 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+@@ -28,8 +28,6 @@ import androidx.compose.foundation.background
+ import androidx.compose.foundation.combinedClickable
+ import androidx.compose.foundation.layout.sizeIn
+ import androidx.compose.foundation.shape.RoundedCornerShape
+-import androidx.compose.ui.focus.FocusRequester
+-import androidx.compose.ui.focus.focusRequester
+ import androidx.compose.ui.semantics.Role
+ import androidx.compose.ui.unit.Dp
+ import androidx.compose.ui.text.style.TextAlign
+@@ -232,6 +230,7 @@ internal fun peerPresentation(data: ProfileCardData, changing: Boolean): PeerPre
+             )
+         },
+         photoInfo = person.portraitDetails?.let { details -> @Composable { PortraitDetailsButton(details) } },
++        publicId = person.publicId,
+         coloredName = if (person.usernameColors.isEmpty() || person.publicUsername.isBlank()) null else ({
+             OutlinedUsername(person.publicUsername, person.usernameColors, contrast,
+                 cardTextStyle(look.usernameFont, false), Modifier.fillMaxWidth())
+@@ -294,36 +293,18 @@ internal fun validProfileHandle(value: String, allowEmpty: Boolean): Boolean {
+ }
+ 
+ @Composable
+-private fun ProfileValueDialog(
++private fun ProfileValueInline(
+     name: Boolean, initial: String, allowEmpty: Boolean, onDismiss: () -> Unit, apply: (String) -> Unit,
+ ) {
+     var value by rememberSaveable { mutableStateOf(initial) }
+-    val focus = remember { FocusRequester() }
+     val valid = name || validProfileHandle(value, allowEmpty)
+-    val title = if (name) "Имя в профиле" else "Имя пользователя"
+-    AlertDialog(
+-        onDismissRequest = onDismiss,
+-        title = { Text(title) },
+-        text = {
+-            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+-                ProfileTextField(
+-                    value = value, label = if (name) "Имя" else "Публичный ник", enabled = true,
+-                    prefix = if (name) null else "@",
+-                    onValueChange = { value = (if (name) it else it.removePrefix("@")).take(32) },
+-                    modifier = Modifier.focusRequester(focus),
+-                )
+-                if (!valid) {
+-                    Text("От 3 до 32 символов. Латинские буквы, цифры и знак _.",
+-                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+-                }
+-            }
+-            LaunchedEffect(Unit) { focus.requestFocus() }
+-        },
+-        confirmButton = {
+-            Button(onClick = { apply(if (name) value.trim() else normalizedYeChatUsername(value)) },
+-                enabled = valid, shapes = ButtonDefaults.shapes()) { Text("Готово") }
+-        },
+-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
++    dev.kyralabs.pingogram.core.ui.component.YeChatInlineTextEditor(
++        value, if (name) "Имя" else "Публичный ник",
++        { value = (if (name) it else it.removePrefix("@")).take(32) },
++        { apply(if (name) value.trim() else normalizedYeChatUsername(value)) },
++        valid, Modifier.padding(vertical = 4.dp),
++        error = if (valid) null else "От 3 до 32 символов: латиница, цифры и _",
++        onClose = onDismiss,
+     )
+ }
+ 
+@@ -717,16 +698,33 @@ private fun ProfileCardScreen(
+         } else {
+             ProfileGroup(title = "Информация", rows = buildList {
+                 if (editing) {
+-                    add(ownerRow("name", draftName.ifBlank { "Добавить имя" }, "Имя в профиле",
+-                        UiR.drawable.ic_edit, !busy) { textPart = CardPart.Name })
+-                    add(ownerRow("username", normalized.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "Добавить ник",
+-                        "Имя пользователя", UiR.drawable.ic_edit, !busy) { textPart = CardPart.Username })
++                    add(ProfileRow("name") { shapes ->
++                        Column {
++                            ownerRow("name", draftName.ifBlank { "Добавить имя" }, "Имя в профиле",
++                                UiR.drawable.ic_edit, !busy) { textPart = if (textPart == CardPart.Name) null else CardPart.Name }.content(shapes)
++                            if (textPart == CardPart.Name) ProfileValueInline(true, draftName, true, { textPart = null }) {
++                                draftName = it
++                                textPart = null
++                            }
++                        }
++                    })
++                    add(ProfileRow("username") { shapes ->
++                        Column {
++                            ownerRow("username", normalized.takeIf { it.isNotBlank() }?.let { "@$it" } ?: "Добавить ник",
++                                "Имя пользователя", UiR.drawable.ic_edit, !busy) { textPart = if (textPart == CardPart.Username) null else CardPart.Username }.content(shapes)
++                            if (textPart == CardPart.Username) ProfileValueInline(false, draftUsername,
++                                person.publicUsername.isEmpty(), { textPart = null }) {
++                                draftUsername = it
++                                textPart = null
++                            }
++                        }
++                    })
+                 } else {
+                     person.publicUsernames.forEach { alias ->
+                         add(ProfileRow("username:$alias") { shapes -> ProfileUsernameRow(alias, shapes) })
+                     }
+                 }
+-                add(profileIdRow(person.id.toLong()))
++                add(profileIdRow(person.publicId.ifBlank { person.id.toString() }))
+             })
+             val section = Modifier.padding(top = MaterialTheme.spacing.extraLarge)
+             ProfileGroup(title = "Оформление", modifier = section, rows = buildList {
+@@ -767,17 +765,6 @@ private fun ProfileCardScreen(
+             }
+         }
+     }
+-    textPart?.let { part ->
+-        val isName = part == CardPart.Name
+-        ProfileValueDialog(
+-            isName, if (isName) draftName else draftUsername,
+-            allowEmpty = isName || person.publicUsername.isEmpty(),
+-            onDismiss = { textPart = null },
+-        ) { value ->
+-            if (isName) draftName = value else draftUsername = value
+-            textPart = null
+-        }
+-    }
+     if (replacingUsername) {
+         AlertDialog(
+             onDismissRequest = { replacingUsername = false },
+@@ -1068,17 +1055,17 @@ internal suspend fun readPreview(context: Context, uri: Uri): Bitmap = withConte
+         ?: error("Не удалось открыть изображение.")
+ }
+ 
+-private fun profileIdRow(id: Long) = ProfileRow("id") { shapes ->
++private fun profileIdRow(id: String) = ProfileRow("id") { shapes ->
+     val context = LocalContext.current
+     SegmentedListItem(
+         shapes = shapes, colors = profileRowColors(),
+         onClick = {
+             context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
+-                ClipData.newPlainText("ID пользователя", id.toString()),
++                ClipData.newPlainText("ID пользователя", id),
+             )
+         },
+         supportingContent = { Text("ID") },
+-    ) { Text(id.toString()) }
++    ) { Text(id) }
+ }
+ 
+ @Composable
+diff --git a/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatInlineTextEditor.kt b/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatInlineTextEditor.kt
+new file mode 100644
+index 0000000..c7367db
+--- /dev/null
++++ b/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatInlineTextEditor.kt
+@@ -0,0 +1,48 @@
++package dev.kyralabs.pingogram.core.ui.component
++
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.OutlinedTextField
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.res.painterResource
++import dev.kyralabs.pingogram.core.ui.R
++
++@Composable
++fun YeChatInlineTextEditor(
++    text: String,
++    label: String,
++    onChange: (String) -> Unit,
++    onApply: () -> Unit,
++    canApply: Boolean,
++    modifier: Modifier = Modifier,
++    enabled: Boolean = true,
++    singleLine: Boolean = true,
++    error: String? = null,
++    onClose: (() -> Unit)? = null,
++) {
++    OutlinedTextField(
++        value = text,
++        onValueChange = onChange,
++        modifier = modifier.fillMaxWidth(),
++        enabled = enabled,
++        label = { Text(label) },
++        singleLine = singleLine,
++        minLines = if (singleLine) 1 else 2,
++        maxLines = if (singleLine) 1 else 5,
++        isError = error != null,
++        supportingText = error?.let { detail -> @Composable { Text(detail) } },
++        trailingIcon = {
++            androidx.compose.foundation.layout.Row {
++                if (onClose != null) IconButton(onClick = onClose, enabled = enabled) {
++                    Icon(painterResource(R.drawable.ic_close), contentDescription = "Отмена")
++                }
++                IconButton(onClick = onApply, enabled = enabled && canApply) {
++                    Icon(painterResource(R.drawable.ic_check), contentDescription = "Применить")
++                }
++            }
++        },
++    )
++}
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/ChatInfoRoute.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/ChatInfoRoute.kt
+index 47c71de..4b5558e 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/ChatInfoRoute.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/chatinfo/ChatInfoRoute.kt
+@@ -18,7 +18,6 @@ import dev.kyralabs.pingogram.core.ui.text.errorMessage
+ import dev.kyralabs.pingogram.core.ui.text.isDebuggable
+ import dev.kyralabs.pingogram.core.ui.text.resolve
+ import dev.kyralabs.pingogram.feature.profile.R
+-import dev.kyralabs.pingogram.feature.profile.notes.ChatNoteDialog
+ import dev.kyralabs.pingogram.feature.profile.notes.ChatNoteSlot
+ import dev.kyralabs.pingogram.feature.profile.notes.ChatNoteViewModel
+ import dev.kyralabs.pingogram.feature.profile.ui.ProfileStoriesSlot
+@@ -73,7 +72,6 @@ internal fun ChatInfoRoute(
+         stories = stories,
+         notes = ChatNoteSlot(notes, notesViewModel::onEvent),
+     )
+-    notes.editor?.let { ChatNoteDialog(it, notesViewModel::onEvent) }
+     val ownerLeave by viewModel.ownerLeaveSheet.collectAsStateWithLifecycle()
+     (state as? ChatInfoUiState.Content)?.let { content ->
+         val title = content.header.name.resolve()
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/notes/ChatNoteGroup.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/notes/ChatNoteGroup.kt
+index 6f10eee..2c63c82 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/notes/ChatNoteGroup.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/notes/ChatNoteGroup.kt
+@@ -1,6 +1,14 @@
+ package dev.kyralabs.pingogram.feature.profile.notes
+ 
+ import androidx.annotation.DrawableRes
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.padding
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.unit.dp
++import dev.kyralabs.pingogram.core.ui.component.YeChatInlineTextEditor
+ import androidx.annotation.StringRes
+ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+ import androidx.compose.material3.Icon
+@@ -39,12 +47,48 @@ internal fun ChatNoteGroup(
+     modifier: Modifier = Modifier,
+ ) {
+     if (!state.shown) return
+-    val edit = { onEvent(ChatNoteEvent.Edit) }
++    var field by rememberSaveable { mutableStateOf(NOTE_ROW) }
++    val editor = state.editor
++    fun edit(key: String) {
++        if (editor != null && field == key) {
++            if (!editor.isSaving) onEvent(ChatNoteEvent.Dismiss)
++            return
++        }
++        if (editor?.isSaving == true) return
++        field = key
++        onEvent(ChatNoteEvent.Edit)
++    }
+     ProfileGroup(
+         rows =
+             listOf(
+-                ProfileRow(NAME_ROW) { shapes -> ChatNoteRow(state.name, NameRow, shapes, edit) },
+-                ProfileRow(NOTE_ROW) { shapes -> ChatNoteRow(state.note, NoteRow, shapes, edit) },
++                ProfileRow(NAME_ROW) { shapes ->
++                    Column {
++                        ChatNoteRow(state.name, NameRow, shapes) { edit(NAME_ROW) }
++                        if (editor != null && field == NAME_ROW) {
++                            YeChatInlineTextEditor(
++                                editor.name, stringResource(NameRow.label),
++                                { onEvent(ChatNoteEvent.NameChanged(it)) }, { onEvent(ChatNoteEvent.Save) },
++                                editor.canSave, Modifier.padding(vertical = 4.dp), enabled = !editor.isSaving,
++                                error = if (editor.failed) "Не удалось сохранить" else null,
++                                onClose = { onEvent(ChatNoteEvent.Dismiss) },
++                            )
++                        }
++                    }
++                },
++                ProfileRow(NOTE_ROW) { shapes ->
++                    Column {
++                        ChatNoteRow(state.note, NoteRow, shapes) { edit(NOTE_ROW) }
++                        if (editor != null && field == NOTE_ROW) {
++                            YeChatInlineTextEditor(
++                                editor.note, stringResource(NoteRow.label),
++                                { onEvent(ChatNoteEvent.NoteChanged(it)) }, { onEvent(ChatNoteEvent.Save) },
++                                editor.canSave, Modifier.padding(vertical = 4.dp), enabled = !editor.isSaving,
++                                singleLine = false, error = if (editor.failed) "Не удалось сохранить" else null,
++                                onClose = { onEvent(ChatNoteEvent.Dismiss) },
++                            )
++                        }
++                    }
++                },
+             ),
+         modifier = modifier,
+         title = stringResource(R.string.chat_note_section),
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/IdRow.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/IdRow.kt
+index fcdb7d7..bee2dcd 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/IdRow.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/IdRow.kt
+@@ -6,6 +6,9 @@ import androidx.compose.material3.SegmentedListItem
+ import androidx.compose.material3.Text
+ import androidx.compose.runtime.Composable
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import android.content.ClipData
++import android.content.ClipboardManager
+ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.semantics.onClick
+ import androidx.compose.ui.semantics.semantics
+@@ -20,14 +23,19 @@ internal fun IdRow(
+     onCopy: () -> Unit,
+ ) {
+     val copy = stringResource(R.string.profile_copy)
++    val context = LocalContext.current
++    val publicId = LocalPeerPresentation.current?.publicId.orEmpty()
+     SegmentedListItem(
+-        onClick = onCopy,
++        onClick = {
++            if (publicId.isBlank()) onCopy()
++            else context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("ID", publicId))
++        },
+         // Names what a tap does; the list item's click supplies the action.
+         modifier = Modifier.semantics { onClick(label = copy, action = null) },
+         shapes = shapes,
+         colors = profileRowColors(),
+         supportingContent = { Text(stringResource(R.string.profile_id)) },
+     ) {
+-        Text(id.toString(), style = MaterialTheme.typography.bodyLarge.numericContent)
++        Text(publicId.ifBlank { id.toString() }, style = MaterialTheme.typography.bodyLarge.numericContent)
+     }
+ }
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileNoteRow.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileNoteRow.kt
+index 6407db5..0c5cfe3 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileNoteRow.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileNoteRow.kt
+@@ -3,6 +3,11 @@ package dev.kyralabs.pingogram.feature.profile.ui
+ import androidx.compose.foundation.background
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.padding
++import androidx.compose.runtime.staticCompositionLocalOf
++import androidx.compose.ui.unit.dp
++import dev.kyralabs.pingogram.core.ui.component.YeChatInlineTextEditor
+ import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.size
+ import androidx.compose.foundation.shape.CircleShape
+@@ -33,6 +38,8 @@ import dev.kyralabs.pingogram.core.ui.R as UiR
+  * The row's container takes an 8% tint of `primary`, so the private note stands apart from what the contact shares.
+  * Screen readers hear it as one row whose click edits the note.
+  */
++internal val LocalContactNoteEditor = staticCompositionLocalOf<ProfileNoteEditor?> { null }
++
+ @Composable
+ internal fun NoteRow(
+     note: ContactNote,
+@@ -41,8 +48,10 @@ internal fun NoteRow(
+ ) {
+     val colors = MaterialTheme.colorScheme
+     val editLabel = stringResource(R.string.profile_note_edit)
++    val editor = LocalContactNoteEditor.current
++    Column {
+     SegmentedListItem(
+-        onClick = { onEvent(ProfileEvent.EditNote) },
++        onClick = { if (editor == null) onEvent(ProfileEvent.EditNote) else if (!editor.isSaving) onEvent(ProfileEvent.DismissNote) },
+         modifier = Modifier.semantics { onClick(label = editLabel, action = null) },
+         shapes = shapes,
+         colors =
+@@ -58,6 +67,16 @@ internal fun NoteRow(
+             Text(note.text, style = MaterialTheme.typography.bodyLarge.userContent)
+         }
+     }
++    if (editor != null) {
++        YeChatInlineTextEditor(
++            editor.text, stringResource(R.string.profile_note),
++            { onEvent(ProfileEvent.NoteChanged(it)) }, { onEvent(ProfileEvent.SaveNote) },
++            editor.canSave, Modifier.padding(vertical = 4.dp), enabled = !editor.isSaving,
++            singleLine = false, error = editor.error?.let { "Не удалось сохранить" },
++            onClose = { onEvent(ProfileEvent.DismissNote) },
++        )
++    }
++    }
+ }
+ 
+ /** "Note · (lock) Only you see this", "Note" in `primary` and the label weight. */
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileRoute.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileRoute.kt
+index 3696cee..c69a4a5 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileRoute.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileRoute.kt
+@@ -32,7 +32,6 @@ import dev.kyralabs.pingogram.core.ui.text.errorMessage
+ import dev.kyralabs.pingogram.core.ui.text.isDebuggable
+ import dev.kyralabs.pingogram.core.ui.text.resolve
+ import dev.kyralabs.pingogram.feature.profile.R
+-import dev.kyralabs.pingogram.feature.profile.notes.ChatNoteDialog
+ import dev.kyralabs.pingogram.feature.profile.notes.ChatNoteSlot
+ import dev.kyralabs.pingogram.feature.profile.notes.ChatNoteViewModel
+ import kotlinx.coroutines.Job
+@@ -104,7 +103,10 @@ internal fun ProfileRoute(
+     val header = (state as? ProfileUiState.Content)?.header
+     val emojiStatus: EmojiStatusViewModel = hiltViewModel()
+     LaunchedEffect(header?.emojiStatusId) { header?.emojiStatusId?.let(emojiStatus::show) }
+-    CompositionLocalProvider(LocalCustomEmoji provides rememberCustomEmojiRenderer(emojiStatus.customEmoji)) {
++    CompositionLocalProvider(
++        LocalCustomEmoji provides rememberCustomEmojiRenderer(emojiStatus.customEmoji),
++        LocalContactNoteEditor provides noteEditor,
++    ) {
+         ProfileScreen(
+             state = state,
+             media = media,
+@@ -125,8 +127,6 @@ internal fun ProfileRoute(
+     }
+     ProfileDialogs((state as? ProfileUiState.Content)?.dialog, viewModel::onEvent)
+     reportSheet?.let { ReportProfileSheet(it, viewModel.reportComment, viewModel::onEvent) }
+-    noteEditor?.let { ContactNoteDialog(it, viewModel::onEvent) }
+-    notes.editor?.let { ChatNoteDialog(it, notesViewModel::onEvent) }
+ }
+ 
+ /**
+diff --git a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YeChatPeerProfile.kt b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YeChatPeerProfile.kt
+index 602324b..c38a384 100644
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YeChatPeerProfile.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YeChatPeerProfile.kt
+@@ -11,7 +11,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import dev.kyralabs.pingogram.core.ui.link.rememberAppUriHandler
+ import dev.kyralabs.pingogram.core.ui.text.UiText
+ import dev.kyralabs.pingogram.core.ui.theme.SenderHues
+-import dev.kyralabs.pingogram.feature.profile.notes.ChatNoteDialog
+ import dev.kyralabs.pingogram.feature.profile.notes.ChatNoteSlot
+ import dev.kyralabs.pingogram.feature.profile.notes.ChatNoteViewModel
+ import kotlinx.collections.immutable.toImmutableList
+@@ -31,6 +30,7 @@ class PeerPresentation(
+     val artwork: @Composable (String, Dp, Dp) -> Unit,
+     val photoInfo: (@Composable () -> Unit)?,
+     val coloredName: (@Composable () -> Unit)?,
++    val publicId: String = "",
+ )
+ 
+ /** Same coordinate space for the editor, palette preview and expanded profile. */
+@@ -73,7 +73,6 @@ fun YeChatPeerRoute(
+         live?.actions?.contact ?: if (peer.contact) ContactAction.Edit else ContactAction.Add,
+         block, model::onEvent, model::onMediaEvent,
+     )
+-    notes.editor?.let { ChatNoteDialog(it, noteModel::onEvent) }
+ }
+ 
+ /** Reuse the full profile grid, collapsing app bar, adaptive panes and the native media pager. */
