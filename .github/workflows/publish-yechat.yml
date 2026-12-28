@@ -1,0 +1,40 @@
+name: Publish verified yeчат APK
+on:
+  push:
+    branches: [build/overnight-yechat-0718]
+    paths: ['release/current.json']
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate release, download tested artifact, publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(jq -er '.version' release/current.json)"
+          run="$(jq -er '.run_id' release/current.json)"
+          commit="$(jq -er '.commit' release/current.json)"
+          digest="$(jq -er '.sha256' release/current.json)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$run" =~ ^[0-9]+$ ]]
+          [[ "$commit" =~ ^[a-f0-9]{64}$|^[a-f0-9]{40}$ ]]
+          [[ "$digest" =~ ^[a-f0-9]{64}$ ]]
+          gh run view "$run" --repo "$GITHUB_REPOSITORY" --json conclusion,headSha > run.json
+          jq -e --arg sha "$commit" '.conclusion=="success" and .headSha==$sha' run.json >/dev/null
+          mkdir -p release-apk
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "yechat-$version-arm64" --dir release-apk
+          mapfile -d '' -t apks < <(find release-apk -type f -name '*.apk' -print0)
+          test "${#apks[@]}" -eq 1
+          apk="yechat-$version-arm64.apk"
+          cp "${apks[0]}" "$apk"
+          printf '%s  %s\n' "$digest" "$apk" | sha256sum -c
+          signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          "$signer" verify --print-certs "$apk" | grep -F 'certificate SHA-256 digest: 0a706aa51b7335b8847de1dc9eebe86c10bd38ee5a2a6941c817cb294d814011'
+          jq -er '.notes' release/current.json > release-notes.txt
+          gh release create "v$version" "$apk" --repo "$GITHUB_REPOSITORY" --target "$commit" --title "yeчат $version" --notes-file release-notes.txt
