@@ -1111,10 +1111,24 @@ index b2fd7f1..1328355 100644
                  val ids = chat?.let { longArrayOf(it.id) } ?: longArrayOf()
                  TdApi.Chats(ids.size, ids)
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatCallAudioRoute.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatCallAudioRoute.kt
-index 9ed632f..e80566b 100644
+index 9ed632f..19dc3a2 100644
 --- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatCallAudioRoute.kt
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatCallAudioRoute.kt
-@@ -12,7 +12,7 @@ internal fun yeChatCallAttributes(): AudioAttributes =
+@@ -1,10 +1,13 @@
+ package dev.kyralabs.pingogram.core.tdlib.main
+ 
+ import android.media.AudioAttributes
++import android.media.AudioDeviceCallback
+ import android.media.AudioDeviceInfo
+ import android.media.AudioFocusRequest
+ import android.media.AudioManager
+ import android.os.Build
++import android.os.Handler
++import android.os.Looper
+ 
+ internal fun yeChatCallAttributes(): AudioAttributes =
+     AudioAttributes.Builder()
+@@ -12,7 +15,7 @@ internal fun yeChatCallAttributes(): AudioAttributes =
          .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
          .build()
  
@@ -1123,7 +1137,7 @@ index 9ed632f..e80566b 100644
  
  private fun YeChatAudioRouteOption.external(): Boolean = type in setOf(
      AudioDeviceInfo.TYPE_WIRED_HEADSET,
-@@ -28,7 +28,9 @@ internal fun selectYeChatAudioRoute(
+@@ -28,7 +31,9 @@ internal fun selectYeChatAudioRoute(
      available: List<YeChatAudioRouteOption>,
      systemCurrentId: Int?,
      loudspeaker: Boolean,
@@ -1133,15 +1147,31 @@ index 9ed632f..e80566b 100644
      if (loudspeaker) return available.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
      val current = available.firstOrNull { it.id == systemCurrentId && it.external() }
      return current
-@@ -44,6 +46,7 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
+@@ -38,12 +43,22 @@ internal fun selectYeChatAudioRoute(
+ }
+ 
+ /** A process-wide audio-mode lease. Ending an old call cannot undo a newer call's route. */
+-internal class YeChatCallAudioRoute(private val manager: AudioManager) {
++internal class YeChatCallAudioRoute(private val manager: AudioManager, private val onRouteChanged: () -> Unit = {}) {
+     private var priorMode: Int? = null
+     private var priorSpeaker: Boolean? = null
      private var focus: AudioFocusRequest? = null
      private var explicitlyLoud = false
      private var selectedByUs = false
 +    private var preferredDeviceId: Int? = null
++    private var deviceCallback: AudioDeviceCallback? = null
++
++    private fun refreshDevices() = synchronized(monitor) {
++        if (owner !== this || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return@synchronized
++        val available = runCatching { manager.availableCommunicationDevices }.getOrNull() ?: return@synchronized
++        if (preferredDeviceId != null && available.none { it.id == preferredDeviceId }) preferredDeviceId = null
++        if (applySpeakerPreference()) onRouteChanged()
++        Unit
++    }
  
      val speakerEnabled: Boolean
          get() = synchronized(monitor) {
-@@ -58,6 +61,48 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
+@@ -58,6 +73,48 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
              }.getOrDefault(explicitlyLoud)
          }
  
@@ -1190,7 +1220,22 @@ index 9ed632f..e80566b 100644
      fun start() = synchronized(monitor) {
          if (owner === this) return@synchronized
          owner?.release()
-@@ -79,9 +124,12 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
+@@ -73,15 +130,27 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
+             .also { request -> runCatching { manager.requestAudioFocus(request) } }
+         runCatching { manager.mode = AudioManager.MODE_IN_COMMUNICATION }
+         applySpeakerPreference()
++        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
++            val callback = object : AudioDeviceCallback() {
++                override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) { refreshDevices() }
++                override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) { refreshDevices() }
++            }
++            if (runCatching { manager.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper())) }.isSuccess)
++                deviceCallback = callback
++        }
++        Unit
+     }
+ 
+     fun setSpeakerEnabled(enabled: Boolean): Boolean = synchronized(monitor) {
          if (owner !== this) return@synchronized false
          val prior = explicitlyLoud
          explicitlyLoud = enabled
@@ -1203,7 +1248,7 @@ index 9ed632f..e80566b 100644
              false
          }
      }
-@@ -94,6 +142,7 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
+@@ -94,6 +163,7 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
                  available.map { YeChatAudioRouteOption(it.id, it.type) },
                  current?.id,
                  explicitlyLoud,
@@ -1211,7 +1256,16 @@ index 9ed632f..e80566b 100644
              ) ?: return@runCatching false
              val device = available.first { it.id == selected.id }
              // Selecting an already active device pins it as a communication route, too.
-@@ -124,6 +173,7 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
+@@ -110,6 +180,8 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
+     }
+ 
+     private fun release() {
++        deviceCallback?.let { callback -> runCatching { manager.unregisterAudioDeviceCallback(callback) } }
++        deviceCallback = null
+         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+             if (selectedByUs) runCatching { manager.clearCommunicationDevice() }
+         } else {
+@@ -124,6 +196,7 @@ internal class YeChatCallAudioRoute(private val manager: AudioManager) {
          priorMode = null
          priorSpeaker = null
          selectedByUs = false
@@ -1220,12 +1274,24 @@ index 9ed632f..e80566b 100644
      }
  
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
-index 08a4abf..13da30b 100644
+index 08a4abf..7000a86 100644
 --- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
-@@ -77,6 +77,9 @@ class YeChatNativeAudio internal constructor(
+@@ -57,7 +57,7 @@ class YeChatNativeAudio internal constructor(
+     private val outgoing = YeChatAudioFrames(sendKey, callId)
+     private val incoming = YeChatAudioFrames(receiveKey, callId)
+     private val echoGuard = YeChatEchoGuard(samplesPerFrame)
+-    private data class InboundAudio(val pcm: ByteArray, val socket: WebSocket, val receivedAt: Long)
++    private data class InboundAudio(val pcm: ByteArray, val socket: WebSocket, val receivedAt: Long, val sequence: Long)
+     private data class RenderStamp(val socket: WebSocket, val receivedAt: Long)
+     private val speakerQueue = ArrayBlockingQueue<InboundAudio>(5)
+     private val audioWorkersStarted = AtomicBoolean()
+@@ -75,8 +75,11 @@ class YeChatNativeAudio internal constructor(
+     private var watchdog: Runnable? = null
+     private var setReconnectState: (Boolean) -> Unit = {}
      private val manager = requireNotNull(context.getSystemService(AudioManager::class.java))
-     private val route = YeChatCallAudioRoute(manager)
+-    private val route = YeChatCallAudioRoute(manager)
++    private val route = YeChatCallAudioRoute(manager) { echoGuard.reset() }
      val speakerEnabled: Boolean get() = route.speakerEnabled
 +    fun availableAudioDevices(): List<YeChatAudioRouteOption> = route.availableDevices()
 +    fun currentAudioDeviceId(): Int? = route.currentDeviceId()
@@ -1233,7 +1299,20 @@ index 08a4abf..13da30b 100644
      @Volatile var failureReason: String? = null
          private set
  
-@@ -304,12 +307,11 @@ class YeChatNativeAudio internal constructor(
+@@ -155,9 +158,10 @@ class YeChatNativeAudio internal constructor(
+                     synchronized(mediaLock) {
+                         if (activeSocket !== webSocket || stopped.get()) return
+                         socketMeters[webSocket]?.received(bytes.size)
+-                        val decoded = incoming.open(bytes.toByteArray()) ?: return
++                        val packet = bytes.toByteArray()
++                        val decoded = incoming.open(packet) ?: return
+                         val stamp = SystemClock.elapsedRealtime()
+-                        val frame = InboundAudio(decoded, webSocket, stamp)
++                        val frame = InboundAudio(decoded, webSocket, stamp, ByteBuffer.wrap(packet).long)
+                         if (!speakerQueue.offer(frame)) {
+                             speakerQueue.poll()
+                             speakerQueue.offer(frame)
+@@ -304,12 +308,11 @@ class YeChatNativeAudio internal constructor(
                          if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(input.audioSessionId) else null
                      }.getOrNull()
                      runCatching { echo?.let { if (!it.enabled) it.setEnabled(true) } }
@@ -1250,7 +1329,7 @@ index 08a4abf..13da30b 100644
                      input.startRecording()
                      check(input.recordingState == AudioRecord.RECORDSTATE_RECORDING)
                      val samples = ShortArray(samplesPerFrame)
-@@ -358,6 +360,7 @@ class YeChatNativeAudio internal constructor(
+@@ -358,6 +361,7 @@ class YeChatNativeAudio internal constructor(
                              repeat(samples.size) { frame.putShort(0) }
                          } else {
                              echoGuard.reduce(samples, SystemClock.elapsedRealtime())
@@ -1258,7 +1337,15 @@ index 08a4abf..13da30b 100644
                              frame.asShortBuffer().put(samples)
                          }
                          val metering = socketMeters[link]
-@@ -432,7 +435,7 @@ class YeChatNativeAudio internal constructor(
+@@ -397,6 +401,7 @@ class YeChatNativeAudio internal constructor(
+                 var player: AudioTrack? = null
+                 val resampler = YeChatPcmPlaybackResampler(samplesPerFrame, rate)
+                 val source = ShortArray(samplesPerFrame)
++                val playout = YeChatVoicePlayout()
+                 var phase = "min_buffer"
+                 try {
+                     val minimum = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+@@ -432,12 +437,22 @@ class YeChatNativeAudio internal constructor(
                      phase = "write"
                      while (!stopped.get()) {
                          val frame = pending ?: speakerQueue.poll(160, TimeUnit.MILLISECONDS) ?: continue
@@ -1267,6 +1354,21 @@ index 08a4abf..13da30b 100644
                              pending = null
                              continue
                          }
+                         pending = frame
++                        if (playout.discontinuous(frame.sequence, frame.receivedAt, frame.socket)) {
++                            val deadline = SystemClock.elapsedRealtime() + 30L
++                            while (speakerQueue.isEmpty() && !stopped.get() && frame.socket === activeSocket &&
++                                SystemClock.elapsedRealtime() < deadline) Thread.sleep(3L)
++                            if (frame.socket !== activeSocket || SystemClock.elapsedRealtime() - frame.receivedAt > 150L) {
++                                pending = null
++                                continue
++                            }
++                        }
+                         ByteBuffer.wrap(frame.pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(source)
++                        playout.prepare(source, frame.sequence, frame.receivedAt, frame.socket)
+                         val samples = resampler.convert(source)
+                         val write = YeChatPlaybackWriteProgress()
+                         while (write.offset < samples.size && !stopped.get() && frame.socket === activeSocket) {
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatVoiceNoiseGate.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatVoiceNoiseGate.kt
 new file mode 100644
 index 0000000..8f46346
@@ -1320,6 +1422,37 @@ index 0000000..8f46346
 +            val smooth = oldGain + (gain - oldGain) * (i + 1).toDouble() / samples.size
 +            samples[i] = (samples[i] * smooth).roundToInt().toShort()
 +        }
++    }
++}
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatVoicePlayout.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatVoicePlayout.kt
+new file mode 100644
+index 0000000..e83f96b
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatVoicePlayout.kt
+@@ -0,0 +1,25 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import kotlin.math.roundToInt
++
++internal class YeChatVoicePlayout(private val rampSamples: Int = 80) {
++    private var lastSequence = 0L
++    private var lastArrival = -1L
++    private var lastSocket: Any? = null
++
++    fun discontinuous(sequence: Long, arrival: Long, socket: Any): Boolean =
++        lastSocket !== socket || lastSequence == 0L || sequence != lastSequence + 1 ||
++            lastArrival < 0L || arrival - lastArrival > 60L
++
++    fun prepare(samples: ShortArray, sequence: Long, arrival: Long, socket: Any) {
++        if (discontinuous(sequence, arrival, socket)) {
++            val count = minOf(rampSamples, samples.size)
++            for (i in 0 until count) {
++                samples[i] = (samples[i].toDouble() * (i + 1) / count).roundToInt().toShort()
++            }
++        }
++        lastSequence = sequence
++        lastArrival = arrival
++        lastSocket = socket
 +    }
 +}
 diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAudioHardwareTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatAudioHardwareTest.kt
@@ -1397,5 +1530,42 @@ index 0000000..12496f8
 +            gate.process(speech)
 +        }
 +        assertTrue("speech should remain audible", energy(speech) > energy(voiced) * 0.85)
++    }
++}
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatVoicePlayoutTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatVoicePlayoutTest.kt
+new file mode 100644
+index 0000000..bc71787
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatVoicePlayoutTest.kt
+@@ -0,0 +1,31 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import org.junit.Assert.assertArrayEquals
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class YeChatVoicePlayoutTest {
++    @Test
++    fun rampsDiscontinuitiesWithoutAttenuatingContinuousSpeech() {
++        val playout = YeChatVoicePlayout()
++        val socket = Any()
++        val signal = ShortArray(320) { if (it % 2 == 0) 10000 else -10000 }
++        val first = signal.copyOf()
++        assertTrue(playout.discontinuous(1, 100, socket))
++        playout.prepare(first, 1, 100, socket)
++        assertEquals(125, first[0].toInt())
++        assertEquals(-10000, first[79].toInt())
++        assertArrayEquals(signal.copyOfRange(80, 320), first.copyOfRange(80, 320))
++        val next = signal.copyOf()
++        assertFalse(playout.discontinuous(2, 120, socket))
++        playout.prepare(next, 2, 120, socket)
++        assertArrayEquals(signal, next)
++        val missing = signal.copyOf()
++        playout.prepare(missing, 4, 160, socket)
++        assertEquals(125, missing[0].toInt())
++        assertTrue(playout.discontinuous(5, 250, socket))
++        assertTrue(playout.discontinuous(5, 180, Any()))
 +    }
 +}
