@@ -1,31 +1,41 @@
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
-index 5718c09..022b7a6 100644
+index 5718c09..0b55644 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/PingogramApp.kt
-@@ -261,7 +261,8 @@ fun PingogramApp(
+@@ -88,6 +88,7 @@ import dev.kyralabs.pingogram.feature.feedback.navigation.navigateToFeedback
+ import dev.kyralabs.pingogram.feature.profile.navigation.navigateToPollStatistics
+ import dev.kyralabs.pingogram.link.LinkDispatcher
+ import dev.kyralabs.pingogram.navigation.activeMainRelay
++import dev.kyralabs.pingogram.navigation.CommunityVoiceBanner
+ import dev.kyralabs.pingogram.navigation.YeChatCallHost
+ import dev.kyralabs.pingogram.feature.calls.navigation.navigateToRecentCalls
+ import dev.kyralabs.pingogram.navigation.ChatToOpen
+@@ -261,7 +262,9 @@ fun PingogramApp(
                              LocalMessageLauncher provides openMessage,
                          ) {
                              YeChatCallHost(activeMainRelay()) {
 -                                AppContent(uiState, search) {
++                                CommunityVoiceBanner {
 +                                YeChatUpdateBanner {
 +                                    AppContent(uiState, search) {
                                      PingogramNavHost(
                                          navController = navController,
                                          uiState = uiState,
-@@ -275,6 +276,7 @@ fun PingogramApp(
+@@ -275,6 +278,8 @@ fun PingogramApp(
                                          shares = shares,
                                          chatComing = chatComing,
                                      )
 +                                    }
++                                }
                                  }
                              }
                          }
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/YeChatUpdateBanner.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/YeChatUpdateBanner.kt
 new file mode 100644
-index 0000000..2ef5589
+index 0000000..3a36f4f
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/YeChatUpdateBanner.kt
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,78 @@
 +package dev.kyralabs.pingogram.ui
 +
 +import androidx.compose.foundation.layout.Arrangement
@@ -53,6 +63,9 @@ index 0000000..2ef5589
 +import androidx.compose.ui.Modifier
 +import androidx.compose.ui.platform.LocalUriHandler
 +import androidx.compose.ui.unit.dp
++import androidx.lifecycle.Lifecycle
++import androidx.lifecycle.compose.LocalLifecycleOwner
++import androidx.lifecycle.repeatOnLifecycle
 +import dev.kyralabs.pingogram.BuildConfig
 +import dev.kyralabs.pingogram.core.tdlib.main.YeChatAppUpdate
 +import dev.kyralabs.pingogram.core.tdlib.main.checkYeChatAppUpdate
@@ -65,16 +78,18 @@ index 0000000..2ef5589
 +    var update by remember { mutableStateOf<YeChatAppUpdate?>(null) }
 +    var dismissed by rememberSaveable { mutableStateOf("") }
 +    val uri = LocalUriHandler.current
-+    LaunchedEffect(Unit) {
-+        while (isActive) {
-+            try {
-+                update = checkYeChatAppUpdate(BuildConfig.VERSION_NAME)
-+            } catch (cancelled: CancellationException) {
-+                throw cancelled
-+            } catch (_: Exception) {
-+                // Older servers and transient failures must not block chat.
++    val lifecycle = LocalLifecycleOwner.current.lifecycle
++    LaunchedEffect(lifecycle) {
++        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
++            while (isActive) {
++                try {
++                    update = checkYeChatAppUpdate(BuildConfig.VERSION_NAME)
++                } catch (cancelled: CancellationException) {
++                    throw cancelled
++                } catch (_: Exception) {
++                }
++                delay(15 * 60 * 1000L)
 +            }
-+            delay(6 * 60 * 60 * 1000L)
 +        }
 +    }
 +    val candidate = update?.takeIf { it.version != dismissed }

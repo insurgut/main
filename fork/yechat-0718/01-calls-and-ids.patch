@@ -1,5 +1,5 @@
 diff --git a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
-index 24388d2..b8f493f 100644
+index 24388d2..af52dae 100644
 --- a/app/src/main/AndroidManifest.xml
 +++ b/app/src/main/AndroidManifest.xml
 @@ -20,6 +20,7 @@
@@ -10,7 +10,7 @@ index 24388d2..b8f493f 100644
      <uses-feature
          android:name="android.hardware.microphone"
          android:required="false" />
-@@ -291,6 +292,11 @@
+@@ -291,6 +292,16 @@
  
          <!-- The Quick Settings tiles (docs/DESIGN_SYSTEM.md §13.13, boards 31 and 33). BIND_QUICK_SETTINGS_TILE is
               what only the system holds, so only it may bind them; the app asks for no permission for them. -->
@@ -19,11 +19,468 @@ index 24388d2..b8f493f 100644
 +            android:exported="false"
 +            android:foregroundServiceType="microphone"
 +            android:stopWithTask="false" />
++        <service
++            android:name=".navigation.CommunityVoiceForegroundService"
++            android:exported="false"
++            android:foregroundServiceType="mediaPlayback|microphone"
++            android:stopWithTask="false" />
          <service
              android:name=".tile.FocusTileService"
              android:exported="true"
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt
+index e6d1aef..9de2dc0 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt
+@@ -1,78 +1,136 @@
+ @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+ package dev.kyralabs.pingogram.navigation
+ 
+-import androidx.activity.compose.BackHandler
++import android.Manifest
++import android.content.pm.PackageManager
++import android.media.AudioDeviceInfo
++import android.os.Build
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
+ import androidx.compose.foundation.layout.*
+ import androidx.compose.material3.*
+ import androidx.compose.runtime.*
++import androidx.compose.ui.Alignment
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
+ import androidx.compose.ui.res.painterResource
+ import androidx.compose.ui.unit.dp
+ import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
++import dev.kyralabs.pingogram.core.tdlib.main.YeChatAudioRouteOption
+ import dev.kyralabs.pingogram.core.ui.R as UiR
+-import dev.kyralabs.pingogram.core.ui.component.ConfirmationDialog
+ import dev.kyralabs.pingogram.feature.settings.ui.*
+-import dev.kyralabs.pingogram.core.domain.model.YeChatServerLinks
+-import kotlinx.coroutines.*
+-import org.json.JSONObject
+-import org.json.JSONArray
+-
+-import androidx.activity.compose.rememberLauncherForActivityResult
+-import androidx.activity.result.contract.ActivityResultContracts
+-import androidx.lifecycle.Lifecycle
+-import androidx.lifecycle.LifecycleEventObserver
+-import androidx.lifecycle.compose.LocalLifecycleOwner
+-import dev.kyralabs.pingogram.core.tdlib.main.CommunityAudio
++import kotlinx.coroutines.delay
+ 
+ @Composable internal fun VoiceRoom(api:MainRelayClient,id:Long,topic:Long,title:String,back:()->Unit){
+-    var session by remember{mutableStateOf<CommunityAudio?>(null)}
+-    var error by remember{mutableStateOf(false)}
+-    var joining by remember{mutableStateOf(false)}
+-    var denied by remember{mutableStateOf(false)}
+-    val scope=rememberCoroutineScope()
+-    val lifecycle=LocalLifecycleOwner.current.lifecycle
+-    val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){ok->
+-        denied=!ok
+-        if(ok&&lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))session?.unmute()
++    val context=LocalContext.current
++    val current by CommunityVoiceSession.state.collectAsState()
++    val room=current?.takeIf{it.server==id&&it.topic==topic}
++    val call by YeChatCallSession.state.collectAsState()
++    var error by remember{mutableStateOf<String?>(null)}
++    var routeMenu by remember{mutableStateOf(false)}
++    var pendingDevice by remember{mutableStateOf<Int?>(null)}
++    val audio=room?.audio
++    var routes by remember(audio){mutableStateOf(emptyList<YeChatAudioRouteOption>())}
++    var routeId by remember(audio){mutableStateOf<Int?>(null)}
++    LaunchedEffect(audio){
++        while(audio!=null){
++            routes=audio.availableAudioDevices()
++            routeId=audio.currentAudioDeviceId()
++            delay(550)
++        }
++    }
++    val bluetooth=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
++        val device=pendingDevice
++        pendingDevice=null
++        if(granted&&device!=null&&audio?.selectAudioDevice(device)==true)routeId=device
++        else error="Не удалось переключить гарнитуру."
++    }
++    fun enableMic(){
++        if(room==null)return
++        if(!CommunityVoiceSession.requestMicrophone(room.token))error="Не удалось включить микрофон. Попробуй ещё раз."
+     }
+-    DisposableEffect(lifecycle){
+-        val observer=LifecycleEventObserver{_,event->if(event==Lifecycle.Event.ON_STOP){
+-            session?.close()
+-            session=null
+-        }}
+-        lifecycle.addObserver(observer)
+-        onDispose{lifecycle.removeObserver(observer);session?.close()}
++    val permission=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
++        if(granted)enableMic() else error="Для разговора разреши доступ к микрофону."
+     }
+     SettingsPageScaffold(title,back){
+         Icon(painterResource(UiR.drawable.ic_mic),null,Modifier.size(64.dp),tint=MaterialTheme.colorScheme.primary)
+-        Text("До 12 участников. Звук смешивается на сервере. При выходе с экрана вы отключитесь.")
+-        val room=session
+-        val status=room?.status?.collectAsState()?.value
+-        if(error||status=="closed")Text("Подключиться не удалось или связь прервалась",color=MaterialTheme.colorScheme.error)
+-        when(status){
+-            "connecting"->CircularProgressIndicator()
++        Text("До 12 участников. Звук смешивается на сервере. Канал продолжает работать при сворачивании приложения.")
++        (error?:room?.failure?:room?.microphoneError)?.let{Text(it,color=MaterialTheme.colorScheme.error)}
++        when(room?.status){
++            "connecting"->{
++                CircularProgressIndicator()
++                OutlinedButton(onClick={CommunityVoiceSession.stop(room.token)}){Text("Отмена")}
++            }
+             "speak","listen"->{
+-                Text(if(status=="speak")"Вы в канале" else "Только прослушивание")
+-                if(status=="speak"){
+-                    val speaking by room.speaking.collectAsState()
+-                    Primary(if(speaking)"Выключить микрофон" else "Включить микрофон",true){
+-                        if(speaking)room.mute() else permission.launch(android.Manifest.permission.RECORD_AUDIO)
++                Text(if(room.status=="speak")"Вы в голосовом канале" else "Только прослушивание",style=MaterialTheme.typography.titleMedium)
++                val failed=audio?.microphoneFailed?.collectAsState()?.value==true
++                if(failed)Text("Микрофон не запустился. Можно повторить.",color=MaterialTheme.colorScheme.error)
++                if(room.status=="speak"){
++                    Primary(if(room.speaking)"Выключить микрофон" else "Включить микрофон",true){
++                        error=null
++                        if(room.speaking)CommunityVoiceSession.mute(room.token)
++                        else if(context.checkSelfPermission(Manifest.permission.RECORD_AUDIO)==PackageManager.PERMISSION_GRANTED)enableMic()
++                        else permission.launch(Manifest.permission.RECORD_AUDIO)
++                    }
++                }
++                if(routes.isNotEmpty()){
++                    Box{
++                        OutlinedButton(onClick={routeMenu=true}){Text(routes.firstOrNull{it.id==routeId}?.let(::voiceRouteLabel)?:"Аудиовыход")}
++                        DropdownMenu(expanded=routeMenu,onDismissRequest={routeMenu=false}){
++                            routes.forEach{device->
++                                DropdownMenuItem(text={Text(voiceRouteLabel(device))},
++                                    trailingIcon=if(device.id==routeId)({Icon(painterResource(UiR.drawable.ic_check),null)}) else null,
++                                    onClick={
++                                        routeMenu=false
++                                        val isBluetooth=device.type in setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO,AudioDeviceInfo.TYPE_BLE_HEADSET,AudioDeviceInfo.TYPE_HEARING_AID)
++                                        if(isBluetooth&&Build.VERSION.SDK_INT>=Build.VERSION_CODES.S&&context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)!=PackageManager.PERMISSION_GRANTED){
++                                            pendingDevice=device.id;bluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT)
++                                        }else if(audio?.selectAudioDevice(device.id)==true)routeId=device.id else error="Аудиовыход недоступен."
++                                    })
++                            }
++                        }
+                     }
+-                    if(denied)Text("Для разговора разреши доступ к микрофону")
+                 }
+-                OutlinedButton(onClick={room.close();session=null}){Text("Отключиться")}
++                OutlinedButton(onClick={CommunityVoiceSession.stop(room.token)}){Text("Отключиться")}
++            }
++            else->{
++                if(call?.ended==false)Text("Сначала заверши личный звонок.")
++                val joinLabel=if(room?.failure!=null)"Повторить" else if(current?.failure==null&&current!=null)"Перейти из другого канала" else "Войти без микрофона"
++                Primary(joinLabel,call?.ended!=false){
++                    error=null
++                    if(!CommunityVoiceSession.start(context,api,id,topic,title))error="Не удалось открыть канал."
++                }
+             }
+-            else -> Primary(if(error||status=="closed")"Повторить" else "Войти без микрофона",!joining){
+-                joining=true
+-                error=false
+-                scope.launch{
+-                    try{
+-                        val audio=api.communityAudio(id,topic)
+-                        if(lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)){session=audio;audio.start()}else audio.close()
+-                    }catch(c:CancellationException){throw c}
+-                    catch(_:Exception){session?.close();error=true}finally{joining=false}
++        }
++    }
++}
++
++private fun voiceRouteLabel(device:YeChatAudioRouteOption):String=when(device.type){
++    AudioDeviceInfo.TYPE_BUILTIN_EARPIECE->"Телефон"
++    AudioDeviceInfo.TYPE_BUILTIN_SPEAKER->"Громкая связь"
++    AudioDeviceInfo.TYPE_BLUETOOTH_SCO,AudioDeviceInfo.TYPE_BLE_HEADSET,AudioDeviceInfo.TYPE_HEARING_AID->device.name.ifBlank{"Bluetooth"}
++    else->device.name.ifBlank{"Гарнитура"}
++}
++
++@Composable
++internal fun CommunityVoiceBanner(content:@Composable ()->Unit){
++    val room by CommunityVoiceSession.state.collectAsState()
++    val active=room?.takeIf{it.failure==null}
++    Column(Modifier.fillMaxSize()){
++        if(active!=null){
++            Surface(color=MaterialTheme.colorScheme.secondaryContainer,modifier=Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars)){
++                Row(Modifier.padding(horizontal=12.dp,vertical=4.dp),verticalAlignment=Alignment.CenterVertically){
++                    Icon(painterResource(UiR.drawable.ic_mic),null,Modifier.size(20.dp))
++                    Spacer(Modifier.width(8.dp))
++                    Column(Modifier.weight(1f)){
++                        Text(active.title,style=MaterialTheme.typography.labelLarge,maxLines=1)
++                        Text(if(active.speaking)"Микрофон включён" else if(active.status=="connecting")"Подключение…" else "Голосовой канал",style=MaterialTheme.typography.bodySmall)
++                    }
++                    if(active.speaking)TextButton(onClick={CommunityVoiceSession.mute(active.token)}){Text("Без микрофона")}
++                    TextButton(onClick={CommunityVoiceSession.stop(active.token)}){Text("Выйти")}
+                 }
+             }
+         }
++        Box(Modifier.weight(1f).fillMaxWidth()){content()}
+     }
+ }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceSession.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceSession.kt
+new file mode 100644
+index 0000000..f8bc47a
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceSession.kt
+@@ -0,0 +1,254 @@
++package dev.kyralabs.pingogram.navigation
++
++import android.Manifest
++import android.app.Notification
++import android.app.NotificationChannel
++import android.app.NotificationManager
++import android.app.PendingIntent
++import android.app.Service
++import android.content.Context
++import android.content.Intent
++import android.content.pm.PackageManager
++import android.content.pm.ServiceInfo
++import android.os.Build
++import android.os.IBinder
++import android.os.PowerManager
++import androidx.core.app.NotificationCompat
++import androidx.core.app.ServiceCompat
++import androidx.core.content.ContextCompat
++import dev.kyralabs.pingogram.MainActivity
++import dev.kyralabs.pingogram.core.tdlib.main.CommunityAudio
++import dev.kyralabs.pingogram.core.tdlib.main.MainRelayClient
++import java.util.UUID
++import kotlinx.coroutines.*
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.asStateFlow
++
++internal data class CommunityVoiceSnapshot(
++    val token:String,
++    val server:Long,
++    val topic:Long,
++    val title:String,
++    val audio:CommunityAudio?=null,
++    val status:String="connecting",
++    val speaking:Boolean=false,
++    val failure:String?=null,
++    val microphoneError:String?=null,
++)
++
++internal object CommunityVoiceSession {
++    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
++    private val mutable=MutableStateFlow<CommunityVoiceSnapshot?>(null)
++    val state=mutable.asStateFlow()
++    private var context:Context?=null
++    private var relay:MainRelayClient?=null
++    private var job:Job?=null
++    private var statusJob:Job?=null
++    private var micJob:Job?=null
++    private var connectTimeout:Job?=null
++    private var ready=false
++
++    fun start(app:Context,api:MainRelayClient,server:Long,topic:Long,title:String):Boolean {
++        if(YeChatCallSession.state.value?.ended==false)return false
++        val old=mutable.value
++        if(old?.server==server&&old.topic==topic&&old.failure==null)return true
++        stop()
++        val application=app.applicationContext
++        val token=UUID.randomUUID().toString()
++        context=application
++        relay=api
++        ready=false
++        mutable.value=CommunityVoiceSnapshot(token,server,topic,title)
++        try{
++            ContextCompat.startForegroundService(application,CommunityVoiceForegroundService.intent(application,token))
++        }catch(_:RuntimeException){
++            fail(token,"Android не разрешил фоновый голосовой канал. Открой приложение и повтори.")
++            return false
++        }
++        job=scope.launch{
++            try{
++                withTimeout(12_000){while(isCurrent(token)&&!ready)delay(40)}
++                if(!isCurrent(token))return@launch
++                val audio=api.communityAudio(application,server,topic)
++                if(!isCurrent(token)){audio.close();return@launch}
++                update(token){it.copy(audio=audio)}
++                audio.start()
++                statusJob=scope.launch(start=CoroutineStart.LAZY){
++                    audio.status.collect{status->
++                        if(status=="closed")fail(token,"Голосовой канал отключился. Можно подключиться заново.")
++                        else update(token){it.copy(status=status)}
++                    }
++                }
++                micJob=scope.launch(start=CoroutineStart.LAZY){
++                    audio.speaking.collect{speaking->update(token){it.copy(speaking=speaking)}}
++                }
++                statusJob?.start()
++                if(isCurrent(token)){
++                    micJob?.start()
++                    connectTimeout=scope.launch{
++                        delay(15_000)
++                        if(mutable.value?.let{it.token==token&&it.status=="connecting"}==true)
++                            fail(token,"Сервер не подтвердил подключение к каналу.")
++                    }
++                }
++            }catch(cancelled:CancellationException){
++                if(cancelled is TimeoutCancellationException)fail(token,"Голосовой канал не успел подключиться.")
++                else throw cancelled
++            }catch(_:Exception){fail(token,"Не удалось войти в голосовой канал.")}
++        }
++        return true
++    }
++
++    private fun update(token:String,change:(CommunityVoiceSnapshot)->CommunityVoiceSnapshot){
++        val current=mutable.value
++        if(current?.token==token&&current.failure==null)mutable.value=change(current)
++    }
++    fun isCurrent(token:String)=mutable.value?.let{it.token==token&&it.failure==null}==true
++    fun foregroundStarted(token:String){if(isCurrent(token))ready=true}
++    fun foregroundFailed(token:String){fail(token,"Фоновый голосовой канал остановлен Android.")}
++
++    fun requestMicrophone(token:String):Boolean{
++        val application=context?:return false
++        val value=mutable.value?:return false
++        if(value.token!=token||value.status!="speak"||value.audio==null)return false
++        if(application.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)return false
++        update(token){it.copy(microphoneError=null)}
++        return runCatching{
++            application.startService(CommunityVoiceForegroundService.intent(application,token,CommunityVoiceForegroundService.ACTION_MIC))
++            true
++        }.getOrDefault(false)
++    }
++
++    fun microphoneReady(token:String){
++        if(!isCurrent(token))return
++        if(mutable.value?.audio?.unmute()!=true)microphoneDenied(token)
++    }
++
++    fun microphoneDenied(token:String){
++        mute(token)
++        update(token){it.copy(microphoneError="Android не разрешил включить микрофон. Повтори в открытом приложении.")}
++    }
++
++    fun mute(token:String){mutable.value?.takeIf{it.token==token}?.audio?.mute()}
++    fun checkRelay(api:MainRelayClient?){if(relay!=null&&relay!==api)stop()}
++
++    private fun fail(token:String,reason:String){
++        val old=mutable.value?:return
++        if(old.token!=token||old.failure!=null)return
++        mutable.value=old.copy(audio=null,status="closed",speaking=false,failure=reason)
++        clear(old)
++    }
++
++    fun stop(token:String?=null){
++        val old=mutable.value?:return
++        if(token!=null&&old.token!=token)return
++        mutable.value=null
++        clear(old)
++    }
++
++    private fun clear(old:CommunityVoiceSnapshot){
++        old.audio?.close()
++        job?.cancel();job=null
++        statusJob?.cancel();statusJob=null
++        micJob?.cancel();micJob=null
++        connectTimeout?.cancel();connectTimeout=null
++        val wasReady=ready
++        ready=false
++        if(wasReady)context?.let{it.stopService(CommunityVoiceForegroundService.intent(it,old.token))}
++        context=null
++        relay=null
++    }
++}
++
++internal class CommunityVoiceForegroundService:Service(){
++    private var token:String?=null
++    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
++    private var job:Job?=null
++    private var wakeLock:PowerManager.WakeLock?=null
++
++    override fun onBind(intent:Intent?):IBinder?=null
++
++    override fun onStartCommand(intent:Intent?,flags:Int,startId:Int):Int{
++        val id=intent?.getStringExtra(EXTRA_TOKEN)
++        if(id==null){stopSelf(startId);return START_NOT_STICKY}
++        if(intent.action==ACTION_STOP){CommunityVoiceSession.stop(id);return START_NOT_STICKY}
++        if(intent.action==ACTION_MUTE){CommunityVoiceSession.mute(id);return START_NOT_STICKY}
++        if(intent.action==ACTION_MIC){
++            if(CommunityVoiceSession.isCurrent(id)){
++                try{
++                    ServiceCompat.startForeground(this,ID,notification(id),types(true))
++                    CommunityVoiceSession.microphoneReady(id)
++                }catch(_:RuntimeException){CommunityVoiceSession.microphoneDenied(id)}
++            }
++            return START_NOT_STICKY
++        }
++        token=id
++        try{
++            ServiceCompat.startForeground(this,ID,notification(id),types(false))
++            if(!CommunityVoiceSession.isCurrent(id)){
++                ServiceCompat.stopForeground(this,ServiceCompat.STOP_FOREGROUND_REMOVE)
++                stopSelf(startId)
++                return START_NOT_STICKY
++            }
++            wakeLock=wakeLock?:getSystemService(PowerManager::class.java)?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK,"yechat:voice-room")
++            wakeLock?.setReferenceCounted(false)
++            wakeLock?.takeUnless{it.isHeld}?.acquire()
++            CommunityVoiceSession.foregroundStarted(id)
++            job?.cancel()
++            job=scope.launch{
++                CommunityVoiceSession.state.collect{value->
++                    if(value?.token==id&&value.failure==null){
++                        runCatching{getSystemService(NotificationManager::class.java).notify(ID,notification(id))}
++                    }
++                }
++            }
++        }catch(_:RuntimeException){CommunityVoiceSession.foregroundFailed(id);stopSelf(startId)}
++        return START_NOT_STICKY
++    }
++
++    private fun types(mic:Boolean):Int =
++        if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.R)
++            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK or
++                (if(mic)ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE else 0)
++        else 0
++
++    private fun notification(id:String):Notification{
++        val room=CommunityVoiceSession.state.value
++        val manager=getSystemService(NotificationManager::class.java)
++        manager.createNotificationChannel(NotificationChannel(CHANNEL,"Голосовые каналы yeчат",NotificationManager.IMPORTANCE_LOW))
++        val flags=PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
++        val open=PendingIntent.getActivity(this,21,Intent(this,MainActivity::class.java)
++            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP),flags)
++        val leave=PendingIntent.getService(this,22,intent(this,id,ACTION_STOP),flags)
++        val mute=PendingIntent.getService(this,23,intent(this,id,ACTION_MUTE),flags)
++        return NotificationCompat.Builder(this,CHANNEL)
++            .setSmallIcon(dev.kyralabs.pingogram.core.notifications.R.drawable.ic_notification)
++            .setContentTitle(room?.title?:"Голосовой канал yeчат")
++            .setContentText(if(room?.speaking==true)"Микрофон включён" else if(room?.status=="connecting")"Подключение…" else "Прослушивание")
++            .setSilent(true).setOnlyAlertOnce(true).setOngoing(true)
++            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
++            .setContentIntent(open)
++            .apply{if(room?.speaking==true)addAction(android.R.drawable.ic_lock_silent_mode,"Выключить микрофон",mute)}
++            .addAction(android.R.drawable.ic_menu_close_clear_cancel,"Отключиться",leave)
++            .build()
++    }
++
++    override fun onDestroy(){
++        job?.cancel()
++        scope.cancel()
++        wakeLock?.takeIf{it.isHeld}?.release()
++        token?.takeIf{CommunityVoiceSession.isCurrent(it)}?.let(CommunityVoiceSession::foregroundFailed)
++        super.onDestroy()
++    }
++
++    companion object{
++        private const val EXTRA_TOKEN="room_token"
++        private const val ACTION_STOP="dev.kyralabs.pingogram.VOICE_ROOM_STOP"
++        private const val ACTION_MUTE="dev.kyralabs.pingogram.VOICE_ROOM_MUTE"
++        internal const val ACTION_MIC="dev.kyralabs.pingogram.VOICE_ROOM_MIC"
++        private const val CHANNEL="yechat_voice_room"
++        private const val ID=0x594352
++        fun intent(context:Context,token:String,action:String?=null)=Intent(context,CommunityVoiceForegroundService::class.java)
++            .putExtra(EXTRA_TOKEN,token).setAction(action)
++    }
++}
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
-index ef8961f..ac1fa65 100644
+index ef8961f..7f70902 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHost.kt
 @@ -1,7 +1,12 @@
@@ -68,7 +525,15 @@ index ef8961f..ac1fa65 100644
  import org.drinkless.tdlib.TdApi
  import kotlinx.coroutines.CancellationException
  import kotlinx.coroutines.delay
-@@ -84,14 +91,13 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -69,6 +76,7 @@ import kotlinx.coroutines.launch
+ 
+ @Composable
+ internal fun YeChatCallHost(relay: MainRelayClient?, content: @Composable () -> Unit) {
++    LaunchedEffect(relay){CommunityVoiceSession.checkRelay(relay)}
+     if (relay == null) {
+         CompositionLocalProvider(LocalCallStarter provides null, content = content)
+         return
+@@ -84,14 +92,13 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
      val lifecycle = LocalLifecycleOwner.current.lifecycle
      var foreground by remember { mutableStateOf(lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) }
      var current by remember { mutableStateOf<YeChatVoiceCall?>(null) }
@@ -84,15 +549,18 @@ index ef8961f..ac1fa65 100644
      val openChat = LocalChatLauncher.current
      var history by remember { mutableStateOf<YeChatCallHistory?>(null) }
      var callPerson by remember { mutableStateOf<CallPerson?>(null) }
-@@ -99,6 +105,7 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -99,6 +106,10 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
      var callConnectedAt by remember { mutableStateOf(0L) }
  
      LaunchedEffect(auth) {
-+        if (auth == AuthState.LoggingOut) session?.call?.id?.let(YeChatCallSession::end)
++        if (auth == AuthState.LoggingOut) {
++            session?.call?.id?.let(YeChatCallSession::end)
++            CommunityVoiceSession.stop()
++        }
          history = null
          if (auth == AuthState.Ready) {
              val id = (relay.send(TdApi.GetMe()) as? TdResult.Success)?.value?.id
-@@ -133,7 +140,11 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -133,7 +144,11 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
          val id = call.id
          record(call, local = true)
          deniedCall = id
@@ -105,7 +573,7 @@ index ef8961f..ac1fa65 100644
          current = null
          scope.launch {
              // Local audio stops now. If the network is already down, still deliver hang-up for
-@@ -180,8 +191,6 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -180,8 +195,6 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                  Lifecycle.Event.ON_RESUME -> foreground = true
                  Lifecycle.Event.ON_STOP -> {
                      foreground = false
@@ -114,7 +582,7 @@ index ef8961f..ac1fa65 100644
                  }
                  else -> Unit
              }
-@@ -195,19 +204,41 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -195,19 +208,41 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
          if (keepScreenOn) callView.keepScreenOn = true
          onDispose { if (keepScreenOn) callView.keepScreenOn = prior }
      }
@@ -162,7 +630,7 @@ index ef8961f..ac1fa65 100644
                          begin(call)
                      } else {
                          current = call
-@@ -219,7 +250,6 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -219,7 +254,6 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
              } catch (_: UnsupportedOperationException) {
                  if (current == null) {
                      serverSupportsCalls = false
@@ -170,7 +638,7 @@ index ef8961f..ac1fa65 100644
                      delay(30_000)
                  } else {
                      // A reverse proxy's temporary 404 is not an authoritative call state.
-@@ -243,12 +273,10 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -243,12 +277,10 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                  scope.launch {
                      try {
                          val call = relay.startVoiceCall(userId)
@@ -187,7 +655,7 @@ index ef8961f..ac1fa65 100644
                          }
                      } catch (cancelled: CancellationException) {
                          throw cancelled
-@@ -273,12 +301,38 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -273,12 +305,38 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
          current?.let { call ->
              key(call.id) {
                  YeChatCallTones(ringing = call.state == "ringing", incoming = call.incoming)
@@ -231,7 +699,7 @@ index ef8961f..ac1fa65 100644
                  var elapsed by remember { mutableStateOf(0L) }
                  val person = callPerson ?: CallPerson(0, "@" + call.peer, null)
                  LaunchedEffect(call.id, call.peer) {
-@@ -288,33 +342,10 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -288,33 +346,10 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                  LaunchedEffect(call.id, connected) {
                      if (!connected) return@LaunchedEffect
                      while (isActive) {
@@ -266,7 +734,7 @@ index ef8961f..ac1fa65 100644
                  val accept: () -> Unit = {
                      if (!working && permissionAction == null) {
                          requireMicrophone {
-@@ -323,9 +354,12 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -323,9 +358,12 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                                  scope.launch {
                                      try {
                                          val accepted = relay.voiceCallAction(call.id, "accept")
@@ -281,7 +749,7 @@ index ef8961f..ac1fa65 100644
                                          } else {
                                              relay.voiceCallAction(call.id, "end")
                                          }
-@@ -355,7 +389,6 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -355,7 +393,6 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                              decorFitsSystemWindows = false,
                          ),
                      ) {
@@ -289,7 +757,7 @@ index ef8961f..ac1fa65 100644
                          CallScreen(
                              state = CallUiState.InCall(
                                  person = person,
-@@ -372,10 +405,8 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -372,10 +409,8 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                                  duration = elapsed.takeIf { connected }?.let(::formatYeChatCallDuration),
                                  isMuted = muted,
                                  supportsHold = false,
@@ -302,7 +770,7 @@ index ef8961f..ac1fa65 100644
                                  statusOverride = if (call.state == "queued" && call.position > 0) {
                                      stringResource(R.string.yechat_call_queue_position, call.position)
                                  } else {
-@@ -386,10 +417,18 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -386,10 +421,18 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                                  when (event) {
                                      CallEvent.Answer -> accept()
                                      CallEvent.HangUp -> end()
@@ -324,7 +792,7 @@ index ef8961f..ac1fa65 100644
                                      }
                                      else -> Unit
                                  }
-@@ -399,7 +438,7 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
+@@ -399,7 +442,7 @@ private fun YeChatCallHostReady(relay: MainRelayClient, content: @Composable ()
                              onOpenSettings = {},
                              onMessage = { userId ->
                                  if (userId > 0 && openChat != null) {
@@ -333,7 +801,7 @@ index ef8961f..ac1fa65 100644
                                      openChat(userId)
                                  }
                              },
-@@ -425,20 +464,49 @@ private fun YeChatCallTones(ringing: Boolean, incoming: Boolean) {
+@@ -425,20 +468,49 @@ private fun YeChatCallTones(ringing: Boolean, incoming: Boolean) {
      DisposableEffect(context, ringing, incoming) {
          var ringtone: Ringtone? = null
          var ringback: ToneGenerator? = null
@@ -389,7 +857,7 @@ index ef8961f..ac1fa65 100644
                  }
              }
          }
-@@ -446,85 +514,7 @@ private fun YeChatCallTones(ringing: Boolean, incoming: Boolean) {
+@@ -446,85 +518,7 @@ private fun YeChatCallTones(ringing: Boolean, incoming: Boolean) {
              runCatching { ringtone?.stop() }
              runCatching { ringback?.stopTone() }
              runCatching { ringback?.release() }
@@ -478,10 +946,10 @@ index ef8961f..ac1fa65 100644
 -)
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallSession.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallSession.kt
 new file mode 100644
-index 0000000..192096c
+index 0000000..6b9d9b3
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallSession.kt
-@@ -0,0 +1,326 @@
+@@ -0,0 +1,327 @@
 +package dev.kyralabs.pingogram.navigation
 +
 +import android.app.Notification
@@ -541,6 +1009,7 @@ index 0000000..192096c
 +    fun start(context: Context, client: MainRelayClient, call: YeChatVoiceCall): Boolean {
 +        val existing = mutable.value
 +        if (existing != null && !existing.ended) return existing.call.id == call.id
++        CommunityVoiceSession.stop()
 +        val application = context.applicationContext
 +        app = application
 +        relay = client
@@ -808,6 +1277,37 @@ index 0000000..192096c
 +        fun intent(context: Context, id: String) = Intent(context, YeChatCallForegroundService::class.java).putExtra(EXTRA_ID, id)
 +    }
 +}
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceForegroundServiceTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceForegroundServiceTest.kt
+new file mode 100644
+index 0000000..3ac497b
+--- /dev/null
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceForegroundServiceTest.kt
+@@ -0,0 +1,25 @@
++package dev.kyralabs.pingogram.navigation
++
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.Robolectric
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.RuntimeEnvironment
++import org.robolectric.Shadows.shadowOf
++import org.robolectric.annotation.Config
++
++@RunWith(RobolectricTestRunner::class)
++@Config(sdk = [28], application = android.app.Application::class)
++class CommunityVoiceForegroundServiceTest {
++    @Test
++    fun staleRoomStartsForegroundBeforeStopping() {
++        val intent=CommunityVoiceForegroundService.intent(RuntimeEnvironment.getApplication(),"stale-room")
++        val service=Robolectric.buildService(CommunityVoiceForegroundService::class.java,intent)
++            .create().startCommand(0,1).get()
++        val shadow=shadowOf(service)
++        assertTrue(shadow.lastForegroundNotificationId!=0)
++        assertTrue(shadow.isForegroundStopped)
++        assertTrue(shadow.isStoppedBySelf)
++    }
++}
 diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallForegroundServiceTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallForegroundServiceTest.kt
 new file mode 100644
 index 0000000..326a01f
@@ -1053,8 +1553,261 @@ index f04b024..77adc68 100644
          } catch (error: Failure) {
              if (error.status != 404 || error.code.isNotEmpty()) throw error
              chatStateAvailable = false
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt
+index e0b9f30..862670a 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt
+@@ -1,11 +1,20 @@
+ package dev.kyralabs.pingogram.core.tdlib.main
+ 
++import android.Manifest
+ import android.annotation.SuppressLint
++import android.content.Context
++import android.content.pm.PackageManager
+ import android.media.*
+ import android.media.audiofx.AcousticEchoCanceler
++import android.media.audiofx.NoiseSuppressor
++import android.os.Build
++import android.os.SystemClock
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
+ import java.util.concurrent.TimeUnit
+ import java.util.concurrent.ArrayBlockingQueue
+ import java.util.concurrent.atomic.AtomicBoolean
++import java.util.concurrent.atomic.AtomicLong
+ import kotlinx.coroutines.*
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.asStateFlow
+@@ -16,82 +25,180 @@ import okio.ByteString.Companion.toByteString
+ private val roomClient=OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+     .pingInterval(10,TimeUnit.SECONDS).build()
+ 
+-/** Ephemeral PCM frames in a server-mixed room. Never used for personal calls. */
+-class CommunityAudio internal constructor(private val endpoint:String,private val token:String){
++class CommunityAudio internal constructor(
++    context: Context, private val endpoint:String,private val token:String,
++){
++    private val app=context.applicationContext
+     private val worker=CoroutineScope(SupervisorJob()+Dispatchers.IO)
+     private val closed=AtomicBoolean()
+-    private val frames=ArrayBlockingQueue<ByteArray>(5)
++    private val started=AtomicBoolean()
++    private data class Frame(val pcm:ByteArray,val arrival:Long,val sequence:Long)
++    private val frames=ArrayBlockingQueue<Frame>(5)
++    private val sequence=AtomicLong()
+     private val state=MutableStateFlow("connecting")
+     val status=state.asStateFlow()
+     private val mic=MutableStateFlow(false)
+     val speaking=mic.asStateFlow()
++    private val micProblem=MutableStateFlow(false)
++    val microphoneFailed=micProblem.asStateFlow()
++    private val manager=requireNotNull(app.getSystemService(AudioManager::class.java))
++    private val echoGuard=YeChatEchoGuard()
++    private val route=YeChatCallAudioRoute(manager){echoGuard.reset()}
+     @Volatile private var socket:WebSocket?=null
++    @Volatile private var recorder:AudioRecord?=null
++    @Volatile private var player:AudioTrack?=null
+     private var recording:Job?=null
++
++    fun availableAudioDevices():List<YeChatAudioRouteOption> = route.availableDevices()
++    fun currentAudioDeviceId():Int? = route.currentDeviceId()
++    fun selectAudioDevice(id:Int):Boolean = route.selectDevice(id).also{if(it)echoGuard.reset()}
++
+     fun start(){
+-        check(endpoint.startsWith("https://"))
+-        val req=Request.Builder().url(endpoint).header("Authorization","Bearer $token").build()
+-        socket=YeChatProxyRuntime.websocket(roomClient,req,object:WebSocketListener(){
+-            override fun onMessage(webSocket:WebSocket,text:String){
+-                if(closed.get())return
+-                if(text!="speak")mute()
+-                state.value=text
+-            }
+-            override fun onMessage(webSocket:WebSocket,bytes:ByteString){
+-                if(bytes.size!=640||closed.get())return
+-                val frame=bytes.toByteArray()
+-                if(!frames.offer(frame)){ frames.poll();frames.offer(frame) }
+-            }
+-            override fun onClosing(webSocket:WebSocket,code:Int,reason:String){ close() }
+-            override fun onFailure(webSocket:WebSocket,t:Throwable,response:Response?){close()}
+-        })
+-        if(closed.get()){socket?.cancel();return}
+-        worker.launch {
+-            try{
+-                val track=AudioTrack.Builder().setAudioAttributes(AudioAttributes.Builder()
+-                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+-                    .setAudioFormat(AudioFormat.Builder().setSampleRate(16000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+-                    .setBufferSizeInBytes(maxOf(3840,AudioTrack.getMinBufferSize(16000,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT))).build()
+-                try {
+-                    track.play()
+-                    while(isActive){
+-                        val frame=frames.poll(100,TimeUnit.MILLISECONDS)?:continue
+-                        check(track.write(frame,0,640)==640)
++        if(closed.get()||!started.compareAndSet(false,true))return
++        try{
++            check(endpoint.startsWith("https://"))
++            route.start()
++            val req=Request.Builder().url(endpoint).header("Authorization","Bearer $token").build()
++            socket=YeChatProxyRuntime.websocket(roomClient,req,object:WebSocketListener(){
++                override fun onMessage(webSocket:WebSocket,text:String){
++                    if(closed.get()||text !in setOf("speak","listen"))return
++                    state.value=text
++                    if(text!="speak")mute()
++                }
++                override fun onMessage(webSocket:WebSocket,bytes:ByteString){
++                    if(bytes.size!=640||closed.get())return
++                    val frame=Frame(bytes.toByteArray(),SystemClock.elapsedRealtime(),sequence.incrementAndGet())
++                    if(!frames.offer(frame)){frames.poll();frames.offer(frame)}
++                }
++                override fun onClosing(webSocket:WebSocket,code:Int,reason:String){close()}
++                override fun onClosed(webSocket:WebSocket,code:Int,reason:String){close()}
++                override fun onFailure(webSocket:WebSocket,t:Throwable,response:Response?){close()}
++            })
++            if(closed.get()){socket?.cancel();return}
++            worker.launch{
++                try{
++                    val format=AudioFormat.Builder().setSampleRate(16000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
++                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()
++                    val minimum=AudioTrack.getMinBufferSize(16000,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT)
++                    check(minimum>0)
++                    val track=AudioTrack.Builder().setAudioAttributes(yeChatCallAttributes())
++                        .setAudioFormat(format).setTransferMode(AudioTrack.MODE_STREAM)
++                        .setBufferSizeInBytes(maxOf(1920,minimum)).build()
++                    player=track
++                    try{
++                        check(track.state==AudioTrack.STATE_INITIALIZED)
++                        track.play()
++                        val samples=ShortArray(320)
++                        val playout=YeChatVoicePlayout()
++                        while(isActive&&!closed.get()){
++                            val frame=frames.poll(100,TimeUnit.MILLISECONDS)?:continue
++                            if(SystemClock.elapsedRealtime()-frame.arrival>150L)continue
++                            ByteBuffer.wrap(frame.pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples)
++                            playout.prepare(samples,frame.sequence,frame.arrival,this@CommunityAudio)
++                            var offset=0
++                            while(offset<samples.size&&isActive&&!closed.get()){
++                                val n=track.write(samples,offset,samples.size-offset,AudioTrack.WRITE_BLOCKING)
++                                check(n>0)
++                                offset+=n
++                            }
++                            if(offset==samples.size)echoGuard.played(samples,SystemClock.elapsedRealtime())
++                        }
++                    }finally{
++                        player=null
++                        runCatching{track.stop()}
++                        track.release()
+                     }
+-                }finally{track.release()}
+-            }catch(_:Exception){close()}
+-        }
++                }catch(cancelled:CancellationException){throw cancelled}
++                catch(_:Exception){close()}
++            }
++        }catch(_:RuntimeException){close()}
++    }
++
++    @Synchronized fun mute(){
++        mic.value=false
++        recording?.cancel()
++        runCatching{recorder?.stop()}
+     }
+-    @Synchronized fun mute(){mic.value=false;recording?.cancel()}
++
+     @SuppressLint("MissingPermission")
+-    @Synchronized fun unmute(){
+-        if(closed.get()||state.value!="speak"||recording?.isCompleted==false)return
++    @Synchronized fun unmute():Boolean{
++        if(closed.get()||state.value!="speak")return false
++        if(mic.value)return true
++        if(recording?.isCompleted==false)return false
++        if(app.checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED)return false
++        micProblem.value=false
+         mic.value=true
+-        recording=worker.launch {
++        recording=worker.launch{
+             try{
+-                val input=AudioRecord(MediaRecorder.AudioSource.VOICE_COMMUNICATION,16000,AudioFormat.CHANNEL_IN_MONO,
+-                    AudioFormat.ENCODING_PCM_16BIT,maxOf(3840,AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT)))
++                val minimum=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT)
++                check(minimum>0)
++                val input=AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
++                    .setAudioFormat(AudioFormat.Builder().setSampleRate(16000).setChannelMask(AudioFormat.CHANNEL_IN_MONO)
++                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
++                    .setBufferSizeInBytes(maxOf(2560,minimum)).apply{
++                        if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.UPSIDE_DOWN_CAKE)setContext(app)
++                        if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.R)setPrivacySensitive(true)
++                    }.build()
++                recorder=input
+                 var echo:AcousticEchoCanceler?=null
++                var noise:NoiseSuppressor?=null
+                 try{
+-                    echo=runCatching{AcousticEchoCanceler.create(input.audioSessionId)?.also{it.enabled=true}}.getOrNull()
++                    check(input.state==AudioRecord.STATE_INITIALIZED)
++                    if(!isActive||!mic.value||closed.get())return@launch
++                    echo=runCatching{if(AcousticEchoCanceler.isAvailable())AcousticEchoCanceler.create(input.audioSessionId) else null}.getOrNull()
++                    noise=runCatching{if(NoiseSuppressor.isAvailable())NoiseSuppressor.create(input.audioSessionId) else null}.getOrNull()
++                    runCatching{echo?.let{it.enabled=true}}
++                    runCatching{noise?.let{it.enabled=true}}
++                    val gate=if(runCatching{noise?.enabled==true}.getOrDefault(false))null else YeChatVoiceNoiseGate()
+                     input.startRecording()
+-                    val buffer=ByteArray(640)
++                    check(input.recordingState==AudioRecord.RECORDSTATE_RECORDING)
++                    val samples=ShortArray(320)
++                    val buffer=ByteBuffer.allocate(640).order(ByteOrder.LITTLE_ENDIAN)
++                    var size=0
++                    var checkPrivacy=0
++                    var blocked=false
+                     while(isActive&&mic.value&&state.value=="speak"){
+-                        check(input.read(buffer,0,640)==640)
++                        val n=input.read(samples,size,samples.size-size,AudioRecord.READ_BLOCKING)
++                        if(!isActive||!mic.value||closed.get())break
++                        check(n>0)
++                        size+=n
++                        if(size<samples.size)continue
++                        size=0
++                        if(checkPrivacy--<=0){
++                            blocked=manager.isMicrophoneMute||(Build.VERSION.SDK_INT>=Build.VERSION_CODES.Q &&
++                                input.activeRecordingConfiguration?.isClientSilenced==true)
++                            checkPrivacy=10
++                        }
+                         val ws=socket?:break
+-                        if(isActive&&mic.value&&state.value=="speak"&&ws.queueSize()<3200)check(ws.send(buffer.toByteString()))
++                        if(blocked||ws.queueSize()>=3200)continue
++                        echoGuard.reduce(samples,SystemClock.elapsedRealtime())
++                        gate?.process(samples)
++                        buffer.clear()
++                        buffer.asShortBuffer().put(samples)
++                        if(isActive&&mic.value&&state.value=="speak"&&!ws.send(buffer.array().toByteString())){close();break}
+                     }
+-                }finally{echo?.release();input.release()}
+-            }catch(_:Exception){ if(isActive) close() }
++                }finally{
++                    recorder=null
++                    runCatching{input.stop()}
++                    runCatching{echo?.release()}
++                    runCatching{noise?.release()}
++                    input.release()
++                }
++            }catch(cancelled:CancellationException){throw cancelled}
++            catch(_:Exception){if(isActive&&mic.value)micProblem.value=true}
+             finally{mic.value=false}
+         }
++        return true
+     }
++
+     fun close(){
+         if(!closed.compareAndSet(false,true))return
+         mute()
+         state.value="closed"
+         worker.cancel()
+         socket?.cancel()
++        runCatching{player?.stop()}
+         frames.clear()
++        route.close()
+     }
+ }
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
-index b2fd7f1..1328355 100644
+index b2fd7f1..1f92145 100644
 --- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
 +++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
 @@ -205,11 +205,14 @@ class MainRelayClient internal constructor(
@@ -1075,6 +1828,17 @@ index b2fd7f1..1328355 100644
          return withContext(Dispatchers.IO) { YeChatVoiceCall.read(callWire("POST", "/v1/calls", token, body)) }
      }
  
+@@ -468,8 +471,8 @@ class MainRelayClient internal constructor(
+         check(sent.historyFor(id).any{it.mine && it.id==key})
+     }
+ 
+-    suspend fun communityAudio(id:Long,topic:Long):CommunityAudio = onRelay {
+-        CommunityAudio(server+MainRoutes.path("/v1/server-voice/$id?topic=$topic"),relay.callToken())
++    suspend fun communityAudio(context:Context,id:Long,topic:Long):CommunityAudio = onRelay {
++        CommunityAudio(context.applicationContext,server+MainRoutes.path("/v1/server-voice/$id?topic=$topic"),relay.callToken())
+     }
+ 
+     suspend fun discussionUsername(): String = onRelay { snapshot?.me?.username.orEmpty() }
 @@ -969,7 +972,7 @@ class MainRelayClient internal constructor(
                  if (function.blockList != null && function.blockList !is TdApi.BlockListMain) {
                      return TdApi.Error(422, "Отдельный список блокировок для историй не поддерживается.")
