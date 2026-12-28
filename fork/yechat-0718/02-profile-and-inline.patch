@@ -142,15 +142,149 @@ index ef06857..2f49ad6 100644
  }
  
  @Composable
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatUsernameManager.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatUsernameManager.kt
+index 37e8d52..a959182 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatUsernameManager.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatUsernameManager.kt
+@@ -2,6 +2,9 @@ package dev.kyralabs.pingogram.navigation
+ 
+ import androidx.activity.compose.BackHandler
+ import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.padding
++import androidx.compose.ui.unit.dp
+ import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.text.KeyboardOptions
+ import androidx.compose.material3.AlertDialog
+@@ -32,7 +35,7 @@ import dev.kyralabs.pingogram.core.tdlib.main.PublicUsernameManagement
+ import dev.kyralabs.pingogram.core.tdlib.main.normalizedYeChatUsername
+ import dev.kyralabs.pingogram.feature.auth.ui.components.AuthPrimaryButton
+ import dev.kyralabs.pingogram.feature.settings.ui.FieldMessage
+-import dev.kyralabs.pingogram.feature.settings.ui.ProfileTextField
++import dev.kyralabs.pingogram.core.ui.component.YeChatInlineTextEditor
+ import dev.kyralabs.pingogram.feature.settings.ui.SettingsGroup
+ import dev.kyralabs.pingogram.feature.settings.ui.SettingsListItem
+ import dev.kyralabs.pingogram.feature.settings.ui.SettingsPageScaffold
+@@ -173,8 +176,21 @@ internal fun YeChatUsernameManager(
+     }
+     fun back() {
+         if (busy) return
++        if (editing != null) { editing = null; return }
+         if (draftsPending) confirmDiscard = true else onBack()
+     }
++    val editAlias: @Composable (String) -> Unit = { old ->
++        EditYeChatAlias(
++            current = old, used = (draft - old) + inactive, previouslyOwned = initial,
++            onCheck = relay::checkPublicUsername,
++            onDismiss = { editing = null },
++            onCommit = { alias ->
++                draft = if (old.isEmpty() && draft.size + inactive.size < 3) draft + alias
++                else draft.map { if (it == old) alias else it }
++                editing = null
++            },
++        )
++    }
+     BackHandler(onBack = ::back)
+     SettingsPageScaffold("Юзернеймы", ::back) {
+         SettingsGroup(
+@@ -185,6 +201,7 @@ internal fun YeChatUsernameManager(
+         ) {
+             draft.forEachIndexed { index, name ->
+                 item(key = name) { shapes ->
++                    Column {
+                     SettingsListItem(
+                         onClick = { menu = name },
+                         shapes = shapes,
+@@ -242,15 +259,20 @@ internal fun YeChatUsernameManager(
+                             }
+                         },
+                     ) { Text("@$name") }
++                    if (editing == name) editAlias(name)
++                    }
+                 }
+             }
+             if (ready && draft.size + inactive.size < 3) item(key = "add") { shapes ->
++                Column {
+                 SettingsListItem(
+                     onClick = { editing = "" },
+                     shapes = shapes,
+                     enabled = !busy,
+                     leadingContent = { Icon(painterResource(UiR.drawable.ic_add), null) },
+                 ) { Text("Добавить юзернейм") }
++                if (editing == "") editAlias("")
++                }
+             }
+         }
+         if (inactive.isNotEmpty()) SettingsGroup(
+@@ -333,18 +355,7 @@ internal fun YeChatUsernameManager(
+             dismissButton = { TextButton(onClick = { release = null }) { Text("Отмена") } },
+         )
+     }
+-    editing?.let { old ->
+-        EditYeChatAlias(
+-            current = old, used = (draft - old) + inactive, previouslyOwned = initial,
+-            onCheck = relay::checkPublicUsername,
+-            onDismiss = { editing = null },
+-            onCommit = { alias ->
+-                draft = if (old.isEmpty() && draft.size + inactive.size < 3) draft + alias
+-                else draft.map { if (it == old) alias else it }
+-                editing = null
+-            },
+-        )
+-    }
++
+ }
+ 
+ @Composable
+@@ -386,26 +397,17 @@ private fun EditYeChatAlias(
+         networkError -> FieldMessage("Пока нет ответа. Можно добавить в список и попробовать сохранить.", false)
+         else -> FieldMessage("Проверяю…", false)
+     }
+-    AlertDialog(
+-        onDismissRequest = onDismiss,
+-        title = { Text(if (current.isEmpty()) "Добавить юзернейм" else "Изменить юзернейм") },
+-        text = {
+-            ProfileTextField(
+-                value = value, onValueChange = { value = it.removePrefix("@").take(32) },
+-                label = "Юзернейм", prefix = "@", enabled = true,
+-                message = message, announcesMessage = true,
+-                keyboardOptions = KeyboardOptions(
+-                    capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii,
+-                ),
+-            )
+-        },
+-        confirmButton = {
+-            Button(
+-                onClick = { onCommit(normalized) },
+-                enabled = valid && unused && (available == true || networkError),
+-                shapes = ButtonDefaults.shapes(),
+-            ) { Text("Готово") }
+-        },
+-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
++    YeChatInlineTextEditor(
++        text = value, label = "Юзернейм",
++        onChange = { value = it.removePrefix("@").take(32) },
++        onApply = { onCommit(normalized) },
++        canApply = valid && unused && (available == true || networkError),
++        modifier = Modifier.padding(vertical = 4.dp),
++        error = message?.takeIf { it.isError }?.text,
++        hint = message?.takeUnless { it.isError }?.text,
++        onClose = onDismiss,
++        keyboardOptions = KeyboardOptions(
++            capitalization = KeyboardCapitalization.None, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii,
++        ),
+     )
+ }
 diff --git a/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatInlineTextEditor.kt b/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatInlineTextEditor.kt
 new file mode 100644
-index 0000000..c7367db
+index 0000000..9522ac8
 --- /dev/null
 +++ b/core/ui/src/main/kotlin/dev/kyralabs/pingogram/core/ui/component/YeChatInlineTextEditor.kt
-@@ -0,0 +1,48 @@
+@@ -0,0 +1,52 @@
 +package dev.kyralabs.pingogram.core.ui.component
 +
 +import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.text.KeyboardOptions
 +import androidx.compose.material3.Icon
 +import androidx.compose.material3.IconButton
 +import androidx.compose.material3.OutlinedTextField
@@ -172,6 +306,8 @@ index 0000000..c7367db
 +    singleLine: Boolean = true,
 +    error: String? = null,
 +    onClose: (() -> Unit)? = null,
++    hint: String? = null,
++    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
 +) {
 +    OutlinedTextField(
 +        value = text,
@@ -183,7 +319,8 @@ index 0000000..c7367db
 +        minLines = if (singleLine) 1 else 2,
 +        maxLines = if (singleLine) 1 else 5,
 +        isError = error != null,
-+        supportingText = error?.let { detail -> @Composable { Text(detail) } },
++        supportingText = (error ?: hint)?.let { detail -> @Composable { Text(detail) } },
++        keyboardOptions = keyboardOptions,
 +        trailingIcon = {
 +            androidx.compose.foundation.layout.Row {
 +                if (onClose != null) IconButton(onClick = onClose, enabled = enabled) {

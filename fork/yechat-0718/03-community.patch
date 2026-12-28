@@ -118,18 +118,30 @@ index 2a03655..a7f8ee5 100644
                      }
                  }
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt
-index 824faf9..15aa90f 100644
+index 824faf9..b97273a 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt
-@@ -35,6 +35,7 @@ import org.json.JSONArray
+@@ -35,8 +35,17 @@ import org.json.JSONArray
          var hidden by remember{mutableStateOf(false)}
          var roles by remember{mutableStateOf(setOf<Long>())}
          var members by remember{mutableStateOf(setOf<Long>())}
+-        BackHandler(picked!=null){if(!h.busy)current=null}
+-        if(thread||picked!=null)ProfileTextField(title,{title=it.take(80)},if(thread)"Название обсуждения" else "Название канала",!h.busy)
 +        var memberSearch by remember{mutableStateOf("")}
-         BackHandler(picked!=null){if(!h.busy)current=null}
-         if(thread||picked!=null)ProfileTextField(title,{title=it.take(80)},if(thread)"Название обсуждения" else "Название канала",!h.busy)
++        var editField by remember(picked){mutableStateOf("")}
++        var fieldDraft by remember(picked){mutableStateOf("")}
++        BackHandler(picked!=null){if(!h.busy){if(editField.isNotBlank())editField="" else current=null}}
++        if(thread)ProfileTextField(title,{title=it.take(80)},"Название обсуждения",!h.busy)
++        if(picked!=null) SettingsGroup {
++            val editing=editField=="title"
++            inlineSetting("Название канала",if(editing)fieldDraft else title,editing,!h.busy,
++                {editField="title";fieldDraft=title},{fieldDraft=it.take(80)},
++                {title=fieldDraft.trim();editField=""},fieldDraft.isNotBlank(),{editField=""})
++        }
          if(!thread&&picked==null) {
-@@ -59,10 +60,11 @@ import org.json.JSONArray
+             SettingsGroup(title="Тип канала"){
+                 fun option(k:String,name:String,icon:Int,description:String){
+@@ -59,10 +68,11 @@ import org.json.JSONArray
                              toggle(r.getString("title"),key in roles,!h.busy){roles=if(it)roles+key else roles-key}
                          }
                      }
@@ -143,7 +155,25 @@ index 824faf9..15aa90f 100644
                          }
                      }
                  }
-@@ -86,6 +88,10 @@ import org.json.JSONArray
+@@ -76,16 +86,25 @@ import org.json.JSONArray
+             },{order=it})
+         }
+         if(!thread && picked!=null){
+-            ProfileTextField(tag,{tag=it.take(24)},"Категория",!h.busy)
++            SettingsGroup {
++                val editing=editField=="category"
++                inlineSetting("Категория",if(editing)fieldDraft else tag,editing,!h.busy,
++                    {editField="category";fieldDraft=tag},{fieldDraft=it.take(24)},
++                    {tag=fieldDraft.trim();editField=""},true,{editField=""})
++            }
+             FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
+-                categories.forEach{c-> FilterChip(c==tag,{tag=if(tag==c)"" else c},{Text(c)},enabled=!h.busy)}
++                categories.forEach{c-> FilterChip(c==tag,{tag=if(tag==c)"" else c;editField=""},{Text(c)},enabled=!h.busy)}
+             }
+         }
+-        Primary(if(picked!=null)"Сохранить" else "Создать",title.isNotBlank()&&!h.busy && (thread||picked!=null||draft!=null)){
++        Primary(if(picked!=null)"Сохранить" else "Создать",title.isNotBlank()&&!h.busy&&editField.isBlank() && (thread||picked!=null||draft!=null)){
+             val body=action(if(picked!=null)"topic" else "channel").put("title",title.trim()).put("tag",tag.trim())
              if(picked!=null)body.put("topic",picked.getLong("id"))
              else body.put("kind",kind).put("private",hidden).put("parent",if(thread)parent else 0L)
                  .put("roles",JSONArray(if(hidden)roles else emptySet())).put("members",JSONArray(if(hidden)members else emptySet()))
@@ -154,7 +184,7 @@ index 824faf9..15aa90f 100644
              if(draft!=null)order.attach(body.put("tag",draft.group),base,h)
              h.save(body){r -> if(picked==null)open(r.getLong("id"),r.getString("title")) else current=null}
          }
-@@ -95,6 +101,7 @@ import org.json.JSONArray
+@@ -95,6 +114,7 @@ import org.json.JSONArray
      var channel by remember{mutableStateOf(h.channelTitle)}
      var name by remember{mutableStateOf("")}
      var placing by remember(h.data){mutableStateOf(false)}
@@ -162,7 +192,7 @@ index 824faf9..15aa90f 100644
      BackHandler(placing){if(!h.busy){placing=false;order=base}}
      if(!placing){
          if(h.can("create_topics")){
-@@ -114,10 +121,13 @@ import org.json.JSONArray
+@@ -114,10 +134,13 @@ import org.json.JSONArray
              }
          }
      }
@@ -431,18 +461,36 @@ index 092d096..3c17867 100644
      confirm?.let { body ->ConfirmationDialog(title="Отключить ссылку?",text="По старой ссылке больше нельзя будет войти.",
          confirm="Отключить",onDismiss={confirm=null},onConfirm={h.save(body){link=null};confirm=null}) }
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/RoleWorkshop.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/RoleWorkshop.kt
-index 90cc2dc..aef9117 100644
+index 90cc2dc..f6dc313 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/RoleWorkshop.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/RoleWorkshop.kt
-@@ -48,6 +48,7 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
+@@ -48,6 +48,9 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
      var level by remember{mutableIntStateOf(1)}
      var selected by remember{mutableStateOf(setOf<Long>())}
      var query by remember{mutableStateOf("")}
 +    var roleSearch by remember{mutableStateOf("")}
++    var editField by remember{mutableStateOf("")}
++    var fieldDraft by remember{mutableStateOf("")}
      var adding by remember{mutableStateOf(true)}
      var confirm by remember{mutableStateOf<String?>(null)}
      val roles=h.data.optJSONArray("roles").serverRoles()
-@@ -75,8 +76,11 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
+@@ -59,12 +62,15 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
+         flags=if(r.id==0L)member else r.flags+row?.strings("extras").orEmpty()
+         level=levels.indexOfFirst{it.second==flags}.coerceAtLeast(0)
+         step=1
++        editField=""
++        fieldDraft=""
+         query=""
+         adding=true
+         selected=emptySet()
+     }
+     fun back(){
+         if(h.busy)return
++        if(editField.isNotBlank()){editField="";return}
+         h.error=null
+         when(step){0->h.back();3->step=0;else->step--}
+     }
+@@ -75,8 +81,11 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
              .put("extras",JSONArray(flags-permissionLabels.keys))
          h.save(body){result->
              if(delete)step=0 else {
@@ -456,7 +504,7 @@ index 90cc2dc..aef9117 100644
              }
          }
      }
-@@ -89,8 +93,9 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
+@@ -89,8 +98,9 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
                      entry("Создать роль",UiR.drawable.ic_add,enabled=roles.size<32&&!h.busy){edit(ServerRole())}
                      entry("Участники",UiR.drawable.ic_group,enabled=!h.busy){h.page=HubPage.Members}
                  }
@@ -467,7 +515,50 @@ index 90cc2dc..aef9117 100644
                          val color=h.data.cards("roles").find{it.optLong("id")==r.id}?.optString("color").orEmpty()
                          item(r.id){shapes->
                              SettingsListItem(onClick={edit(r)},shapes=shapes,enabled=!h.busy,
-@@ -167,19 +172,22 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
+@@ -104,8 +114,16 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
+             1 -> {
+                 Text(if(role.id==0L)"Создайте новую роль" else "Изменить роль",style=MaterialTheme.typography.headlineSmall)
+                 val duplicate=roles.any{it.id!=role.id && it.title.equals(role.title.trim(),true)}
+-                ProfileTextField(role.title,{role=role.copy(title=it.take(32))},"Название роли",!h.busy,
++                if(role.id==0L) ProfileTextField(role.title,{role=role.copy(title=it.take(32))},"Название роли",!h.busy,
+                     message=if(duplicate)FieldMessage("Название занято",true)else null)
++                else SettingsGroup {
++                    val editing=editField=="title"
++                    inlineSetting("Название роли",if(editing)fieldDraft else role.title,editing,!h.busy,
++                        {editField="title";fieldDraft=role.title},{fieldDraft=it.take(32)},
++                        {role=role.copy(title=fieldDraft.trim());editField=""},
++                        fieldDraft.isNotBlank()&&roles.none{it.id!=role.id&&it.title.equals(fieldDraft.trim(),true)},
++                        {editField=""})
++                }
+                 val valid=Regex("#[0-9a-fA-F]{6}").matches(hex)
+                 SettingsGroup(title="Цвет роли"){
+                     item { shapes -> SettingsListItem(shapes=shapes,
+@@ -114,15 +132,21 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
+                 }
+                 FlowRow(horizontalArrangement=Arrangement.spacedBy(4.dp)) {
+                     colors.forEach { color ->
+-                        IconButton(onClick={hex=color},enabled=!h.busy) {
++                        IconButton(onClick={hex=color;editField=""},enabled=!h.busy) {
+                             Box(Modifier.size(if(color==hex)38.dp else 28.dp).background(tint(color),CircleShape),contentAlignment=Alignment.Center){
+                                 if(color==hex)Text("✓",color=Color.White)
+                             }
+                         }
+                     }
+                 }
+-                ProfileTextField(hex.removePrefix("#"),{hex="#"+it.removePrefix("#").take(6)},"Свой цвет",!h.busy,prefix="#")
+-                Primary("Далее",!h.busy&&valid&&!duplicate&&role.title.isNotBlank()){step=2}
++                if(role.id==0L) ProfileTextField(hex.removePrefix("#"),{hex="#"+it.removePrefix("#").take(6)},"Свой цвет",!h.busy,prefix="#")
++                else SettingsGroup {
++                    val editing=editField=="color"
++                    inlineSetting("Свой цвет",if(editing)fieldDraft else hex,editing,!h.busy,
++                        {editField="color";fieldDraft=hex},{fieldDraft="#"+it.removePrefix("#").take(6)},
++                        {hex=fieldDraft;editField=""},Regex("#[0-9a-fA-F]{6}").matches(fieldDraft),{editField=""})
++                }
++                Primary("Далее",!h.busy&&valid&&!duplicate&&role.title.isNotBlank()&&editField.isBlank()){step=2}
+                 if(role.id!=0L){
+                     TextButton(onClick={step=3},enabled=!h.busy){Text("Участники роли")}
+                     if(role.assigned==0)TextButton(onClick={confirm="delete"},enabled=!h.busy){Text("Удалить роль",color=MaterialTheme.colorScheme.error)}
+@@ -167,19 +191,22 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
                  if(roster.isNotEmpty())SettingsGroup{toggle("Снять роль",!adding,!h.busy){adding=!it;selected=emptySet()}}
                  ProfileTextField(query,{query=it},"Поиск по участникам",!h.busy)
                  val rows=h.people.filter{it.optString("role") !in setOf("owner","banned") &&
