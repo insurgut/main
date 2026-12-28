@@ -118,10 +118,43 @@ index 2a03655..a7f8ee5 100644
                      }
                  }
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt
-index 824faf9..3fa15a1 100644
+index 824faf9..15aa90f 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt
-@@ -95,6 +95,7 @@ import org.json.JSONArray
+@@ -35,6 +35,7 @@ import org.json.JSONArray
+         var hidden by remember{mutableStateOf(false)}
+         var roles by remember{mutableStateOf(setOf<Long>())}
+         var members by remember{mutableStateOf(setOf<Long>())}
++        var memberSearch by remember{mutableStateOf("")}
+         BackHandler(picked!=null){if(!h.busy)current=null}
+         if(thread||picked!=null)ProfileTextField(title,{title=it.take(80)},if(thread)"Название обсуждения" else "Название канала",!h.busy)
+         if(!thread&&picked==null) {
+@@ -59,10 +60,11 @@ import org.json.JSONArray
+                             toggle(r.getString("title"),key in roles,!h.busy){roles=if(it)roles+key else roles-key}
+                         }
+                     }
++                    if(h.people.size>1)ProfileTextField(memberSearch,{memberSearch=it.take(80)},"Найти участника",!h.busy)
+                     if(h.people.size>1)SettingsGroup(title="Участники"){
+-                        h.people.filter{it.optString("role") !in setOf("owner","banned")}.forEach{m->
++                        h.people.filter{it.optString("role") !in setOf("owner","banned") && (it.optString("username").contains(memberSearch.trim().removePrefix("@"),true)||it.optString("public_id").contains(memberSearch.trim().removePrefix("#"),true))}.forEach{m->
+                             val key=m.getLong("id")
+-                            toggle(m.getString("username"),key in members,!h.busy){members=if(it)members+key else members-key}
++                            toggle(m.getString("username")+m.optString("public_id").takeIf{it.isNotBlank()}?.let{" · #$it"}.orEmpty(),key in members,!h.busy){members=if(it)members+key else members-key}
+                         }
+                     }
+                 }
+@@ -86,6 +88,10 @@ import org.json.JSONArray
+             if(picked!=null)body.put("topic",picked.getLong("id"))
+             else body.put("kind",kind).put("private",hidden).put("parent",if(thread)parent else 0L)
+                 .put("roles",JSONArray(if(hidden)roles else emptySet())).put("members",JSONArray(if(hidden)members else emptySet()))
++            if(picked==null && hidden && members.isNotEmpty()){
++                val ids=h.people.filter{it.optLong("id") in members}.map{it.optString("public_id")}.filter{it.isNotBlank()}
++                if(ids.size==members.size)body.put("member_ids",JSONArray(ids))
++            }
+             if(draft!=null)order.attach(body.put("tag",draft.group),base,h)
+             h.save(body){r -> if(picked==null)open(r.getLong("id"),r.getString("title")) else current=null}
+         }
+@@ -95,6 +101,7 @@ import org.json.JSONArray
      var channel by remember{mutableStateOf(h.channelTitle)}
      var name by remember{mutableStateOf("")}
      var placing by remember(h.data){mutableStateOf(false)}
@@ -129,7 +162,7 @@ index 824faf9..3fa15a1 100644
      BackHandler(placing){if(!h.busy){placing=false;order=base}}
      if(!placing){
          if(h.can("create_topics")){
-@@ -114,10 +115,13 @@ import org.json.JSONArray
+@@ -114,10 +121,13 @@ import org.json.JSONArray
              }
          }
      }
@@ -145,7 +178,7 @@ index 824faf9..3fa15a1 100644
          Primary("Создать категорию",!h.busy){
              h.save(order.attach(action("category").put("title",name.trim()),base,h)){name="";placing=false}
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
-index c9b36ec..13a8277 100644
+index c9b36ec..3ac263c 100644
 --- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityHub.kt
 @@ -59,16 +59,17 @@ internal class Community(val api:MainRelayClient,val id:Long,val scope:Coroutine
@@ -172,7 +205,7 @@ index c9b36ec..13a8277 100644
          } else people=emptyList()
      }
      fun fetch() {
-@@ -176,40 +177,87 @@ internal fun SettingsGroupScope.toggle(label:String,value:Boolean,enabled:Boolea
+@@ -176,49 +177,106 @@ internal fun SettingsGroupScope.toggle(label:String,value:Boolean,enabled:Boolea
          link(HubPage.Audit,h.can("view_audit"))
      }
  }
@@ -285,6 +318,239 @@ index c9b36ec..13a8277 100644
      }
  }
  @Composable private fun Limits(h:Community) {
+     var selected by remember(h.data){mutableStateOf<JSONObject?>(null)}
+     var confirm by remember { mutableStateOf<JSONObject?>(null) }
+     val limits=h.data.cards("limits").associateBy{it.optLong("member")}
++    var query by remember{mutableStateOf("")}
++    var filter by remember{mutableIntStateOf(0)}
++    ProfileTextField(query,{query=it.take(80)},"Найти участника",!h.busy)
++    FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
++        listOf("Все","Ограниченные","Заблокированные").forEachIndexed{i,title->
++            FilterChip(filter==i,{filter=i},{Text(title)})
++        }
++    }
+     if(h.people.none{it.optString("role")!="owner"})Text("Пока нет других участников")
+     SettingsGroup {
+-        h.people.filter{it.optString("role")!="owner"}.sortedByDescending{it.optLong("id") in limits || it.optString("role")=="banned"}.forEach { m ->
++        h.people.filter{m->m.optString("role")!="owner" &&
++            (m.optString("username").contains(query.trim().removePrefix("@"),true)||m.optString("public_id").contains(query.trim().removePrefix("#"),true)) &&
++            (filter==0 || filter==1 && m.optLong("id") in limits || filter==2 && m.optString("role")=="banned")}.sortedByDescending{it.optLong("id") in limits || it.optString("role")=="banned"}.forEach { m ->
+             val limit=limits[m.optLong("id")]
+             val status=when {m.optString("role")=="banned" -> "Заблокирован"
+                 limit!=null -> "Ограничен до "+stamp(limit.getLong("until"))
+@@ -228,7 +286,11 @@ internal fun SettingsGroupScope.toggle(label:String,value:Boolean,enabled:Boolea
+     }
+     selected?.let { m ->
+         val id=m.getLong("id")
+-        fun change(a:String,seconds:Int=0){confirm=action(a).put("member",id).put("seconds",seconds)}
++        fun change(a:String,seconds:Int=0){
++            val body=action(a).put("member",id).put("seconds",seconds)
++            m.optString("public_id").takeIf{it.isNotBlank()}?.let{body.put("member_id",it)}
++            confirm=body
++        }
+         AlertDialog(onDismissRequest={selected=null},title={Text(m.getString("username"))},text={
+             Column {
+                 if(m.optString("role")!="banned"){
+@@ -253,14 +315,23 @@ internal fun eventName(a:String)=mapOf("settings" to "Настройки сер
+     "channel" to "Создание канала","category" to "Создание категории","category_remove" to "Удаление категории",
+     "archive" to "Архив каналов","slowmode" to "Медленный режим","icon" to "Значок сервера","remove_post" to "Удаление сообщения")[a]?:a
+ @Composable private fun Audit(h:Community){
+-    val rows=h.data.cards("audit")
+-    if(rows.isEmpty()) Text("Здесь появятся действия администраторов")
++    var query by remember{mutableStateOf("")}
++    val allRows=h.data.cards("audit")
++    ProfileTextField(query,{query=it.take(80)},"Поиск по журналу",!h.busy)
++    val rows=allRows.filter{r->
++        val search=query.trim().removePrefix("#").removePrefix("@")
++        listOf(eventName(r.optString("action")),r.optString("actor_public_id"),r.optString("target_public_id"),
++            h.people.find{it.optLong("id")==r.optLong("actor")}?.optString("username").orEmpty()).any{it.contains(search,true)}
++    }
++    if(allRows.isNotEmpty()&&rows.isEmpty())Text("Ничего не найдено")
++    if(allRows.isEmpty()) Text("Здесь появятся действия администраторов")
+     else SettingsGroup(title="Последние действия"){
+         rows.forEach { row ->
+             val actor=row.optLong("actor")
+-            val who=h.people.find{it.optLong("id")==actor}?.optString("username")?:"ID $actor"
++            val publicId=row.optString("actor_public_id")
++            val who=h.people.find{it.optLong("id")==actor}?.optString("username")?.let{"@$it"}?:publicId.takeIf{it.isNotBlank()}?.let{"#$it"}?:"ID $actor"
+             item { shapes -> SettingsListItem(shapes=shapes,supportingContent={Text(who+" · "+stamp(row.getLong("at")))}) {
+-                Text(eventName(row.optString("action"))+row.optLong("target").takeIf{it>0}?.let{" · $it"}.orEmpty())
++                Text(eventName(row.optString("action"))+(row.optString("target_public_id").takeIf{it.isNotBlank()}?.let{" · #$it"}?:row.optLong("target").takeIf{it>0}?.let{" · $it"}.orEmpty()))
+             } }
+         }
+     }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt
+index 092d096..3c17867 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt
+@@ -267,8 +267,16 @@ internal fun InvitationPage(h: Community) {
+     var choose by remember{mutableStateOf<Pair<Long,String>?>(null)}
+     var contacts by remember{mutableStateOf(emptyList<Pair<Long,String>>())}
+     var sending by remember{mutableStateOf(false)}
+-    LaunchedEffect(h) {
+-        if (h.can("create_invites") || h.can("list_invites")) contacts = h.api.communityContacts()
++    val mayInvite = h.can("create_invites") || h.can("list_invites")
++    var contactSearch by remember { mutableStateOf("") }
++    LaunchedEffect(h, mayInvite) {
++        contacts = if (mayInvite) try {
++            h.api.communityContacts()
++        } catch (cancelled: CancellationException) {
++            throw cancelled
++        } catch (_: Exception) {
++            emptyList()
++        } else emptyList()
+     }
+     val rows = h.data.cards("invites")
+     val active = rows.filter { r ->
+@@ -309,8 +317,10 @@ internal fun InvitationPage(h: Community) {
+                 context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,url),null))
+             }
+         }
++        if (contacts.isNotEmpty()) OutlinedTextField(contactSearch,{contactSearch=it.take(80)},
++            modifier=Modifier.fillMaxWidth(),singleLine=true,label={Text("Найти чат")})
+         if(contacts.isNotEmpty())SettingsGroup(title="Недавние чаты"){
+-            contacts.forEach{p->item(p.first){shapes->
++            contacts.filter { it.second.contains(contactSearch.trim(),true) }.forEach{p->item(p.first){shapes->
+                 SettingsListItem(shapes=shapes,trailingContent={
+                     FilledTonalButton(onClick={choose=p},enabled=!sending&&p.first !in queued&&!h.busy){
+                         Text(if(p.first in queued)"В очереди" else "Пригласить")
+@@ -339,6 +349,15 @@ internal fun InvitationPage(h: Community) {
+             }
+         }}
+     }
++    val history=rows.filter { it !in active }
++    if(history.isNotEmpty()) SettingsGroup(title="История приглашений"){
++        history.forEach { r -> item(r.getLong("id")){ shapes ->
++            val expired=r.optLong("expires")<=now.toEpochSecond()
++            SettingsListItem(shapes=shapes,supportingContent={Text(
++                (if(expired) "Срок истёк" else "Лимит исчерпан")+" · "+stamp(r.getLong("expires"))+
++                    " · Вошли "+r.optInt("used"))}) { Text("Приглашение №"+r.getLong("id")) }
++        } }
++    }
+     if(h.owner)TextButton(onClick={confirm=action("invite_reset")},enabled=!h.busy){Text("Заменить постоянную ссылку")}
+     confirm?.let { body ->ConfirmationDialog(title="Отключить ссылку?",text="По старой ссылке больше нельзя будет войти.",
+         confirm="Отключить",onDismiss={confirm=null},onConfirm={h.save(body){link=null};confirm=null}) }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/RoleWorkshop.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/RoleWorkshop.kt
+index 90cc2dc..aef9117 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/RoleWorkshop.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/RoleWorkshop.kt
+@@ -48,6 +48,7 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
+     var level by remember{mutableIntStateOf(1)}
+     var selected by remember{mutableStateOf(setOf<Long>())}
+     var query by remember{mutableStateOf("")}
++    var roleSearch by remember{mutableStateOf("")}
+     var adding by remember{mutableStateOf(true)}
+     var confirm by remember{mutableStateOf<String?>(null)}
+     val roles=h.data.optJSONArray("roles").serverRoles()
+@@ -75,8 +76,11 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
+             .put("extras",JSONArray(flags-permissionLabels.keys))
+         h.save(body){result->
+             if(delete)step=0 else {
+-                role=result.getJSONArray("roles").serverRoles().first{it.title==role.title.trim()}
+-                step=3
++                val saved=result.optJSONArray("roles").serverRoles().firstOrNull {
++                    if(role.id>0) it.id==role.id else it.title.equals(role.title.trim(),true)
++                }
++                if(saved!=null){role=saved;step=3}
++                else {h.note("Роль сохранена. Обновите список.");step=0}
+             }
+         }
+     }
+@@ -89,8 +93,9 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
+                     entry("Создать роль",UiR.drawable.ic_add,enabled=roles.size<32&&!h.busy){edit(ServerRole())}
+                     entry("Участники",UiR.drawable.ic_group,enabled=!h.busy){h.page=HubPage.Members}
+                 }
++                if(roles.isNotEmpty()) ProfileTextField(roleSearch,{roleSearch=it.take(80)},"Найти роль",!h.busy)
+                 if(roles.isNotEmpty())SettingsGroup(title="Роли сервера"){
+-                    roles.forEach { r ->
++                    roles.filter{it.title.contains(roleSearch.trim(),true)}.forEach { r ->
+                         val color=h.data.cards("roles").find{it.optLong("id")==r.id}?.optString("color").orEmpty()
+                         item(r.id){shapes->
+                             SettingsListItem(onClick={edit(r)},shapes=shapes,enabled=!h.busy,
+@@ -167,19 +172,22 @@ private fun tint(s:String)=Color(runCatching{android.graphics.Color.parseColor(s
+                 if(roster.isNotEmpty())SettingsGroup{toggle("Снять роль",!adding,!h.busy){adding=!it;selected=emptySet()}}
+                 ProfileTextField(query,{query=it},"Поиск по участникам",!h.busy)
+                 val rows=h.people.filter{it.optString("role") !in setOf("owner","banned") &&
+-                    (it.optLong("id") in roster)!=adding && it.optString("username").contains(query.trim(),true)}
++                    (it.optLong("id") in roster)!=adding && (it.optString("username").contains(query.trim().removePrefix("@"),true) || it.optString("public_id").contains(query.trim().removePrefix("#"),true))}
+                 if(rows.isEmpty())Text("Нет подходящих участников")
+                 else SettingsGroup(title="Выбрано "+selected.size+" из 30"){
+                     rows.forEach { m ->
+                         val id=m.getLong("id")
+-                        toggle(m.getString("username"),id in selected,!h.busy&&(id in selected||selected.size<30)){
++                        toggle(m.getString("username")+m.optString("public_id").takeIf{it.isNotBlank()}?.let{" · #$it"}.orEmpty(),id in selected,!h.busy&&(id in selected||selected.size<30)){
+                             selected=if(it)selected+id else selected-id
+                         }
+                     }
+                 }
+                 if(selected.isNotEmpty())Primary(if(adding)"Назначить роль" else "Снять роль",!h.busy){
+-                    h.save(action("role_members").put("role_id",role.id).put("revision",role.revision)
+-                        .put("enabled",adding).put("members",JSONArray(selected))){selected=emptySet();step=0}
++                    val body=action("role_members").put("role_id",role.id).put("revision",role.revision)
++                        .put("enabled",adding).put("members",JSONArray(selected))
++                    val ids=h.people.filter{it.optLong("id") in selected}.map{it.optString("public_id")}.filter{it.isNotBlank()}
++                    if(ids.size==selected.size)body.put("member_ids",JSONArray(ids))
++                    h.save(body){selected=emptySet();step=0}
+                 }
+                 Primary("Завершить",!h.busy&&selected.isEmpty()){step=0}
+             }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionMembers.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionMembers.kt
+index 57fd9be..e8cca14 100644
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionMembers.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionMembers.kt
+@@ -27,7 +27,7 @@ import kotlinx.coroutines.launch
+ import org.json.JSONObject
+ import dev.kyralabs.pingogram.feature.profile.R as ProfileR
+ 
+-internal data class DiscussionPerson(val id: Long, val name: String)
++internal data class DiscussionPerson(val id: Long, val name: String, val publicId: String = "")
+ private data class MemberPermissions(
+     val person: DiscussionPerson, val owner: Boolean, val banned: Boolean, val editable: Boolean,
+     val canBan: Boolean, val flags: Set<String>, val roleId: Long, val roleName: String,
+@@ -53,7 +53,7 @@ private fun JSONObject.membersPage(): List<MemberPermissions> {
+     return List(array.length()) { array.getJSONObject(it) }.map { row ->
+         val role = row.optString("role")
+         MemberPermissions(
+-            DiscussionPerson(row.getLong("id"), row.getString("username")), role == "owner", role == "banned",
++            DiscussionPerson(row.getLong("id"), row.getString("username"), row.optString("public_id")), role == "owner", role == "banned",
+             row.optBoolean("can_edit_permissions"), row.optBoolean("can_ban"),
+             row.optJSONObject("permissions").discussionFlags(), row.optLong("role_id"), row.optString("role_name"),
+         )
+@@ -129,7 +129,7 @@ internal fun DiscussionParticipants(
+         }
+     }
+     val search = query.trim().removePrefix("@")
+-    val visible = page.orEmpty().filter { it.person.name.contains(search, ignoreCase = true) }
++    val visible = page.orEmpty().filter { it.person.name.contains(search, ignoreCase = true) || it.person.publicId.contains(search.removePrefix("#"), ignoreCase = true) }
+     // The original screen displays its paging footer even when a filter matches no loaded rows.
+     val content = when {
+         firstError -> MembersList.Error(DomainError.Network)
+@@ -167,6 +167,7 @@ internal fun DiscussionParticipants(
+         scope.launch {
+             try {
+                 val payload = JSONObject().put("action", action).put("member", member.person.id)
++                if(member.person.publicId.isNotBlank())payload.put("member_id",member.person.publicId)
+                 if (action == "permissions") {
+                     val permissions = JSONObject()
+                     for (key in permissionLabels.keys) permissions.put(key, key in flags)
+@@ -174,6 +175,8 @@ internal fun DiscussionParticipants(
+                 }
+                 val selection = selectedRole
+                 if (action == "permissions" && selection != null && selection.id > 0) {
++                    payload.remove("member_id")
++                    if(member.person.publicId.isNotBlank())payload.put("member_ids",org.json.JSONArray().put(member.person.publicId))
+                     payload.put("action","role_members").put("enabled",true)
+                         .put("members",org.json.JSONArray().put(member.person.id)).put("role_id",selection.id).put("revision",selection.revision)
+                 }
+@@ -216,7 +219,7 @@ internal fun DiscussionParticipants(
+     } else {
+         val canSave = member.editable && !member.owner && !member.banned
+         DiscussionRightsSurface(
+-            name = "@" + member.person.name, memberId = member.person.id, loading = busy, canSave = canSave,
++            name = "@" + member.person.name + member.person.publicId.takeIf { it.isNotBlank() }?.let { " · #$it" }.orEmpty(), memberId = member.person.id, loading = busy, canSave = canSave,
+             switches = if (!member.banned) permissionLabels.map { (key, label) ->
+                 RightSwitch(key, label, key in flags,
+                     canSave && !busy && (owner || (key in mine && key !in ownerOnlyDelegation)))
 diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/ChannelTreeTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/ChannelTreeTest.kt
 index 5696eaa..d2bd6f6 100644
 --- a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/ChannelTreeTest.kt
