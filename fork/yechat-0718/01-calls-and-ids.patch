@@ -2129,6 +2129,200 @@ index 9ed632f..19dc3a2 100644
          owner = null
      }
  
+diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatEchoGuard.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatEchoGuard.kt
+index 772c0cb..4da385c 100644
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatEchoGuard.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatEchoGuard.kt
+@@ -1,6 +1,7 @@
+ package dev.kyralabs.pingogram.core.tdlib.main
+ 
+ import kotlin.math.roundToInt
++import kotlin.math.abs
+ 
+ /**
+  * Conservative residual echo cancellation. Android's own AEC runs first. This subtracts only a
+@@ -20,6 +21,8 @@ internal class YeChatEchoGuard(
+     private val coarse = IntArray(ring.size / 4)
+     private val sumPower = LongArray(coarse.size + 1)
+     private val micCoarse = IntArray(blockSize / 4)
++    private val signal = DoubleArray(blockSize)
++    private val residual = DoubleArray(blockSize)
+ 
+     init {
+         require(blockSize >= 32 && blockSize % 4 == 0 && historyFrames >= 2)
+@@ -43,79 +46,108 @@ internal class YeChatEchoGuard(
+         lastPlayedAt = Long.MIN_VALUE
+     }
+ 
++    private data class Match(val index:Int,val score:Double,val gain:Double,val power:Double,val dot:Double)
++
++    private fun findMatch(input:DoubleArray,size:Int,excluded:Int=-1):Match? {
++        var inputPower=0.0
++        for(sample in input)inputPower+=sample*sample
++        if(inputPower<blockSize*30.0*30.0)return null
++        var micSmallPower=0L
++        for(i in micCoarse.indices){
++            val j=4*i
++            val value=((input[j]+input[j+1]+input[j+2]+input[j+3])/4).roundToInt()
++            micCoarse[i]=value
++            micSmallPower+=value.toLong()*value
++        }
++        if(micSmallPower==0L)return null
++        val n=size/4
++        var bestIndex=-1
++        var bestScore=0.0
++        for(candidate in 0..n-micCoarse.size){
++            if(excluded>=0&&abs(candidate*4-excluded)<16)continue
++            val p=sumPower[candidate+micCoarse.size]-sumPower[candidate]
++            if(p<micCoarse.size*18L*18L)continue
++            var dot=0L
++            for(i in micCoarse.indices)dot+=coarse[candidate+i].toLong()*micCoarse[i]
++            val score=dot.toDouble()*dot/(micSmallPower.toDouble()*p)
++            if(score>bestScore){bestScore=score;bestIndex=candidate}
++        }
++        if(bestIndex<0||bestScore<0.24)return null
++        var best:Match?=null
++        for(candidate in maxOf(0,bestIndex*4-8)..minOf(size-blockSize,bestIndex*4+8)){
++            if(excluded>=0&&abs(candidate-excluded)<16)continue
++            var dot=0.0
++            var power=0.0
++            for(i in input.indices){
++                val sample=raw[candidate+i].toDouble()
++                power+=sample*sample
++                dot+=sample*input[i]
++            }
++            if(power<blockSize*30.0*30.0)continue
++            val score=dot*dot/(inputPower*power)
++            if(score>(best?.score?:0.0))best=Match(candidate,score,dot/power,power,dot)
++        }
++        return best
++    }
++
+     /** Called only by the capture thread and only on unmuted audio. */
+     fun reduce(mic: ShortArray, nowMs: Long): Boolean {
+         require(mic.size == blockSize)
+-        var micPower = 0L
+-        for (sample in mic) micPower += sample.toLong() * sample
+-        if (micPower < blockSize * 30L * 30L) return false
+-        val size = synchronized(lock) {
+-            if (count < blockSize || nowMs - lastPlayedAt > 360) return false
+-            val from = (next - count + ring.size) % ring.size
+-            val first = minOf(count, ring.size - from)
+-            ring.copyInto(raw, 0, from, from + first)
+-            if (first < count) ring.copyInto(raw, first, 0, count - first)
++        var micPower=0.0
++        for(i in mic.indices){signal[i]=mic[i].toDouble();micPower+=signal[i]*signal[i]}
++        if(micPower<blockSize*30.0*30.0)return false
++        val size=synchronized(lock){
++            if(count<blockSize||nowMs-lastPlayedAt>360)return false
++            val from=(next-count+ring.size)%ring.size
++            val first=minOf(count,ring.size-from)
++            ring.copyInto(raw,0,from,from+first)
++            if(first<count)ring.copyInto(raw,first,0,count-first)
+             count
+         }
+-
+-        var micSmallPower = 0L
+-        for (i in micCoarse.indices) {
+-            val j = 4 * i
+-            val value = (mic[j].toInt() + mic[j + 1] + mic[j + 2] + mic[j + 3]) / 4
+-            micCoarse[i] = value
+-            micSmallPower += value.toLong() * value
+-        }
+-        if (micSmallPower == 0L) return false
+-        val n = size / 4
+-        for (i in 0 until n) {
+-            val j = 4 * i
+-            val value = (raw[j].toInt() + raw[j + 1] + raw[j + 2] + raw[j + 3]) / 4
+-            coarse[i] = value
+-            sumPower[i + 1] = sumPower[i] + value.toLong() * value
++        for(i in 0 until size/4){
++            val j=4*i
++            val value=(raw[j].toInt()+raw[j+1]+raw[j+2]+raw[j+3])/4
++            coarse[i]=value
++            sumPower[i+1]=sumPower[i]+value.toLong()*value
+         }
++        val first=findMatch(signal,size)?:return false
++        if(first.score<0.52||first.gain !in -2.0..2.0)return false
++        var firstGain=first.gain
++        var secondIndex=-1
++        var secondGain=0.0
+ 
+-        // Find a coarse lag cheaply, then refine it at the original sample rate.
+-        var bestIndex = -1
+-        var bestScore = 0.0
+-        for (candidate in 0..n - micCoarse.size) {
+-            val p = sumPower[candidate + micCoarse.size] - sumPower[candidate]
+-            if (p < micCoarse.size * 18L * 18L) continue
+-            var dot = 0L
+-            for (i in micCoarse.indices) dot += coarse[candidate + i].toLong() * micCoarse[i]
+-            val score = dot.toDouble() * dot / (micSmallPower.toDouble() * p)
+-            if (score > bestScore) {
+-                bestScore = score
+-                bestIndex = candidate
++        // A second acoustic reflection can be stronger than the residual threshold for a single
++        // delayed copy. Fit both only when the independent references explain almost all mic power.
++        if(first.score<0.995){
++            for(i in residual.indices)residual[i]=signal[i]-first.gain*raw[first.index+i]
++            val second=findMatch(residual,size,first.index)
++            if(second!=null&&second.score>=0.58){
++                var cross=0.0
++                var secondDot=0.0
++                for(i in signal.indices){
++                    val a=raw[first.index+i].toDouble()
++                    val b=raw[second.index+i].toDouble()
++                    cross+=a*b
++                    secondDot+=signal[i]*b
++                }
++                val determinant=first.power*second.power-cross*cross
++                if(determinant>first.power*second.power*0.25){
++                    val gainA=(first.dot*second.power-secondDot*cross)/determinant
++                    val gainB=(secondDot*first.power-first.dot*cross)/determinant
++                    val explained=(gainA*first.dot+gainB*secondDot)/micPower
++                    if(explained>=0.88&&gainA in -2.0..2.0&&gainB in -2.0..2.0){
++                        firstGain=gainA
++                        secondGain=gainB
++                        secondIndex=second.index
++                    }
++                }
+             }
+         }
+-        if (bestIndex < 0 || bestScore < 0.24) return false
+-
+-        var chosen = -1
+-        var gain = 0.0
+-        var rawScore = 0.80
+-        for (candidate in maxOf(0, bestIndex * 4 - 8)..minOf(size - blockSize, bestIndex * 4 + 8)) {
+-            var dot = 0L
+-            var p = 0L
+-            for (i in mic.indices) {
+-                val sample = raw[candidate + i].toLong()
+-                p += sample * sample
+-                dot += sample * mic[i]
+-            }
+-            if (p < blockSize * 30L * 30L) continue
+-            val score = dot.toDouble() * dot / (micPower.toDouble() * p)
+-            if (score > rawScore) {
+-                rawScore = score
+-                gain = dot.toDouble() / p
+-                chosen = candidate
+-            }
+-        }
+-        if (chosen < 0 || gain !in -2.0..2.0) return false
+-
+-        // Leave a little headroom to avoid over-cancelling on an imperfect acoustic match.
+-        val correction = 0.92 * gain
+-        for (i in mic.indices) {
+-            mic[i] = (mic[i] - correction * raw[chosen + i]).roundToInt()
+-                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
++        if(secondIndex<0&&first.score<0.80)return false
++        for(i in mic.indices){
++            val extra=if(secondIndex>=0)secondGain*raw[secondIndex+i] else 0.0
++            mic[i]=(signal[i]-0.92*(firstGain*raw[first.index+i]+extra)).roundToInt()
++                .coerceIn(Short.MIN_VALUE.toInt(),Short.MAX_VALUE.toInt()).toShort()
+         }
+         return true
+     }
 diff --git a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
 index 08a4abf..7000a86 100644
 --- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
@@ -2326,6 +2520,29 @@ index 781305d..75ccea6 100644
      }
  
      @Test
+diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatEchoGuardTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatEchoGuardTest.kt
+index 5e9f15b..c467547 100644
+--- a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatEchoGuardTest.kt
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatEchoGuardTest.kt
+@@ -62,6 +62,18 @@ class YeChatEchoGuardTest {
+         assertTrue(rms(sum) > 0.85 * rms(local))
+     }
+ 
++    @Test
++    fun suppressesTwoAcousticReflectionsWhileKeepingLocalSpeech() {
++        prime()
++        val local = shortNoise(size, 81).map { (it * .08).toInt().toShort() }.toShortArray()
++        val mic = ShortArray(size) { (local[it] + history[901+it]*.65 + history[1317+it]*.40).toInt().toShort() }
++        val originalEcho = ShortArray(size) { (mic[it]-local[it]).toShort() }
++        assertTrue(guard.reduce(mic,359))
++        val remaining = ShortArray(size) { (mic[it]-local[it]).toShort() }
++        assertTrue(rms(remaining) < rms(originalEcho)*.16)
++        assertTrue(rms(mic) > rms(local)*.60)
++    }
++
+     @Test
+     fun oldPlaybackAndRouteChangesDoNotChangeMicrophone() {
+         prime()
 diff --git a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatProfileAddressTest.kt b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatProfileAddressTest.kt
 new file mode 100644
 index 0000000..36f21ed

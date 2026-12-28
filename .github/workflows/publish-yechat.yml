@@ -45,21 +45,41 @@ jobs:
           printf '%s  %s\n' "$digest" "$apk" | sha256sum -c
           signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
           "$signer" verify --print-certs "$apk" | grep -F 'certificate SHA-256 digest: 0a706aa51b7335b8847de1dc9eebe86c10bd38ee5a2a6941c817cb294d814011'
-          # Publish the checked APK to a separate immutable distribution branch.
-          # The application/server source branches do not receive the binary.
-          python3 - "$apk" <<'PYDATA'
-          import base64,json,sys
-          with open(sys.argv[1],"rb") as f:
-              payload={"content":base64.b64encode(f.read()).decode("ascii"),"encoding":"base64"}
-          with open("apk-blob.json","w") as f: json.dump(payload,f,separators=(",",":"))
+          # Keep large binaries out of the application's and server's source branches.
+          # The host will reassemble these bounded chunks and verify the full APK digest.
+          python3 - "$apk" "$version" "$digest" "$commit" <<'PYDATA'
+          import base64,concurrent.futures,hashlib,json,os,pathlib,re,subprocess,sys
+          apk,version,digest,source=sys.argv[1:]
+          repo=os.environ["GITHUB_REPOSITORY"]
+          data=pathlib.Path(apk).read_bytes()
+          assert hashlib.sha256(data).hexdigest()==digest
+          def api(endpoint,obj=None):
+              args=["gh","api",f"repos/{repo}/{endpoint}"]
+              if obj is not None: args+=["--method","POST","--input","-"]
+              result=subprocess.run(args,input=json.dumps(obj).encode() if obj is not None else None,
+                                    stdout=subprocess.PIPE,check=True)
+              return json.loads(result.stdout)
+          def blob(chunk):
+              sha=api("git/blobs",{"encoding":"base64","content":base64.b64encode(chunk).decode()})["sha"]
+              assert re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}",sha)
+              return sha
+          def part(i,chunk):
+              path=f"release/parts/part{i:03d}.bin"
+              sha=blob(chunk)
+              return ({"path":path,"mode":"100644","type":"blob","sha":sha},
+                      {"path":path,"size":len(chunk),"sha256":hashlib.sha256(chunk).hexdigest()})
+          size=2*1024*1024
+          chunks=[data[i:i+size] for i in range(0,len(data),size)]
+          entries=[part(0,chunks[0])]
+          with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+              entries+=list(pool.map(lambda pair:part(*pair),enumerate(chunks[1:],1)))
+          manifest={"version":version,"size":len(data),"sha256":digest,"parts":[p for _,p in entries]}
+          raw=json.dumps(manifest,separators=(",",":")).encode()
+          tree=[e for e,_ in entries]+[{"path":"release/parts.json","mode":"100644","type":"blob","sha":blob(raw)}]
+          base=api(f"git/commits/{source}")["tree"]["sha"]
+          tree_sha=api("git/trees",{"base_tree":base,"tree":tree})["sha"]
+          commit=api("git/commits",{"message":f"Verified yechat APK distribution {version}","tree":tree_sha,"parents":[source]})["sha"]
+          api("git/refs",{"ref":f"refs/heads/apk/{version}","sha":commit})
+          print(f"APK_PARTS_COMMIT={commit}")
+          print(f"APK_PARTS_COUNT={len(chunks)}")
           PYDATA
-          blob="$(gh api --method POST "repos/$GITHUB_REPOSITORY/git/blobs" --input apk-blob.json --jq .sha)"
-          [[ "$blob" =~ ^[a-f0-9]{64}$|^[a-f0-9]{40}$ ]]
-          base="$(gh api "repos/$GITHUB_REPOSITORY/git/commits/$commit" --jq .tree.sha)"
-          jq -n --arg base "$base" --arg name "release/$apk" --arg blob "$blob" '{base_tree:$base,tree:[{path:$name,mode:"100644",type:"blob",sha:$blob}]}' > tree.json
-          tree="$(gh api --method POST "repos/$GITHUB_REPOSITORY/git/trees" --input tree.json --jq .sha)"
-          jq -n --arg tree "$tree" --arg parent "$commit" --arg msg "Verified yechat APK $version" '{message:$msg,tree:$tree,parents:[$parent]}' > commit.json
-          published="$(gh api --method POST "repos/$GITHUB_REPOSITORY/git/commits" --input commit.json --jq .sha)"
-          jq -n --arg ref "refs/heads/apk/$version" --arg sha "$published" '{ref:$ref,sha:$sha}' > ref.json
-          gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" --input ref.json --jq .ref
-          printf 'APK_URL=https://raw.githubusercontent.com/%s/%s/release/%s\n' "$GITHUB_REPOSITORY" "$published" "$apk"
