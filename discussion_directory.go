@@ -548,6 +548,9 @@ func (s *service) changeDiscussionDirectory(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	target := int64(in.Member)
+	if in.Action == "role_members" {
+		target = in.RoleID
+	}
 	if target == 0 {
 		target = in.RoleID
 	}
@@ -556,6 +559,23 @@ func (s *service) changeDiscussionDirectory(w http.ResponseWriter, r *http.Reque
 	}
 	if target == 0 {
 		target = in.Link
+	}
+	if target == 0 {
+		if result, ok := out.(obj); ok {
+			switch in.Action {
+			case "channel", "invite_create":
+				target, _ = result["id"].(int64)
+			case "role_save":
+				if roles, ok := result["roles"].([]namedRole); ok && in.Title != nil {
+					for _, role := range roles {
+						if strings.EqualFold(role.Title, strings.TrimSpace(*in.Title)) {
+							target = role.ID
+							break
+						}
+					}
+				}
+			}
+		}
 	}
 	if err = audit(tx, id, actor, in.Action, target, s.stamp()); err != nil {
 		internal(w, err)

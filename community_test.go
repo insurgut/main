@@ -248,6 +248,17 @@ func TestCommunityPublicMemberIDsAndInviteHistory(t *testing.T) {
 	if !auditFound {
 		t.Fatalf("audit actor public ID missing: %+v", panel.Audit)
 	}
+	for action, expected := range map[string]any{"channel": private["id"], "role_save": role["id"], "role_members": role["id"], "invite_create": active["id"]} {
+		found := false
+		for _, row := range panel.Audit {
+			if row["action"] == action && row["target"] == expected {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("audit target for %s missing: %+v", action, panel.Audit)
+		}
+	}
 	update(owner, obj{"action": "ban", "member_id": memberProfile.PublicID}, 200)
 	f.request("GET", detail, member, nil, 404, nil)
 }
