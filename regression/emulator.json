@@ -1,9 +1,9 @@
 {
-  "version": "0.7.38",
-  "run_id": 52421788189,
-  "commit": "c580c6b6fecc912a1eb75f3aeeea3325f3e3f11c30f3f1902666d577b78d6fab",
-  "previous_version": "0.7.35",
-  "previous_run_id": 52418252238,
-  "previous_commit": "6ff92e03ce22acb7cb45216850eb2158e19f0782abf4ca696a941dfd32b22085",
+  "version": "0.7.39",
+  "run_id": 52423849840,
+  "commit": "23ff019a07acb056077b65f519fc7e45306187a770c42f66bdfbb758418a8920",
+  "previous_version": "0.7.38",
+  "previous_run_id": 52421788189,
+  "previous_commit": "c580c6b6fecc912a1eb75f3aeeea3325f3e3f11c30f3f1902666d577b78d6fab",
   "check": "foreground-and-ui-after-upgrade"
 }

@@ -9,7 +9,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.FilledTonalIconButton
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.res.painterResource
+import dev.kyralabs.pingogram.core.ui.R as UiR
+import dev.kyralabs.pingogram.core.tdlib.main.Person
+import dev.kyralabs.pingogram.core.tdlib.main.ProfileCardData
+import dev.kyralabs.pingogram.navigation.peerPresentation
+import dev.kyralabs.pingogram.feature.profile.ui.ActionPill
+import dev.kyralabs.pingogram.feature.profile.ui.OwnProfilePage
+import dev.kyralabs.pingogram.feature.profile.ui.ProfileGroup
+import dev.kyralabs.pingogram.feature.profile.ui.ProfileIdentityRow
+import dev.kyralabs.pingogram.feature.profile.ui.ProfileRow
+import dev.kyralabs.pingogram.feature.profile.ui.UsernameRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -103,8 +118,35 @@ class YeChatUpdatePreviewTest {
         }
     }
 
+    @Test fun profileLight()=profile("profile-light",ThemeMode.Light)
+    @Test fun profileDark()=profile("profile-dark",ThemeMode.Dark)
+    private fun profile(name:String,theme:ThemeMode)=capture(name,theme){
+        val person=remember{Person("example",123,"Профиль",true,true,true,false,false,
+            publicId="A7X9K",status="online",publicUsernames=listOf("example"))}
+        val peer=peerPresentation(ProfileCardData(person,true,null,null),false)
+        Box(Modifier.fillMaxSize().testTag("preview")){
+            OwnProfilePage(
+                id=peer.id,name=peer.name,status=peer.status,onStatus={},
+                coverAspect=peer.coverAspect,coverRadius=peer.coverRadius,editing=false,positioning=false,
+                snackbar=remember{SnackbarHostState()},
+                navigation={FilledTonalIconButton(onClick={}){Icon(painterResource(UiR.drawable.ic_arrow_back),"Назад")}},
+                action={FilledTonalIconButton(onClick={}){Icon(painterResource(UiR.drawable.ic_edit),"Редактировать")}},
+                artwork=peer.artwork,
+                pills={
+                    ActionPill(UiR.drawable.ic_edit_filled,"Изменить",{},primary=true)
+                    ActionPill(UiR.drawable.ic_share,"Поделиться",{})
+                },
+            ){
+                ProfileGroup(title="Информация",rows=listOf(
+                    ProfileRow("handle"){shapes -> UsernameRow("example",shapes,{})},
+                    ProfileRow("id"){shapes -> ProfileIdentityRow("A7X9K",shapes)}
+                ))
+            }
+        }
+    }
+
     private fun capsule(name:String,downloading:Boolean,theme:ThemeMode)=capture(name,theme,"yechat-update-capsule"){
-        YeChatUpdateCapsule("0.7.38",downloading,if(downloading)42 else null,false,null,{}, {})
+        YeChatUpdateCapsule("0.7.39",downloading,if(downloading)42 else null,false,null,{}, {})
     }
     private fun channels(name:String,theme:ThemeMode)=capture(name,theme){
         val icon=TopicIcon(TopicColor.Green,isGeneral=false)
