@@ -1,0 +1,25 @@
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceSession.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceSession.kt
+@@ -321,5 +321,7 @@
+         private const val ID=0x594352
+         fun intent(context:Context,token:String,action:String?=null)=Intent(context,CommunityVoiceForegroundService::class.java)
+             .putExtra(EXTRA_TOKEN,token).setAction(action)
++            .setData(Uri.Builder().scheme("yechat").authority("voice-room").appendPath(token)
++                .appendPath(action?:"start").build())
+     }
+ }
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceForegroundServiceTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceForegroundServiceTest.kt
+@@ -32,6 +32,12 @@
+         val b=CommunityVoiceForegroundService.intent(context,"room-two","stop")
+         assertFalse(a.filterEquals(b))
+         assertEquals("room-one",a.data?.pathSegments?.first())
++        assertFalse(a.filterEquals(CommunityVoiceForegroundService.intent(context,"room-one","mute")))
++        assertTrue(a.filterEquals(CommunityVoiceForegroundService.intent(context,"room-one","stop")))
++        val flags=android.app.PendingIntent.FLAG_IMMUTABLE or android.app.PendingIntent.FLAG_UPDATE_CURRENT
++        val first=android.app.PendingIntent.getService(context,22,a,flags)
++        val second=android.app.PendingIntent.getService(context,22,b,flags)
++        org.junit.Assert.assertNotEquals(first,second)
+     }
+ 
+     @Test
