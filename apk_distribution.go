@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -45,6 +46,28 @@ func (r clientReleaseManifest) apkPath() string { return "/downloads/" + r.apkNa
 
 type apkFetch func(context.Context, string, int64) ([]byte, error)
 
+type apkSourceHTTPError struct{ status int }
+func (e apkSourceHTTPError) Error() string { return fmt.Sprintf("distribution source HTTP %d",e.status) }
+
+func fetchAPKWithRetry(ctx context.Context, fetch apkFetch, path string, limit int64) ([]byte,error) {
+    var err error
+    for attempt:=0;attempt<4;attempt++ {
+        if ctx.Err()!=nil { return nil,ctx.Err() }
+        var data []byte
+        data,err=fetch(ctx,path,limit)
+        if err==nil { return data,nil }
+        var status apkSourceHTTPError
+        if errors.As(err,&status) && status.status!=408 && status.status!=429 && status.status<500 {return nil,err}
+        if attempt==3 {break}
+        timer:=time.NewTimer(time.Duration(250*(1<<attempt))*time.Millisecond)
+        select {
+        case <-ctx.Done(): timer.Stop();return nil,ctx.Err()
+        case <-timer.C:
+        }
+    }
+    return nil,err
+}
+
 func githubAPKFetcher(commit string) apkFetch {
 	client := &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	return func(ctx context.Context, path string, limit int64) ([]byte, error) {
@@ -58,7 +81,7 @@ func githubAPKFetcher(commit string) apkFetch {
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return nil, fmt.Errorf("distribution source HTTP %d", resp.StatusCode)
+			return nil, apkSourceHTTPError{resp.StatusCode}
 		}
 		data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
 		if err != nil {
@@ -97,7 +120,7 @@ func prepareAPK(ctx context.Context, dir string, r clientReleaseManifest, fetch 
 	if matchesAPK(target, r) {
 		return target, nil
 	}
-	raw, err := fetch(ctx, "release/parts.json", 64<<10)
+	raw, err := fetchAPKWithRetry(ctx, fetch, "release/parts.json", 64<<10)
 	if err != nil {
 		return "", err
 	}
@@ -131,6 +154,17 @@ func prepareAPK(ctx context.Context, dir string, r clientReleaseManifest, fetch 
 	if err = tmp.Truncate(r.APKSize); err != nil {
 		return "", err
 	}
+    // A prior verified APK may share whole bounded chunks with this release.
+    // Rehash every reused chunk, and still verify the complete newly assembled APK.
+    var prior *os.File
+    if previous:=r.Previous; previous!=nil && previous.hasAPKParts() &&
+        previous.APKSHA256!=r.APKSHA256 && compareAppVersion(previous.Version,r.Version)<0 {
+        previousPath:=filepath.Join(dir,previous.APKSHA256+".apk")
+        if matchesAPK(previousPath,*previous) {
+            prior,_=os.Open(previousPath)
+            if prior!=nil {defer prior.Close()}
+        }
+    }
 	work := make(chan piece, len(pieces))
 	for _, p := range pieces {
 		work <- p
@@ -150,16 +184,24 @@ func prepareAPK(ctx context.Context, dir string, r clientReleaseManifest, fetch 
 				if ctx.Err() != nil {
 					return
 				}
-				data, err := fetch(ctx, p.part.Path, p.part.Size)
-				if err != nil {
-					fail(err)
-					return
-				}
-				sum := sha256.Sum256(data)
-				if int64(len(data)) != p.part.Size || hex.EncodeToString(sum[:]) != p.part.SHA256 {
-					fail(errors.New("distribution part hash mismatch"))
-					return
-				}
+                var data []byte
+                if prior!=nil {
+                    candidate:=make([]byte,p.part.Size)
+                    n,readErr:=prior.ReadAt(candidate,p.offset)
+                    if readErr==nil && int64(n)==p.part.Size {
+                        sum:=sha256.Sum256(candidate)
+                        if hex.EncodeToString(sum[:])==p.part.SHA256 {data=candidate}
+                    }
+                }
+                if data==nil {
+                    var fetchErr error
+                    data,fetchErr=fetchAPKWithRetry(ctx,fetch,p.part.Path,p.part.Size)
+                    if fetchErr!=nil {fail(fetchErr);return}
+                }
+                sum:=sha256.Sum256(data)
+                if int64(len(data))!=p.part.Size || hex.EncodeToString(sum[:])!=p.part.SHA256 {
+                    fail(errors.New("distribution part hash mismatch"));return
+                }
 				n, err := tmp.WriteAt(data, p.offset)
 				if err != nil || n != len(data) {
 					fail(errors.New("distribution write failed"))
@@ -261,7 +303,7 @@ func (c *apkCache) request(dir string, r clientReleaseManifest, retained map[str
 	entry.busy = true
 	c.preparing++
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 		defer cancel()
 		path, err := prepareAPK(ctx, dir, r, githubAPKFetcher(r.APKCommit))
 		c.mu.Lock()
@@ -269,7 +311,8 @@ func (c *apkCache) request(dir string, r clientReleaseManifest, retained map[str
 		entry.busy = false
 		c.preparing--
 		if err != nil {
-			entry.retryAt = time.Now().Add(time.Minute)
+			entry.retryAt = time.Now().Add(30*time.Second)
+			log.Printf("APK %s preparation failed: %v",r.Version,err)
 		} else {
 			entry.ready = path
 			entry.retryAt = time.Time{}
@@ -285,6 +328,13 @@ func (s *service) hostedAPK(r, current clientReleaseManifest) string {
 		retained[previous.APKSHA256] = true
 	}
 	return s.apkCache.request(filepath.Join(filepath.Dir(s.files), "apk-cache"), r, retained)
+}
+
+func (s *service) prewarmClientAPK() {
+    current:=configuredClientRelease()
+    if current.hasAPKParts() && current.URL==s.origin+current.apkPath() {
+        s.hostedAPK(current,current)
+    }
 }
 
 func (s *service) apkDownload(w http.ResponseWriter, r *http.Request) {

@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -201,4 +202,61 @@ func TestPreviousAPKRemainsResumableAfterNewRelease(t *testing.T) {
 	if current.previousAPK(f.s.origin) != nil {
 		t.Fatal("accepted foreign previous URL")
 	}
+}
+
+func TestAPKDistributionRetriesAndReusesVerifiedPreviousChunk(t *testing.T) {
+    r,manifest,paths:=testAPKDistribution()
+    priorData:=append(append([]byte{},paths[manifest.Parts[0].Path]...),[]byte("different previous tail")...)
+    prior:=clientReleaseManifest{Version:"0.7.22",APKCommit:strings.Repeat("b",64),APKSHA256:testAPKDigest(priorData),APKSize:int64(len(priorData))}
+    r.Previous=&prior
+    dir:=t.TempDir()
+    if err:=os.WriteFile(filepath.Join(dir,prior.APKSHA256+".apk"),priorData,0600);err!=nil{t.Fatal(err)}
+    var manifestCalls,tailCalls atomic.Int32
+    fetch:=func(_ context.Context,path string,_ int64)([]byte,error){
+        switch path{
+        case "release/parts.json":
+            if manifestCalls.Add(1)==1{return nil,apkSourceHTTPError{503}}
+        case manifest.Parts[0].Path:
+            t.Error("already verified unchanged chunk was fetched again")
+        case manifest.Parts[1].Path:
+            if tailCalls.Add(1)==1{return nil,apkSourceHTTPError{429}}
+        }
+        return paths[path],nil
+    }
+    path,err:=prepareAPK(context.Background(),dir,r,fetch)
+    if err!=nil||!matchesAPK(path,r)||manifestCalls.Load()!=2||tailCalls.Load()!=2{
+        t.Fatalf("retry/reuse failed: %v, manifest=%d tail=%d",err,manifestCalls.Load(),tailCalls.Load())
+    }
+    var permanent atomic.Int32
+    _,err=fetchAPKWithRetry(context.Background(),func(context.Context,string,int64)([]byte,error){
+        permanent.Add(1);return nil,apkSourceHTTPError{404}
+    },"missing",100)
+    if err==nil||permanent.Load()!=1{t.Fatal("permanent failure should not be retried")}
+}
+
+func TestAPKUpdateOffersVerifiedPreviousWhileLatestPrepares(t *testing.T) {
+    f:=newChatActionFixture(t)
+    current,_,_:=testAPKDistribution()
+    current.URL=f.s.origin+current.apkPath()
+    priorData:=[]byte("previous verified bytes")
+    previous:=clientReleaseManifest{Version:"0.7.22",APKCommit:strings.Repeat("b",64),APKSHA256:testAPKDigest(priorData),APKSize:int64(len(priorData))}
+    previous.URL=f.s.origin+previous.apkPath()
+    current.Previous=&previous
+    config:=filepath.Join(t.TempDir(),"manifest.json")
+    raw,_:=json.Marshal(current)
+    if err:=os.WriteFile(config,raw,0600);err!=nil{t.Fatal(err)}
+    t.Setenv("YECHAT_RELEASE_MANIFEST",config)
+    t.Setenv("YECHAT_LATEST_VERSION","")
+    t.Setenv("YECHAT_UPDATE_URL","")
+    dir:=filepath.Join(filepath.Dir(f.s.files),"apk-cache")
+    if err:=os.MkdirAll(dir,0700);err!=nil{t.Fatal(err)}
+    priorPath:=filepath.Join(dir,previous.APKSHA256+".apk")
+    if err:=os.WriteFile(priorPath,priorData,0600);err!=nil{t.Fatal(err)}
+    f.s.apkCache.entries=map[string]*apkCacheEntry{current.APKSHA256:{busy:true},previous.APKSHA256:{ready:priorPath}}
+    var offer appUpdateReply
+    f.request("GET","/v1/app-update?version=0.7.21","",nil,200,&offer)
+    if !offer.Available||offer.Version!=previous.Version||offer.SHA256!=previous.APKSHA256{t.Fatalf("fallback offer: %+v",offer)}
+    offer=appUpdateReply{}
+    f.request("GET","/v1/app-update?version=0.7.22","",nil,200,&offer)
+    if offer.Available{t.Fatal("offered same version while latest prepares")}
 }

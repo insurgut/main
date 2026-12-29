@@ -43,7 +43,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const serviceVersion = "0.7.29"
+const serviceVersion = "0.7.30"
 
 const schema = `
 CREATE TABLE IF NOT EXISTS accounts (name TEXT PRIMARY KEY, secret BLOB NOT NULL, password BLOB, last_step INTEGER NOT NULL);
@@ -545,6 +545,7 @@ func main() {
 		}
 	}()
 	go func() { done <- srv.ListenAndServe() }()
+	s.prewarmClientAPK()
 	select {
 	case err := <-done:
 		stop()

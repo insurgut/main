@@ -101,14 +101,24 @@ func (s *service) handleAppUpdate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "public, max-age=300")
-	release := configuredClientRelease()
-	if release.APKCommit != "" {
-		if !release.hasAPKParts() || release.URL != s.origin+release.apkPath() || s.hostedAPK(release, release) == "" {
-			w.Header().Set("Cache-Control", "no-store")
-			write(w, 200, appUpdateReply{})
-			return
-		}
-	}
+    current:=configuredClientRelease()
+    release:=current
+    if current.APKCommit!="" {
+        if !current.hasAPKParts() || current.URL!=s.origin+current.apkPath() {
+            w.Header().Set("Cache-Control","no-store")
+            write(w,200,appUpdateReply{})
+            return
+        }
+        if s.hostedAPK(current,current)=="" {
+            w.Header().Set("Cache-Control","no-store")
+            previous:=current.previousAPK(s.origin)
+            if previous==nil || compareAppVersion(version,previous.Version)>=0 || s.hostedAPK(*previous,current)=="" {
+                write(w,200,appUpdateReply{})
+                return
+            }
+            release=*previous
+        }
+    }
 	offer := appUpdateFor(version, release.Version, release.URL, s.domain)
 	if offer.Available && release.hasAPKParts() {
 		offer.SHA256 = release.APKSHA256
