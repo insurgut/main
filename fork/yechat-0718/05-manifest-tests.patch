@@ -1,5 +1,5 @@
 diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/AppManifestTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/AppManifestTest.kt
-index 2d54611..d1f7750 100644
+index 2d54611..1263dff 100644
 --- a/app/src/test/kotlin/dev/kyralabs/pingogram/AppManifestTest.kt
 +++ b/app/src/test/kotlin/dev/kyralabs/pingogram/AppManifestTest.kt
 @@ -79,6 +79,7 @@ class AppManifestTest {
@@ -18,3 +18,130 @@ index 2d54611..d1f7750 100644
                  Manifest.permission.FOREGROUND_SERVICE to "",
                  Manifest.permission.FOREGROUND_SERVICE_DATA_SYNC to "",
                  Manifest.permission.POST_PROMOTED_NOTIFICATIONS to "",
+@@ -278,7 +280,7 @@ class AppManifestTest {
+     }
+ 
+     @Test
+-    fun `Telegram links open in the main activity, without App Links verification`() {
++    fun `yechat links open in the main activity, verified HTTPS only`() {
+         val activity =
+             mergedManifest()
+                 .elements("activity")
+@@ -302,13 +304,12 @@ class AppManifestTest {
+         assertEquals("singleTask", activity.androidAttribute("launchMode"))
+         assertEquals(
+             setOf(
+-                Triple(browsable, setOf("tg"), emptySet()),
+-                Triple(browsable, setOf("https", "http"), setOf("t.me", "*.t.me", "telegram.me", "telegram.dog")),
++                Triple(browsable, setOf("yechat"), setOf("profile", "server", "invite")),
++                Triple(browsable, setOf("https"), setOf("ye-chat.ru")),
+             ),
+             filters.toSet(),
+         )
+-        // Said explicitly, as Lint asks of browsable http(s) filters that are not App Links.
+-        assertEquals(listOf("", "false"), views.map { it.androidAttribute("autoVerify") }.sorted())
++        assertEquals(listOf("", "true"), views.map { it.androidAttribute("autoVerify") }.sorted())
+     }
+ 
+     @Test
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/AppShortcutsTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/AppShortcutsTest.kt
+index 162d607..8720072 100644
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/AppShortcutsTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/AppShortcutsTest.kt
+@@ -28,12 +28,12 @@ class AppShortcutsTest {
+     private val shortcuts = context.resources.getXml(R.xml.shortcuts).shortcuts()
+ 
+     @Test
+-    fun `offers New chat, Search and Saved Messages as Telegram links`() {
++    fun `offers New chat, Search and Saved Messages as yechat links`() {
+         assertEquals(
+             mapOf(
+-                "new_chat" to "tg://new",
+-                "search" to "tg://chats/search",
+-                "saved_messages" to "tg://settings/saved-messages",
++                "new_chat" to "yechat://shortcut/new",
++                "search" to "yechat://shortcut/search",
++                "saved_messages" to "yechat://shortcut/saved",
+             ),
+             shortcuts.associate { it.id to it.intent.dataString },
+         )
+diff --git a/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/SaveNoticeTest.kt b/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/SaveNoticeTest.kt
+index 3e04938..b4f48c5 100644
+--- a/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/SaveNoticeTest.kt
++++ b/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/SaveNoticeTest.kt
+@@ -30,7 +30,7 @@ class SaveNoticeTest {
+     @Test
+     fun `a file that missed an unreachable folder says where it went`() {
+         assertEquals(
+-            "Couldn't reach Holiday; saved to Download/Pingogram",
++            "Couldn't reach Holiday; saved to Download/yeчат",
+             notice(SelectionEffect.Saved(1, unreachableFolder = "Holiday")),
+         )
+     }
+@@ -38,11 +38,11 @@ class SaveNoticeTest {
+     @Test
+     fun `several files that missed an unreachable folder say how many`() {
+         assertEquals(
+-            "Couldn't reach Holiday; 3 files saved to Download/Pingogram",
++            "Couldn't reach Holiday; 3 files saved to Download/yeчат",
+             notice(SelectionEffect.Saved(3, unreachableFolder = "Holiday")),
+         )
+         assertEquals(
+-            "Couldn't reach Holiday; 2 of 3 files saved to Download/Pingogram",
++            "Couldn't reach Holiday; 2 of 3 files saved to Download/yeчат",
+             notice(SelectionEffect.Saved(2, of = 3, unreachableFolder = "Holiday")),
+         )
+     }
+diff --git a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/EditProfileViewModel.kt b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/EditProfileViewModel.kt
+index d2d6137..59d8bc3 100644
+--- a/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/EditProfileViewModel.kt
++++ b/feature/settings/src/main/kotlin/dev/kyralabs/pingogram/feature/settings/ui/EditProfileViewModel.kt
+@@ -162,7 +162,7 @@ class EditProfileViewModel
+                     firstName = savedStateHandle[KEY_FIRST_NAME] ?: saved.firstName,
+                     lastName = savedStateHandle[KEY_LAST_NAME] ?: saved.lastName,
+                     username = savedStateHandle[KEY_USERNAME] ?: saved.username,
+-                    bio = saved.bio,
++                    bio = savedStateHandle[KEY_BIO] ?: saved.bio,
+                     birthdate =
+                         if (KEY_BIRTHDATE in savedStateHandle) {
+                             savedStateHandle.get<IntArray>(KEY_BIRTHDATE)?.toBirthdate()
+diff --git a/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/DownloadsGroupTest.kt b/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/DownloadsGroupTest.kt
+index d000801..70ac022 100644
+--- a/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/DownloadsGroupTest.kt
++++ b/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/DownloadsGroupTest.kt
+@@ -66,12 +66,12 @@ class DownloadsGroupTest {
+     fun `without a folder of the user's, the picker opens and the gallery switch waits for one`() {
+         setScreen(DownloadsFolder.Default)
+ 
+-        composeRule.onNodeWithText("Download/Pingogram").performScrollTo().performClick()
++        composeRule.onNodeWithText("Download/yeчат").performScrollTo().performClick()
+         composeRule.onNodeWithText("Choose a folder first").performScrollTo()
+         composeRule.onNodeWithText("Keep out of the gallery").assertIsNotEnabled()
+ 
+         assertEquals(1, picks)
+-        composeRule.onNodeWithText("Use Download/Pingogram").assertDoesNotExist()
++        composeRule.onNodeWithText("Use Download/yeчат").assertDoesNotExist()
+     }
+ 
+     @Test
+@@ -84,7 +84,7 @@ class DownloadsGroupTest {
+             .performScrollTo()
+             .assertIsEnabled()
+             .performClick()
+-        composeRule.onNodeWithText("Use Download/Pingogram").performScrollTo().performClick()
++        composeRule.onNodeWithText("Use Download/yeчат").performScrollTo().performClick()
+ 
+         assertEquals(
+             listOf(DownloadsFolderEvent.SetKeepsOutOfGallery(false), DownloadsFolderEvent.UseDefault),
+diff --git a/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/account/StepActionsTest.kt b/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/account/StepActionsTest.kt
+index 6cb4a8d..eaa169e 100644
+--- a/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/account/StepActionsTest.kt
++++ b/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/account/StepActionsTest.kt
+@@ -85,6 +85,6 @@ class StepActionsTest {
+     private companion object {
+         const val NEXT = "Next"
+         const val BACK = "Back"
+-        const val BUSY_PREFIX = "Waiting for Telegram"
++        const val BUSY_PREFIX = "Please wait"
+     }
+ }
