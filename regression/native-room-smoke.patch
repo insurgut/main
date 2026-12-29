@@ -1,0 +1,243 @@
+--- /dev/null
++++ b/app/src/androidTest/kotlin/dev/kyralabs/pingogram/navigation/NativeRoomSmokeTest.kt
+@@ -0,0 +1,132 @@
++package dev.kyralabs.pingogram.navigation
++
++import android.Manifest
++import android.app.NotificationManager
++import android.content.Context
++import android.content.Intent
++import android.media.AudioDeviceInfo
++import android.media.AudioManager
++import android.os.SystemClock
++import android.util.Log
++import androidx.test.ext.junit.runners.AndroidJUnit4
++import androidx.test.platform.app.InstrumentationRegistry
++import java.net.InetAddress
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import java.util.concurrent.atomic.AtomicBoolean
++import java.util.concurrent.atomic.AtomicInteger
++import java.util.concurrent.atomic.AtomicReference
++import kotlin.math.PI
++import kotlin.math.sin
++import okhttp3.Response
++import okhttp3.WebSocket
++import okhttp3.WebSocketListener
++import okhttp3.mockwebserver.MockResponse
++import okhttp3.mockwebserver.MockWebServer
++import okio.ByteString
++import okio.ByteString.Companion.toByteString
++import org.junit.Assert.*
++import org.junit.Test
++import org.junit.runner.RunWith
++
++@RunWith(AndroidJUnit4::class)
++class NativeRoomSmokeTest {
++    private val frames=AtomicInteger()
++    private val connections=AtomicInteger()
++    private val lastSocket=AtomicReference<WebSocket>()
++    private val stopped=AtomicBoolean(false)
++    private val error=AtomicReference<String?>()
++
++    private fun listener()=object:WebSocketListener(){
++        private val disconnected=AtomicBoolean(false)
++        override fun onOpen(webSocket:WebSocket,response:Response){
++            lastSocket.set(webSocket);connections.incrementAndGet()
++            webSocket.send("speak")
++            Thread({
++                var sequence=0L
++                while(!stopped.get()&&!disconnected.get()){
++                    val pcm=ByteBuffer.allocate(640).order(ByteOrder.LITTLE_ENDIAN)
++                    repeat(320){i->
++                        pcm.putShort((sin((sequence*320+i)*440.0/16000*2*PI)*2200).toInt().toShort())
++                    }
++                    if(!webSocket.send(pcm.array().toByteString()))break
++                    sequence++
++                    Thread.sleep(20)
++                }
++            },"isolated-room-tone").apply{isDaemon=true;start()}
++        }
++        override fun onMessage(webSocket:WebSocket,bytes:ByteString){
++            if(bytes.size!=640)error.set("unexpected PCM size ${bytes.size}")else frames.incrementAndGet()
++        }
++        override fun onClosing(webSocket:WebSocket,code:Int,reason:String){disconnected.set(true)}
++        override fun onClosed(webSocket:WebSocket,code:Int,reason:String){disconnected.set(true)}
++        override fun onFailure(webSocket:WebSocket,t:Throwable,response:Response?){disconnected.set(true)}
++    }
++
++    private fun until(label:String,millis:Long=15000,condition:()->Boolean){
++        val deadline=SystemClock.elapsedRealtime()+millis
++        while(SystemClock.elapsedRealtime()<deadline){
++            if(condition())return
++            error.get()?.let{throw AssertionError("$label: $it")}
++            Thread.sleep(100)
++        }
++        assertTrue("$label (frames=${frames.get()}, connections=${connections.get()}, error=${error.get()})",condition())
++    }
++    private fun notification(context:Context)=requireNotNull(context.getSystemService(NotificationManager::class.java))
++        .activeNotifications.firstOrNull{it.id==0x594352}?.notification
++
++    @Test fun roomAudioSurvivesBackgroundAndReconnectsMuted(){
++        val inst=InstrumentationRegistry.getInstrumentation()
++        val context=inst.targetContext
++        inst.uiAutomation.grantRuntimePermission(context.packageName,Manifest.permission.RECORD_AUDIO)
++        inst.uiAutomation.grantRuntimePermission(context.packageName,Manifest.permission.POST_NOTIFICATIONS)
++        val activity=inst.startActivitySync(Intent(context,NativeAudioSmokeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
++        inst.waitForIdleSync()
++        val manager=requireNotNull(context.getSystemService(AudioManager::class.java))
++        val priorMode=manager.mode
++        val server=MockWebServer()
++        repeat(5){server.enqueue(MockResponse().withWebSocketUpgrade(listener()))}
++        server.start(InetAddress.getByName("127.0.0.1"),0)
++        val endpoint=server.url("/native-smoke").newBuilder().host("127.0.0.1").build().toString()
++        var token=""
++        try{
++            inst.runOnMainSync{token=NativeRoomSmokeHarness.prepare(context,endpoint)}
++            until("room foreground and native playback"){NativeRoomSmokeHarness.status(token)=="speak"&&
++                NativeRoomSmokeHarness.audio(token)?.nativeSmokePlaybackRunning()==true&&notification(context)!=null}
++            val audio=requireNotNull(NativeRoomSmokeHarness.audio(token))
++            audio.availableAudioDevices().firstOrNull{it.type==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER}?.let{speaker->
++                var selected=false
++                inst.runOnMainSync{selected=NativeRoomSmokeHarness.select(token,speaker.id)}
++                assertTrue("speaker selected",selected)
++                until("speaker route"){audio.currentAudioDeviceId()==speaker.id}
++            }
++            var unmuteRequested=false
++            inst.runOnMainSync{unmuteRequested=NativeRoomSmokeHarness.microphone(token)}
++            assertTrue(unmuteRequested)
++            until("room microphone frames"){NativeRoomSmokeHarness.speaking(token)&&frames.get()>=20}
++            inst.uiAutomation.executeShellCommand("input keyevent KEYCODE_HOME").close()
++            until("activity backgrounded"){NativeAudioSmokeActivity.stopped}
++            val beforeHome=frames.get()
++            until("room background mic"){frames.get()>=beforeHome+30}
++            Log.i("YeChatNativeSmoke","room background microphone frames=${frames.get()-beforeHome}")
++            val priorConnection=connections.get()
++            assertTrue(requireNotNull(lastSocket.get()).close(1012,"synthetic room reconnect"))
++            until("room reconnect enters recovery"){NativeRoomSmokeHarness.status(token)=="reconnecting"}
++            until("room reconnected with native playback",25000){connections.get()>priorConnection&&NativeRoomSmokeHarness.status(token)=="speak"&&
++                NativeRoomSmokeHarness.audio(token)?.nativeSmokePlaybackRunning()==true}
++            assertFalse("microphone should not turn on again automatically",NativeRoomSmokeHarness.speaking(token))
++            val mutedCount=frames.get()
++            Thread.sleep(1200)
++            assertEquals("reconnected room must not transmit mic without opt-in",mutedCount,frames.get())
++            val leave=requireNotNull(notification(context)).actions.first{it.title.toString()=="Отключиться"}
++            leave.actionIntent.send()
++            until("room notification stopped"){NativeRoomSmokeHarness.status(token)==null&&notification(context)==null}
++            until("room audio mode restored"){manager.mode==priorMode}
++            Log.i("YeChatNativeSmoke","PASS room frames=${frames.get()} connections=${connections.get()} reconnect-muted=true")
++        }finally{
++            stopped.set(true)
++            inst.runOnMainSync{if(token.isNotBlank())NativeRoomSmokeHarness.stop(token);activity.finish()}
++            server.shutdown()
++        }
++    }
++}
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceSession.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceSession.kt
+@@ -65,6 +65,28 @@
+     private val retryBudget=CommunityRoomRetryBudget()
+     private var preferredDeviceId:Int?=null
+     private var ready=false
++    private var nativeSmokeOpening:(suspend(Context,Long,Long)->CommunityAudio)?=null
++
++    fun prepareNativeRoomSmoke(app:Context,opening:suspend(Context,Long,Long)->CommunityAudio):String{
++        stop()
++        val application=app.applicationContext
++        val token=UUID.randomUUID().toString()
++        context=application
++        relay=null
++        nativeSmokeOpening=opening
++        ready=false
++        mutable.value=CommunityVoiceSnapshot(token,321,42,"Изолированный тест канала")
++        ContextCompat.startForegroundService(application,CommunityVoiceForegroundService.intent(application,token))
++        job=scope.launch{
++            try{
++                withTimeout(12_000){while(isCurrent(token)&&!ready)delay(40)}
++                if(isCurrent(token))openAndBind(token,null,application,321,42)
++            }catch(cancelled:CancellationException){
++                if(cancelled is TimeoutCancellationException)fail(token,"Тест не успел подключиться.") else throw cancelled
++            }catch(_:Exception){fail(token,"Тест не смог подключиться.")}
++        }
++        return token
++    }
+ 
+     fun start(app:Context,api:MainRelayClient,server:Long,topic:Long,title:String):Boolean {
+         if(YeChatCallSession.state.value?.ended==false)return false
+@@ -96,8 +118,8 @@
+         return true
+     }
+ 
+-    private suspend fun openAndBind(token:String,api:MainRelayClient,application:Context,server:Long,topic:Long){
+-        val audio=api.communityAudio(application,server,topic)
++    private suspend fun openAndBind(token:String,api:MainRelayClient?,application:Context,server:Long,topic:Long){
++        val audio=nativeSmokeOpening?.invoke(application,server,topic)?:requireNotNull(api).communityAudio(application,server,topic)
+         if(!isCurrent(token)){audio.close();return}
+         update(token){it.copy(audio=audio)}
+         try{
+@@ -137,7 +159,8 @@
+         val room=mutable.value?:return
+         if(!isCurrent(token)||room.audio!==audio)return
+         val application=context?:return fail(token,"Голосовой канал отключился.")
+-        val api=relay?:return fail(token,"Голосовой канал отключился.")
++        val api=relay
++        if(api==null&&nativeSmokeOpening==null)return fail(token,"Голосовой канал отключился.")
+         update(token){it.copy(audio=null,status="reconnecting",speaking=false,microphoneError=null)}
+         audio.close()
+         statusJob?.cancel();statusJob=null
+@@ -228,6 +251,7 @@
+         if(wasReady)context?.let{it.stopService(CommunityVoiceForegroundService.intent(it,old.token))}
+         context=null
+         relay=null
++        nativeSmokeOpening=null
+     }
+ }
+ 
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/NativeRoomSmokeHarness.kt
+@@ -0,0 +1,17 @@
++package dev.kyralabs.pingogram.navigation
++
++import android.content.Context
++import dev.kyralabs.pingogram.core.tdlib.main.CommunityAudio
++import dev.kyralabs.pingogram.core.tdlib.main.nativeSmokeRoomAudio
++
++object NativeRoomSmokeHarness{
++    fun prepare(context:Context,endpoint:String):String =
++        CommunityVoiceSession.prepareNativeRoomSmoke(context){app,_,_->nativeSmokeRoomAudio(app,endpoint)}
++    fun status(token:String):String?=CommunityVoiceSession.state.value?.takeIf{it.token==token}?.status
++    fun audio(token:String):CommunityAudio?=CommunityVoiceSession.state.value?.takeIf{it.token==token}?.audio
++    fun speaking(token:String):Boolean=CommunityVoiceSession.state.value?.takeIf{it.token==token}?.speaking==true
++    fun failure(token:String):String?=CommunityVoiceSession.state.value?.takeIf{it.token==token}?.failure
++    fun microphone(token:String):Boolean=CommunityVoiceSession.requestMicrophone(token)
++    fun select(token:String,id:Int):Boolean=CommunityVoiceSession.selectDevice(token,id)
++    fun stop(token:String){CommunityVoiceSession.stop(token)}
++}
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt
+@@ -49,6 +49,8 @@
+     @Volatile private var player:AudioTrack?=null
+     private var recording:Job?=null
+ 
++    fun nativeSmokePlaybackRunning():Boolean=runCatching{player?.let{it.playState==AudioTrack.PLAYSTATE_PLAYING&&it.playbackHeadPosition!=0}==true}.getOrDefault(false)
++
+     fun availableAudioDevices():List<YeChatAudioRouteOption> = route.availableDevices()
+     fun currentAudioDeviceId():Int? = route.currentDeviceId()
+     fun selectAudioDevice(id:Int):Boolean = route.selectDevice(id).also{if(it)echoGuard.reset()}
+@@ -56,7 +58,7 @@
+     fun start(){
+         if(closed.get()||!started.compareAndSet(false,true))return
+         try{
+-            check(endpoint.startsWith("https://"))
++            check(endpoint.startsWith("https://")||endpoint.startsWith("http://127.0.0.1:"))
+             route.start()
+             val req=Request.Builder().url(endpoint).header("Authorization","Bearer $token").build()
+             socket=YeChatProxyRuntime.websocket(roomClient,req,object:WebSocketListener(){
+@@ -245,3 +247,7 @@
+         route.close()
+     }
+ }
++
++
++fun nativeSmokeRoomAudio(context:Context,endpoint:String):CommunityAudio =
++    CommunityAudio(context,endpoint,"isolated-test-only")

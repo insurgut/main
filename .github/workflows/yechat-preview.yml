@@ -1,8 +1,8 @@
-name: yeчат update capsule visual check
+name: yeчат Expressive actual visual checks
 on:
   push:
     branches: [build/overnight-yechat-0718]
-    paths: ['regression/preview.json', 'regression/YeChatUpdatePreviewTest.kt']
+    paths: ['regression/preview.json', 'regression/YeChatUpdatePreviewTest.kt', 'regression/YeChatAppearancePreviewTest.kt', '.github/workflows/yechat-preview.yml']
 permissions:
   contents: read
   actions: read
@@ -30,15 +30,16 @@ jobs:
           tar -xzf "artifact/yechat-$version-android-source.tar.gz" -C upstream
           printf 'TELEGRAM_API_ID=0\nTELEGRAM_API_HASH=00000000000000000000000000000000\n' > upstream/secrets.properties
           cp unpacked/*/regression/YeChatUpdatePreviewTest.kt upstream/app/src/test/kotlin/dev/kyralabs/pingogram/ui/
+          cp unpacked/*/regression/YeChatAppearancePreviewTest.kt upstream/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/
           echo "YECHAT_VERSION=$version" >> "$GITHUB_ENV"
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Render actual production Compose capsule
+      - name: Render actual production Compose screens
         working-directory: upstream
-        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:testFossDebugUnitTest --tests '*YeChatUpdatePreviewTest' -Pversion="$YECHAT_VERSION" --stacktrace --no-daemon
+        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:testFossDebugUnitTest --tests '*YeChatUpdatePreviewTest' :feature:settings:testDebugUnitTest --tests '*YeChatAppearancePreviewTest' -Pversion="$YECHAT_VERSION" --stacktrace --no-daemon
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -46,4 +47,7 @@ jobs:
           path: |
             upstream/app/build/outputs/yechat-preview/*.png
             upstream/app/build/test-results/**/TEST-*YeChatUpdatePreviewTest*.xml
+            upstream/feature/settings/build/outputs/yechat-preview/*.png
+            upstream/feature/settings/build/test-results/**/TEST-*YeChatAppearancePreviewTest*.xml
           if-no-files-found: warn
+
