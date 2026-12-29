@@ -114,6 +114,29 @@ func TestHostedAPKRangeAndBannerBeforeVerification(t *testing.T) {
 		recorder.Header().Get("Content-Type") != "application/vnd.android.package-archive" {
 		t.Fatalf("range response: %d %q", recorder.Code, recorder.Body.String())
 	}
+	latest := httptest.NewRequest(http.MethodHead, f.s.origin+"/downloads/latest.apk", nil)
+	recorder = httptest.NewRecorder()
+	f.s.routes().ServeHTTP(recorder, latest)
+	if recorder.Code != http.StatusOK || recorder.Body.Len() != 0 ||
+		recorder.Header().Get("Content-Disposition") != `attachment; filename="`+r.apkName()+`"` ||
+		recorder.Header().Get("Cache-Control") != "no-cache, must-revalidate" ||
+		recorder.Header().Get("ETag") != `"`+r.APKSHA256+`"` {
+		t.Fatalf("latest alias: %d %v", recorder.Code, recorder.Header())
+	}
+	latest = httptest.NewRequest(http.MethodGet, f.s.origin+"/downloads/latest.apk", nil)
+	latest.Header.Set("Range", "bytes=0-4")
+	latest.Header.Set("If-Range", `"`+r.APKSHA256+`"`)
+	recorder = httptest.NewRecorder()
+	f.s.routes().ServeHTTP(recorder, latest)
+	if recorder.Code != http.StatusPartialContent || recorder.Body.String() != "first" {
+		t.Fatalf("latest range: %d %q", recorder.Code, recorder.Body.String())
+	}
+	latest.Header.Set("If-Range", `"old-version"`)
+	recorder = httptest.NewRecorder()
+	f.s.routes().ServeHTTP(recorder, latest)
+	if recorder.Code != http.StatusOK || int64(recorder.Body.Len()) != r.APKSize {
+		t.Fatalf("latest changed: %d %q", recorder.Code, recorder.Body.String())
+	}
 	bad := httptest.NewRequest(http.MethodGet, f.s.origin+"/downloads/other.apk", nil)
 	recorder = httptest.NewRecorder()
 	f.s.routes().ServeHTTP(recorder, bad)

@@ -254,13 +254,15 @@ func (s *service) apkDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	release := configuredClientRelease()
-	if !release.hasAPKParts() || r.URL.Path != release.apkPath() {
+	latest := r.URL.Path == "/downloads/latest.apk"
+	if !release.hasAPKParts() || (!latest && r.URL.Path != release.apkPath()) {
 		reject(w, 404, "download_not_found")
 		return
 	}
 	path := s.hostedAPK(release)
 	if path == "" {
 		w.Header().Set("Retry-After", "15")
+		w.Header().Set("Cache-Control", "no-store")
 		reject(w, 503, "download_preparing")
 		return
 	}
@@ -292,6 +294,10 @@ func (s *service) apkDownload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/vnd.android.package-archive")
 	w.Header().Set("Content-Disposition", `attachment; filename="`+release.apkName()+`"`)
 	w.Header().Set("ETag", `"`+release.APKSHA256+`"`)
-	w.Header().Set("Cache-Control", "public, max-age=3600")
+	if latest {
+		w.Header().Set("Cache-Control", "no-cache, must-revalidate")
+	} else {
+		w.Header().Set("Cache-Control", "public, max-age=3600")
+	}
 	http.ServeContent(w, r, release.apkName(), info.ModTime(), f)
 }
