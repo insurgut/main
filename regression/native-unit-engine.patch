@@ -9,3 +9,58 @@
      testImplementation(projects.core.testing)
      testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
      testImplementation("org.json:json:20250107")
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainSyncEvents.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainSyncEvents.kt
+@@ -14,7 +14,10 @@
+ import okhttp3.WebSocketListener
+ 
+ /** The socket carries only sync hints. The authenticated HTTPS cursor remains authoritative. */
+-internal class MainSyncEvents(private val endpoint: String = server + MainRoutes.path("/v1/events")) {
++internal class MainSyncEvents(
++    private val endpoint:String=server+MainRoutes.path("/v1/events"),
++    private val openSocket:(OkHttpClient,Request,WebSocketListener)->WebSocket=YeChatProxyRuntime::websocket,
++) {
+     suspend fun listen(token: String, setReady: (Boolean) -> Unit, wake: () -> Unit) {
+         val request = Request.Builder()
+             .url(endpoint)
+@@ -40,7 +43,7 @@
+             fun finish() {
+                 if (finished.compareAndSet(false, true) && done.isActive) done.resume(opened.get())
+             }
+-            val socket = try { YeChatProxyRuntime.websocket(socketClient, request, object : WebSocketListener() {
++            val socket = try { openSocket(socketClient, request, object : WebSocketListener() {
+                 override fun onOpen(webSocket: WebSocket, response: Response) {
+                     if (!done.isActive) {
+                         webSocket.cancel()
+--- a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/MainSyncEventsTest.kt
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/MainSyncEventsTest.kt
+@@ -15,6 +15,7 @@
+ import okhttp3.mockwebserver.MockWebServer
+ import org.junit.Assert.assertEquals
+ import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertThrows
+ import org.junit.Test
+ 
+ class MainSyncEventsTest {
+@@ -31,7 +32,7 @@
+             runBlocking {
+                 val signals = Channel<Unit>(Channel.UNLIMITED)
+                 val count = AtomicInteger()
+-                val socket = MainSyncEvents(server.url("/v1/b20c").toString())
++                val socket = MainSyncEvents(server.url("/v1/b20c").toString()){client,request,listener->client.newWebSocket(request,listener)}
+                 val listener = launch {
+                     socket.listen("fixture-token", setReady = {}, wake = {
+                         count.incrementAndGet()
+@@ -54,4 +55,12 @@
+             }
+         }
+     }
++    @Test
++    fun productionTransportStillRejectsLoopback(){
++        assertThrows(IllegalArgumentException::class.java){
++            runBlocking{
++                MainSyncEvents("http://127.0.0.1:12345/v1/b20c").listen("fixture-token",{}, {})
++            }
++        }
++    }
+ }
