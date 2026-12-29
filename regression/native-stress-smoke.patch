@@ -1,0 +1,143 @@
+--- a/app/src/androidTest/kotlin/dev/kyralabs/pingogram/navigation/NativeAudioSmokeTest.kt
++++ b/app/src/androidTest/kotlin/dev/kyralabs/pingogram/navigation/NativeAudioSmokeTest.kt
+@@ -49,6 +49,9 @@
+     private val measureMute=AtomicBoolean(false)
+     private val lastSocket=AtomicReference<WebSocket>()
+     private val error=AtomicReference<String?>()
++    private val jitter=AtomicBoolean(false)
++    private val dropped=AtomicInteger()
++    private val bursts=AtomicInteger()
+ 
+     private fun crypt(key:ByteArray,sequence:Long,mode:Int,bytes:ByteArray):ByteArray {
+         val nonce=ByteBuffer.allocate(12).putInt(0).putLong(sequence).array()
+@@ -67,6 +70,7 @@
+         return ByteBuffer.allocate(664).putLong(sequence).put(payload).array()
+     }
+     private fun serverListener()=object:WebSocketListener(){
++        private val delayed=ArrayList<ByteString>()
+         override fun onOpen(webSocket:WebSocket,response:Response){
+             lastSocket.set(webSocket);connections.incrementAndGet()
+         }
+@@ -82,7 +86,20 @@
+                     mutedFrames.incrementAndGet()
+                     if(pcm.any{it!=0.toByte()})nonzeroMuted.incrementAndGet()
+                 }
+-                webSocket.send(tone(outgoing.incrementAndGet()).toByteString())
++                val next=outgoing.incrementAndGet()
++                if(jitter.get()){
++                    if(next%7L==0L)dropped.incrementAndGet()
++                    else delayed.add(tone(next).toByteString())
++                    if(next%6L==0L){
++                        delayed.forEach{webSocket.send(it)}
++                        delayed.clear()
++                        bursts.incrementAndGet()
++                    }
++                }else{
++                    delayed.forEach{webSocket.send(it)}
++                    delayed.clear()
++                    webSocket.send(tone(next).toByteString())
++                }
+             }catch(problem:Exception){error.set(problem.toString())}
+         }
+     }
+@@ -156,6 +173,21 @@
+             until("foreground service carries real microphone capture in background"){frames.get()>=beforeHome+30}
+             assertTrue(NativeAudioSmokeHarness.active(id))
+             Log.i("YeChatNativeSmoke","background capture verified, frames=${frames.get()-beforeHome}")
++            val stableConnection=connections.get()
++            val jitterStart=SystemClock.elapsedRealtime()
++            val beforeJitter=frames.get()
++            jitter.set(true)
++            until("capture continues across dropped and burst-delivered encrypted frames",15000){
++                frames.get()>=beforeJitter+180&&dropped.get()>=20&&bursts.get()>=25
++            }
++            until("real output still renders current audio under jitter"){
++                engine.nativeStressRenderedAt()>jitterStart&&SystemClock.elapsedRealtime()-engine.nativeStressRenderedAt()<1000L
++            }
++            assertEquals("mild network jitter must not cause a reconnect",stableConnection,connections.get())
++            assertNull("native playback failure under jitter",engine.failureReason)
++            assertTrue("speaker queue is bounded",engine.nativeStressQueueSize()<=5)
++            Log.i("YeChatNativeSmoke","PASS personal-jitter frames=${frames.get()-beforeJitter} dropped=${dropped.get()} bursts=${bursts.get()}")
++            jitter.set(false)
+             val oldConnection=connections.get()
+             assertTrue("fixture could not close socket",requireNotNull(lastSocket.get()).close(1012,"synthetic reconnect"))
+             until("websocket reconnected",25000){connections.get()>oldConnection}
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
+@@ -61,6 +61,8 @@
+     private data class RenderStamp(val socket: WebSocket, val receivedAt: Long)
+     private val speakerQueue = ArrayBlockingQueue<InboundAudio>(5)
+     private val audioWorkersStarted = AtomicBoolean()
++    fun nativeStressRenderedAt():Long=renderedAudio?.receivedAt?:-1L
++    fun nativeStressQueueSize():Int=speakerQueue.size
+     // Media sockets may rotate. Both AES-GCM frame trackers above and the workers survive the rotation.
+     @Volatile private var activeSocket: WebSocket? = null
+     private val socketMeters = java.util.concurrent.ConcurrentHashMap<WebSocket, UsageStreamMeter>()
+--- a/app/src/androidTest/kotlin/dev/kyralabs/pingogram/navigation/NativeRoomSmokeTest.kt
++++ b/app/src/androidTest/kotlin/dev/kyralabs/pingogram/navigation/NativeRoomSmokeTest.kt
+@@ -36,6 +36,9 @@
+     private val lastSocket=AtomicReference<WebSocket>()
+     private val stopped=AtomicBoolean(false)
+     private val error=AtomicReference<String?>()
++    private val jitter=AtomicBoolean(false)
++    private val dropped=AtomicInteger()
++    private val bursts=AtomicInteger()
+ 
+     private fun listener()=object:WebSocketListener(){
+         private val disconnected=AtomicBoolean(false)
+@@ -44,13 +47,26 @@
+             webSocket.send("speak")
+             Thread({
+                 var sequence=0L
++                val delayed=ArrayList<ByteString>()
+                 while(!stopped.get()&&!disconnected.get()){
+                     val pcm=ByteBuffer.allocate(640).order(ByteOrder.LITTLE_ENDIAN)
+                     repeat(320){i->
+                         pcm.putShort((sin((sequence*320+i)*440.0/16000*2*PI)*2200).toInt().toShort())
+                     }
+-                    if(!webSocket.send(pcm.array().toByteString()))break
+                     sequence++
++                    if(jitter.get()){
++                        if(sequence%7L==0L)dropped.incrementAndGet()
++                        else delayed.add(pcm.array().toByteString())
++                        if(sequence%6L==0L){
++                            if(delayed.any{!webSocket.send(it)})break
++                            delayed.clear()
++                            bursts.incrementAndGet()
++                        }
++                    }else{
++                        if(delayed.any{!webSocket.send(it)})break
++                        delayed.clear()
++                        if(!webSocket.send(pcm.array().toByteString()))break
++                    }
+                     Thread.sleep(20)
+                 }
+             },"isolated-room-tone").apply{isDaemon=true;start()}
+@@ -109,6 +125,16 @@
+             val beforeHome=frames.get()
+             until("room background mic"){frames.get()>=beforeHome+30}
+             Log.i("YeChatNativeSmoke","room background microphone frames=${frames.get()-beforeHome}")
++            val stableConnection=connections.get()
++            val beforeJitter=frames.get()
++            val beforeHead=audio.nativeStressPlaybackHead()
++            jitter.set(true)
++            until("room capture survives burst delivery and gaps",20000){frames.get()>=beforeJitter+180&&dropped.get()>=20&&bursts.get()>=25}
++            until("native room AudioTrack advances under jitter"){audio.nativeStressPlaybackHead()>beforeHead}
++            assertEquals("mild jitter must not cause room reconnect",stableConnection,connections.get())
++            assertTrue("room playback queue remains bounded",audio.nativeStressQueueSize()<=5)
++            Log.i("YeChatNativeSmoke","PASS room-jitter frames=${frames.get()-beforeJitter} dropped=${dropped.get()} bursts=${bursts.get()}")
++            jitter.set(false)
+             val priorConnection=connections.get()
+             assertTrue(requireNotNull(lastSocket.get()).close(1012,"synthetic room reconnect"))
+             until("room reconnect enters recovery"){NativeRoomSmokeHarness.status(token)=="reconnecting"}
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt
+@@ -50,6 +50,8 @@
+     private var recording:Job?=null
+ 
+     fun nativeSmokePlaybackRunning():Boolean=runCatching{player?.let{it.playState==AudioTrack.PLAYSTATE_PLAYING&&it.playbackHeadPosition!=0}==true}.getOrDefault(false)
++    fun nativeStressPlaybackHead():Int=runCatching{player?.playbackHeadPosition?:0}.getOrDefault(0)
++    fun nativeStressQueueSize():Int=frames.size
+ 
+     fun availableAudioDevices():List<YeChatAudioRouteOption> = route.availableDevices()
+     fun currentAudioDeviceId():Int? = route.currentDeviceId()
