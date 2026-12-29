@@ -382,9 +382,9 @@ diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/RoleWorkshop.
 +                        val picked=color==hex
 +                        val swatch=tint(color)
 +                        IconButton(onClick={hex=color;editField=""},enabled=!h.busy,
-+                            modifier=Modifier.semantics{selected=picked;contentDescription="Цвет $color"}) {
++                            modifier=Modifier.semantics{this.selected=picked;contentDescription="Цвет $color"}) {
 +                            Box(Modifier.size(36.dp).background(swatch,if(picked)MaterialTheme.shapes.medium else CircleShape),contentAlignment=Alignment.Center){
-+                                if(picked)Icon(painterResource(UiR.drawable.ic_check),null,Modifier.size(20.dp),tint=if(swatch.luminance()>.35f)Color.Black else Color.White)
++                                if(picked)Icon(painterResource(UiR.drawable.ic_check),null,Modifier.size(20.dp),tint=if(swatch.luminance()>.179f)Color.Black else Color.White)
                              }
                          }
                      }
