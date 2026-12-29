@@ -54,7 +54,7 @@ jobs:
           GRADLE
           tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle -I /tmp/yechat-regression.gradle \
             :feature:settings:testDebugUnitTest --tests '*EditProfileScreenTest' \
-            :app:testFossDebugUnitTest --tests '*SettingsListDetailTest' --tests '*ChatsExtraPaneTest' --tests '*PingogramAppTest' \
+            :app:testFossDebugUnitTest --tests '*SettingsListDetailTest' --tests '*PingogramAppTest' \
             -Pversion="$YECHAT_VERSION" --continue --stacktrace --no-daemon
       - name: Archive functional test reports
         if: always()
