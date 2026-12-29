@@ -330,11 +330,20 @@ func (s *service) hostedAPK(r, current clientReleaseManifest) string {
 	return s.apkCache.request(filepath.Join(filepath.Dir(s.files), "apk-cache"), r, retained)
 }
 
-func (s *service) prewarmClientAPK() {
-    current:=configuredClientRelease()
-    if current.hasAPKParts() && current.URL==s.origin+current.apkPath() {
-        s.hostedAPK(current,current)
+func prewarmReleaseAPKs(current clientReleaseManifest, origin string, request func(clientReleaseManifest, clientReleaseManifest) string) {
+    if !current.hasAPKParts() || current.URL != origin+current.apkPath() {
+        return
     }
+    // Queue both retained links before serving requests. Each cache entry verifies its own digest;
+    // request() already caps concurrent preparation at two and does not block server startup.
+    if previous := current.previousAPK(origin); previous != nil {
+        request(*previous, current)
+    }
+    request(current, current)
+}
+
+func (s *service) prewarmClientAPK() {
+    prewarmReleaseAPKs(configuredClientRelease(), s.origin, s.hostedAPK)
 }
 
 func (s *service) apkDownload(w http.ResponseWriter, r *http.Request) {

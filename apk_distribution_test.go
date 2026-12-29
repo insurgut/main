@@ -260,3 +260,34 @@ func TestAPKUpdateOffersVerifiedPreviousWhileLatestPrepares(t *testing.T) {
     f.request("GET","/v1/app-update?version=0.7.22","",nil,200,&offer)
     if offer.Available{t.Fatal("offered same version while latest prepares")}
 }
+
+func TestAPKPrewarmQueuesBothRetainedLinks(t *testing.T) {
+    origin := "https://ye-chat.ru"
+    current, _, _ := testAPKDistribution()
+    current.URL = origin + current.apkPath()
+    previous := current
+    previous.Version = "0.7.22"
+    previous.URL = origin + previous.apkPath()
+    previous.APKSHA256 = testAPKDigest([]byte("different verified earlier APK"))
+    current.Previous = &previous
+    var seen []string
+    request := func(r, retained clientReleaseManifest) string {
+        if retained.Version != current.Version || retained.previousAPK(origin) == nil {
+            t.Fatal("prewarm lost retained manifest")
+        }
+        seen = append(seen, r.Version)
+        return ""
+    }
+    prewarmReleaseAPKs(current, origin, request)
+    if strings.Join(seen, ",") != "0.7.22,0.7.23" {
+        t.Fatalf("both retained versions must prewarm: %v", seen)
+    }
+    seen = nil
+    previous.URL = "https://untrusted.invalid/previous.apk"
+    prewarmReleaseAPKs(current, origin, func(r, _ clientReleaseManifest) string { seen = append(seen, r.Version); return "" })
+    if strings.Join(seen, ",") != "0.7.23" {
+        t.Fatalf("invalid previous must not prewarm: %v", seen)
+    }
+    current.URL = "https://untrusted.invalid/latest.apk"
+    prewarmReleaseAPKs(current, origin, func(_, _ clientReleaseManifest) string { t.Fatal("invalid current prewarmed"); return "" })
+}
