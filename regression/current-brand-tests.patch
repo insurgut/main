@@ -1,0 +1,92 @@
+--- a/core/data/src/test/kotlin/dev/kyralabs/pingogram/core/data/diagnostics/AndroidDiagnosticsRepositoryTest.kt
++++ b/core/data/src/test/kotlin/dev/kyralabs/pingogram/core/data/diagnostics/AndroidDiagnosticsRepositoryTest.kt
+@@ -38,7 +38,7 @@
+         runTest(dispatcher) {
+             val report = repository().report()
+ 
+-            assertEquals("Pingogram 0.5.0 (5000002), gms, release", report.app)
++            assertEquals("yeчат 0.5.0 (5000002), gms, release", report.app)
+             assertEquals("Example Phone 9, Android 16 (API 36), arm64-v8a", report.device)
+             assertEquals(42L, report.generatedAtMillis)
+             assertNull(report.crash)
+--- a/core/ui/src/test/kotlin/dev/kyralabs/pingogram/core/ui/text/MessagePreviewTest.kt
++++ b/core/ui/src/test/kotlin/dev/kyralabs/pingogram/core/ui/text/MessagePreviewTest.kt
+@@ -238,7 +238,7 @@
+             service(ServiceAction.TitleChanged("Club")),
+         )
+         assertEquals("You removed the photo", service(ServiceAction.PhotoDeleted, MessageSender.User(ME), true))
+-        assertEquals("\u2068Alice\u2069 joined Telegram", service(ServiceAction.ContactRegistered))
++        assertEquals("\u2068Alice\u2069 joined yeчат", service(ServiceAction.ContactRegistered))
+     }
+ 
+     @Test
+--- a/feature/auth/src/test/kotlin/dev/kyralabs/pingogram/feature/auth/ui/WelcomeLinksTest.kt
++++ b/feature/auth/src/test/kotlin/dev/kyralabs/pingogram/feature/auth/ui/WelcomeLinksTest.kt
+@@ -2,7 +2,7 @@
+ 
+ import androidx.activity.ComponentActivity
+ import androidx.compose.ui.test.assertHasClickAction
+-import androidx.compose.ui.test.hasContentDescription
++import androidx.compose.ui.test.hasText
+ import androidx.compose.ui.test.isHeading
+ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+ import androidx.compose.ui.test.onNodeWithContentDescription
+@@ -41,7 +41,7 @@
+             }
+         }
+ 
+-        listOf("Terms of Service", "Privacy Policy", "Pingogram's privacy policy").forEach { name ->
++        listOf("Terms of Service", "Privacy Policy", "yeчат's privacy policy").forEach { name ->
+             val link = composeRule.onNodeWithText(name).assertHasClickAction()
+             // The touch target, which Compose widens to 48 dp around the 40 dp button, as assertAccessible reads it.
+             val target =
+@@ -79,14 +79,14 @@
+     }
+ 
+     @Test
+-    fun `the wordmark is the screen's heading, Pingogram`() {
++    fun `the wordmark is the screen's heading, yeчат`() {
+         composeRule.setContent {
+             ScreenshotTheme(ScreenshotVariant.Light) {
+                 AuthScreen(state = AuthPreviewData.all.getValue("welcome"), onEvent = { events += it })
+             }
+         }
+ 
+-        composeRule.onNode(hasContentDescription("Pingogram") and isHeading()).assertExists()
++        composeRule.onNode(hasText("yeчат") and isHeading()).assertExists()
+     }
+ 
+     private companion object {
+--- a/feature/feedback/src/test/kotlin/dev/kyralabs/pingogram/feature/feedback/FeedbackReportTest.kt
++++ b/feature/feedback/src/test/kotlin/dev/kyralabs/pingogram/feature/feedback/FeedbackReportTest.kt
+@@ -16,7 +16,7 @@
+     fun `holds the build, the device, the description, the crash and the log`() {
+         val text = report.toText("  It froze  ")
+ 
+-        assertTrue(text.startsWith("Pingogram feedback report\nMade: 2026-10-22T"))
++        assertTrue(text.startsWith("yeчат feedback report\nMade: 2026-10-22T"))
+         assertTrue(text.contains("App: Pingogram 0.5.0 (5000002), gms, release"))
+         assertTrue(text.contains("Device: Example Phone 9, Android 16 (API 36), arm64-v8a"))
+         assertTrue(text.contains("What happened:\nIt froze\n"))
+--- a/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/TranslationScreenTest.kt
++++ b/feature/chat/src/test/kotlin/dev/kyralabs/pingogram/feature/chat/ui/TranslationScreenTest.kt
+@@ -113,7 +113,7 @@
+     fun `once on, the bar offers the original`() {
+         setScreen(TranslationPreviewData.translated)
+ 
+-        composeRule.onNodeWithText("Messages translated by Telegram").assertIsDisplayed()
++        composeRule.onNodeWithText("Translated").assertIsDisplayed()
+         composeRule.onNodeWithText("Show original").performClick()
+         composeRule.waitForIdle()
+ 
+--- a/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/ActiveSessionsScreenTest.kt
++++ b/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/ActiveSessionsScreenTest.kt
+@@ -146,7 +146,7 @@
+         // First-strong isolates around the name and around the sentence: the name keeps its right-to-left order
+         // without pulling "will be logged out" before it.
+         composeRule
+-            .onNodeWithText("\u2068\u2068הטלפון של שרה\u2069 will be logged out of your Telegram account.\u2069")
++            .onNodeWithText("\u2068\u2068הטלפון של שרה\u2069 will be signed out of your account.\u2069")
+             .assertExists()
+     }
+ 

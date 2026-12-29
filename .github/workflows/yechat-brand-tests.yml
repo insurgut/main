@@ -1,0 +1,52 @@
+name: yeчат current branding and bidirectional text assertions
+on:
+  push:
+    branches: [build/overnight-yechat-0718]
+    paths: ['regression/brand-tests.json', 'regression/current-brand-tests.patch', '.github/workflows/yechat-brand-tests.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - name: Fetch exact regression descriptor and verified source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/zipball/${{ github.sha }}" -o descriptor.zip
+          mkdir unpacked artifact upstream
+          unzip -q descriptor.zip -d unpacked
+          cp unpacked/*/regression/brand-tests.json descriptor.json
+          version="$(jq -er .version descriptor.json)"
+          run="$(jq -er .run_id descriptor.json)"
+          commit="$(jq -er .commit descriptor.json)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$run" =~ ^[0-9]+$ ]]
+          gh run view "$run" --repo "$GITHUB_REPOSITORY" --json conclusion,headSha > run.json
+          jq -e --arg sha "$commit" '.conclusion=="success" and .headSha==$sha' run.json >/dev/null
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "yechat-$version-android-source" --dir artifact
+          tar -xzf "artifact/yechat-$version-android-source.tar.gz" -C upstream
+          fixture="$(find "$PWD/unpacked" -path '*/regression/current-brand-tests.patch' -type f)"
+          (cd upstream && git apply --check "$fixture" && git apply "$fixture")
+          printf 'TELEGRAM_API_ID=0\nTELEGRAM_API_HASH=00000000000000000000000000000000\n' > upstream/secrets.properties
+          echo "YECHAT_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Verify current product labels while preserving behavior and bidi assertions
+        working-directory: upstream
+        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :core:data:testDebugUnitTest --tests '*AndroidDiagnosticsRepositoryTest' :core:ui:testDebugUnitTest --tests '*MessagePreviewTest' :feature:auth:testDebugUnitTest --tests '*WelcomeLinksTest' :feature:feedback:testDebugUnitTest --tests '*FeedbackReportTest' :feature:chat:testDebugUnitTest --tests '*TranslationScreenTest' :feature:settings:testDebugUnitTest --tests '*ActiveSessionsScreenTest' -Pversion="$YECHAT_VERSION" --stacktrace --no-daemon
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: yechat-current-brand-evidence
+          path: upstream/**/build/test-results/**/*.xml
+          if-no-files-found: warn
+
+
