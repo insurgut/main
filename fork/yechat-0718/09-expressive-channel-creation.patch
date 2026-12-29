@@ -1,0 +1,225 @@
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt
+@@ -159,9 +159,16 @@
+ @Composable
+ internal fun ServerNameRow(
+     name: String, onChange: (String) -> Unit, busy: Boolean, photoLoading: Boolean, submit: () -> Unit,
++) = YeChatCreationRow(name,onChange,"Название сервера","Продолжить",busy=busy,blocked=photoLoading,submit=submit)
++
++@OptIn(ExperimentalMaterial3ExpressiveApi::class)
++@Composable
++internal fun YeChatCreationRow(
++    name:String,onChange:(String)->Unit,label:String,actionLabel:String,
++    busy:Boolean=false,blocked:Boolean=false,enabled:Boolean=true,error:String?=null,submit:()->Unit,
+ ) {
+     val focus = LocalFocusManager.current
+-    val ready = name.isNotBlank() && !busy && !photoLoading
++    val ready = name.isNotBlank() && enabled && !busy && !blocked && error == null
+     fun proceed() {
+         if (!ready) return
+         focus.clearFocus()
+@@ -176,8 +183,8 @@
+         val buttonShape=RoundedCornerShape(small.topStart,large.topEnd,large.bottomEnd,small.bottomStart)
+         @Composable fun field(modifier:Modifier,shape:Shape){
+             TextField(
+-                value=name,onValueChange=onChange,enabled=!busy,modifier=modifier.heightIn(min=56.dp),
+-                singleLine=true,placeholder={Text("Название сервера",maxLines=1)},
++                value=name,onValueChange=onChange,enabled=enabled&&!busy,modifier=modifier.heightIn(min=56.dp),
++                singleLine=true,placeholder={Text(label,maxLines=1)},isError=error!=null,
+                 textStyle=MaterialTheme.typography.bodyLarge.userContent,
+                 shape=shape,colors=TextFieldDefaults.tonalColors(),
+                 keyboardOptions=KeyboardOptions(imeAction=ImeAction.Done),
+@@ -187,7 +194,7 @@
+         @Composable fun action(modifier:Modifier,shape:Shape){
+             Button(onClick=::proceed,enabled=ready,modifier=modifier.heightIn(min=56.dp),shape=shape){
+                 if(busy) CircularWavyProgressIndicator(Modifier.size(24.dp))
+-                else Text("Продолжить",style=MaterialTheme.typography.labelLarge,maxLines=2)
++                else Text(actionLabel,style=MaterialTheme.typography.labelLarge,maxLines=2)
+             }
+         }
+         if(stacked){
+@@ -201,6 +208,10 @@
+                 action(Modifier.fillMaxHeight(),buttonShape)
+             }
+         }
++    }
++    error?.let {
++        Text(it,Modifier.padding(horizontal=MaterialTheme.spacing.medium),color=MaterialTheme.colorScheme.error,
++            style=MaterialTheme.typography.bodySmall)
+     }
+ }
+ 
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityChannels.kt
+@@ -1,7 +1,7 @@
+ @file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class, androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+ package dev.kyralabs.pingogram.navigation
+ 
+-import dev.kyralabs.pingogram.feature.chats.ui.create.CreateChatTextField
++import androidx.compose.foundation.shape.CircleShape
+ import androidx.activity.compose.BackHandler
+ import androidx.compose.foundation.layout.*
+ import androidx.compose.material3.*
+@@ -93,7 +93,7 @@
+                     {editField="category";fieldDraft=tag},{fieldDraft=it.take(24)},
+                     {tag=fieldDraft.trim();editField=""},true,{editField=""})
+             }
+-            FlowRow(horizontalArrangement=Arrangement.spacedBy(6.dp)){
++            FlowRow(horizontalArrangement=Arrangement.spacedBy(MaterialTheme.spacing.extraSmall)){
+                 categories.forEach{c-> FilterChip(c==tag,{tag=if(tag==c)"" else c;editField=""},{Text(c)},enabled=!h.busy)}
+             }
+         }
+@@ -135,7 +135,8 @@
+             }
+         }
+     }
+-    if(!placing)OutlinedTextField(search,{search=it},modifier=Modifier.fillMaxWidth(),singleLine=true,
++    if(!placing)TextField(search,{search=it.take(80)},modifier=Modifier.fillMaxWidth(),singleLine=true,
++        shape=CircleShape,colors=TextFieldDefaults.tonalColors(),
+         placeholder={Text("Найти канал или категорию")},leadingIcon={Icon(painterResource(UiR.drawable.ic_search),null)},
+         trailingIcon={if(search.isNotEmpty())IconButton(onClick={search=""}){Icon(painterResource(UiR.drawable.ic_close),"Очистить")}})
+     ChannelTree(h,order,topics,placing,if(placing)name.trim() else null,{}, {next->
+@@ -169,16 +170,11 @@
+     }
+ }
+ 
+-@Composable private fun CreationCard(heading:String,label:String,value:String,enabled:Boolean,
++@Composable internal fun CreationCard(heading:String,label:String,value:String,enabled:Boolean,
+     change:(String)->Unit,duplicate:Boolean=false,submit:()->Unit){
+-    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(MaterialTheme.spacing.medium)){
++    Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(MaterialTheme.spacing.small)){
+         Text(heading,style=MaterialTheme.typography.titleMediumEmphasized,color=MaterialTheme.colorScheme.primary)
+-        CreateChatTextField(value,change,label,enabled=enabled,
+-            error=if(duplicate)"Такая категория уже есть" else null,
+-            onImeAction={if(enabled && !duplicate && value.isNotBlank())submit()})
+-        Button(onClick=submit,enabled=enabled && !duplicate && value.isNotBlank(),
+-            modifier=Modifier.align(androidx.compose.ui.Alignment.End).heightIn(min=48.dp),shapes=ButtonDefaults.shapes()){
+-            Text("Создать")
+-        }
++        YeChatCreationRow(value,change,label,"Создать",enabled=enabled,
++            error=if(duplicate)"Такая категория уже есть" else null,submit=submit)
+     }
+ }
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ChannelTree.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/ChannelTree.kt
+@@ -13,6 +13,9 @@
+ import androidx.compose.ui.input.pointer.pointerInput
+ import androidx.compose.ui.layout.*
+ import androidx.compose.ui.res.painterResource
++import androidx.compose.ui.semantics.semantics
++import androidx.compose.ui.semantics.selected
++import androidx.compose.ui.semantics.stateDescription
+ import androidx.compose.ui.unit.dp
+ import dev.kyralabs.pingogram.core.ui.theme.spacing
+ import androidx.compose.foundation.shape.CircleShape
+@@ -116,6 +119,7 @@
+                 highlight->colors.secondaryContainer
+                 else->androidx.compose.ui.graphics.Color.Transparent
+             }
++            val foreground=when{active->colors.onPrimaryContainer;highlight->colors.onSecondaryContainer;else->colors.onSurface}
+             Box(Modifier.fillMaxWidth().bringIntoViewRequester(requester).onGloballyPositioned{bounds[node]=it}
+                 .zIndex(if(active)2f else 0f)){
+                 Row(Modifier.fillMaxWidth()
+@@ -142,6 +146,10 @@
+                         alpha=if(drag==null||active)1f else .46f
+                         translationY=if(active)dy else 0f
+                     }.clip(shape).background(bg)
++                    .semantics {
++                        if(preview) this.selected=highlight
++                        if(header) stateDescription=if(g in expanded||search.isNotBlank())"Развёрнуто" else "Свёрнуто"
++                    }
+                     .clickable(enabled=!h.busy && (header||!preview)){
+                         if(header){
+                             if(preview && selected!=g && (selected==null||order.items.any{it.id<0})){
+@@ -152,26 +160,26 @@
+                     }.heightIn(min=48.dp).padding(start=if(header)spacing.extraSmall else spacing.large,end=spacing.extraSmall),
+                     verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(spacing.small)){
+                     if(header){
+-                        Icon(painterResource(if(g in expanded||search.isNotBlank())UiR.drawable.ic_keyboard_arrow_down else UiR.drawable.ic_chevron_right),null)
++                        Icon(painterResource(if(g in expanded||search.isNotBlank())UiR.drawable.ic_keyboard_arrow_down else UiR.drawable.ic_chevron_right),null,tint=foreground)
+                     }else{
+                         val icon=when(row?.optString("kind")){
+                             "voice"->UiR.drawable.ic_mic
+                             "forum"->UiR.drawable.ic_group
+                             else->UiR.drawable.ic_chat
+                         }
+-                        Icon(painterResource(icon),row?.optString("kind"),Modifier.size(20.dp))
+-                        if(row?.optBoolean("private")==true)Icon(painterResource(UiR.drawable.ic_lock),"Приватный",Modifier.size(16.dp))
++                        Icon(painterResource(icon),null,Modifier.size(20.dp),tint=foreground)
++                        if(row?.optBoolean("private")==true)Icon(painterResource(UiR.drawable.ic_lock),"Приватный",Modifier.size(16.dp),tint=foreground)
+                     }
+                     Text(label,Modifier.weight(1f),style=if(header)MaterialTheme.typography.labelLargeEmphasized else MaterialTheme.typography.bodyLarge,
+-                        color=when{active->colors.onPrimaryContainer;highlight->colors.onSecondaryContainer;else->colors.onSurface})
+-                    if(header)Text(order.items.count{it.group==g}.toString(),style=MaterialTheme.typography.labelMedium)
++                        color=foreground)
++                    if(header)Text(order.items.count{it.group==g}.toString(),style=MaterialTheme.typography.labelMedium,color=foreground)
+                     if(!preview){
+                         val removeCategory=header&&g.isNotBlank()&&h.can("manage_categories")
+                         val editChannel=row!=null&&h.can("edit_topics")
+                         val archiveChannel=row!=null&&h.can("archive_channels")
+                         if(removeCategory||editChannel||archiveChannel)Box{
+                             IconButton(onClick={menu=true},enabled=!h.busy){
+-                                Icon(painterResource(UiR.drawable.ic_more_vert),"Действия")
++                                Icon(painterResource(UiR.drawable.ic_more_vert),"Действия",tint=foreground)
+                             }
+                             DropdownMenu(expanded=menu,onDismissRequest={menu=false}){
+                                 if(removeCategory)DropdownMenuItem(text={Text("Убрать категорию")},onClick={menu=false;confirm(action("category_remove").put("title",g))})
+--- /dev/null
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/ui/YeChatCreationRowTest.kt
+@@ -0,0 +1,56 @@
++package dev.kyralabs.pingogram.ui
++
++import android.app.Application
++import androidx.activity.ComponentActivity
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.test.assertIsDisplayed
++import androidx.compose.ui.test.assertIsNotEnabled
++import androidx.compose.ui.test.hasSetTextAction
++import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
++import androidx.compose.ui.test.onNodeWithText
++import androidx.compose.ui.test.performClick
++import androidx.compose.ui.test.performTextInput
++import dev.kyralabs.pingogram.core.ui.theme.PingogramTheme
++import dev.kyralabs.pingogram.navigation.YeChatCreationRow
++import org.junit.Assert.assertEquals
++import org.junit.Rule
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.annotation.Config
++
++@RunWith(RobolectricTestRunner::class)
++@Config(application=Application::class,qualifiers="w411dp-h891dp-xxhdpi")
++class YeChatCreationRowTest {
++    @get:Rule(order=0) val activityRegistration=ActivityRegistration(ComponentActivity::class.java)
++    @get:Rule(order=1) val composeRule=createAndroidComposeRule<ComponentActivity>()
++
++    @Test
++    @Config(qualifiers="w320dp-h640dp-xxhdpi",fontScale=1.5f)
++    fun compactCreationRemainsUsable(){
++        var value by mutableStateOf("")
++        var submitted=""
++        composeRule.setContent{
++            PingogramTheme(dynamicColor=false){
++                YeChatCreationRow(value,{value=it},"Название канала","Создать",submit={submitted=value})
++            }
++        }
++        composeRule.onNodeWithText("Создать").assertIsNotEnabled()
++        composeRule.onNode(hasSetTextAction()).performTextInput("Новости")
++        composeRule.onNodeWithText("Создать").assertIsDisplayed().performClick()
++        assertEquals("Новости",submitted)
++    }
++
++    @Test fun duplicateCategoryCannotBeSubmitted(){
++        composeRule.setContent{
++            PingogramTheme(dynamicColor=false){
++                YeChatCreationRow("Новости",{},"Название категории","Создать",
++                    error="Такая категория уже есть",submit={error("Duplicate submitted")})
++            }
++        }
++        composeRule.onNodeWithText("Такая категория уже есть").assertIsDisplayed()
++        composeRule.onNodeWithText("Создать").assertIsNotEnabled()
++    }
++}
