@@ -1,8 +1,8 @@
-name: yeчат 0.7.34 nightly APK
+name: yeчат 0.7.34 APK
 
 on:
   push:
-    branches: [build/overnight-yechat-0718]
+    branches: [main-fork-build, build/overnight-yechat-0718]
     paths: ['fork/ru-yechat-070.patch.gz.b64', 'fork/yechat-071/**', 'fork/yechat-072/**', 'fork/yechat-073/**', 'fork/yechat-074/**', 'fork/yechat-075/**', 'fork/yechat-076/**', 'fork/yechat-077/**', 'fork/yechat-078/**', 'fork/yechat-079/**', 'fork/yechat-0710/**', 'fork/yechat-0711/**', 'fork/yechat-0712/**', 'fork/yechat-0713/**', 'fork/yechat-0714/**', 'fork/yechat-0715/**', 'fork/yechat-0716/**', 'fork/yechat-0717/**', 'fork/yechat-0718/**', '.github/workflows/main-fork.yml']
 
 permissions:
