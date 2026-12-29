@@ -1,0 +1,65 @@
+name: yeчат current UI contract regression
+on:
+  push:
+    branches: [build/overnight-yechat-0718]
+    paths: ['regression/current-ui-contract.patch', '.github/workflows/yechat-ui-contract.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - name: Fetch exact regression descriptor and verified source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/zipball/${{ github.sha }}" -o descriptor.zip
+          mkdir unpacked artifact upstream
+          unzip -q descriptor.zip -d unpacked
+          cp unpacked/*/regression/current.json descriptor.json
+          version="$(jq -er .version descriptor.json)"
+          run="$(jq -er .run_id descriptor.json)"
+          commit="$(jq -er .commit descriptor.json)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$run" =~ ^[0-9]+$ ]]
+          gh run view "$run" --repo "$GITHUB_REPOSITORY" --json conclusion,headSha > run.json
+          jq -e --arg sha "$commit" '.conclusion=="success" and .headSha==$sha' run.json >/dev/null
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "yechat-$version-android-source" --dir artifact
+          tar -xzf "artifact/yechat-$version-android-source.tar.gz" -C upstream
+          patchfile="$(find "$PWD/unpacked" -path '*/regression/current-ui-contract.patch' -type f)"
+          (cd upstream && git apply --check "$patchfile" && git apply "$patchfile")
+          printf 'TELEGRAM_API_ID=0\nTELEGRAM_API_HASH=00000000000000000000000000000000\n' > upstream/secrets.properties
+          echo "YECHAT_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run functional regression
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          cat > /tmp/yechat-regression.gradle <<'GRADLE'
+          allprojects {
+              tasks.withType(org.gradle.api.tasks.testing.Test).configureEach {
+                  // The source artifact intentionally excludes baseline screenshot images.
+                  filter.excludeTestsMatching "*ScreenshotTest"
+                  filter.excludeTestsMatching "*SnapshotTest"
+              }
+          }
+          GRADLE
+          tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle -I /tmp/yechat-regression.gradle \
+            :feature:settings:testDebugUnitTest --tests '*EditProfileScreenTest' \
+            :app:testFossDebugUnitTest --tests '*SettingsListDetailTest' --tests '*ChatsExtraPaneTest' --tests '*PingogramAppTest' \
+            -Pversion="$YECHAT_VERSION" --continue --stacktrace --no-daemon
+      - name: Archive functional test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yechat-current-ui-contract-regression
+          path: upstream/**/build/test-results/**/*.xml
+          if-no-files-found: warn
