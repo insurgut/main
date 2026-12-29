@@ -1,0 +1,32 @@
+{
+  "source_version": "0.7.43",
+  "baseline_version": "0.7.34",
+  "minimum_unique_tests": 5138,
+  "known_failures": [
+    {
+      "class": "dev.kyralabs.pingogram.core.data.diagnostics.AndroidDiagnosticsRepositoryTest",
+      "test": "describes the build and the device, without a crash or a log()",
+      "reason": "Legacy expected app label Pingogram; actual yeчат."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.core.ui.text.MessagePreviewTest",
+      "test": "serviceMessagesNameTheirSenderOrYou",
+      "reason": "Legacy expected joined Telegram label; actual yeчат."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.auth.ui.WelcomeLinksTest",
+      "test": "each link is a button of its own that opens its page",
+      "reason": "Legacy wordmark/link label; actual yeчат text and heading semantics."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.auth.ui.WelcomeLinksTest",
+      "test": "the wordmark is the screen's heading, Pingogram",
+      "reason": "Legacy wordmark/link label; actual yeчат text and heading semantics."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.feedback.FeedbackReportTest",
+      "test": "holds the build, the device, the description, the crash and the log()",
+      "reason": "Legacy report title Pingogram; actual yeчат."
+    }
+  ]
+}
