@@ -1,0 +1,395 @@
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+@@ -8,6 +8,7 @@
+ import androidx.compose.material3.SegmentedListItem
+ import dev.kyralabs.pingogram.feature.settings.ui.ProfileTextField
+ import dev.kyralabs.pingogram.feature.profile.ui.profileRowColors
++import dev.kyralabs.pingogram.feature.profile.ui.ProfileIdentityRow
+ import dev.kyralabs.pingogram.feature.profile.ui.ProfileRow
+ import dev.kyralabs.pingogram.feature.profile.ui.ProfileGroup
+ import android.content.ClipData
+@@ -305,7 +306,7 @@
+         value, if (name) "Имя" else "Публичный ник",
+         { value = (if (name) it else it.removePrefix("@")).take(32) },
+         { apply(if (name) value.trim() else normalizedYeChatUsername(value)) },
+-        valid, Modifier.padding(vertical = 4.dp),
++        valid, Modifier.padding(vertical = MaterialTheme.spacing.extraSmall),
+         error = if (valid) null else "От 3 до 32 символов: латиница, цифры и _",
+         onClose = onDismiss,
+     )
+@@ -547,7 +548,7 @@
+     val activeLook = if (editing) look else person.look
+     val current = positioning
+     val displayName = if (editing) draftName.trim().ifBlank {
+-        normalized.takeIf(String::isNotEmpty)?.let { "@$it" } ?: "Пользователь #${person.id}"
++        normalized.takeIf(String::isNotEmpty)?.let { "@$it" } ?: "Пользователь #${person.publicId.ifBlank { person.id.toString() }}"
+     } else person.title
+     LaunchedEffect(error) { error?.let { snackbar.showSnackbar(it) } }
+     fun beginEdit() {
+@@ -1058,23 +1059,8 @@
+         ?: error("Не удалось открыть изображение.")
+ }
+ 
+-private fun profileIdRow(id: String) = ProfileRow("id") { shapes ->
+-    val context = LocalContext.current
+-    val link=YeChatProfileLinks.createPublic(id)
+-    SegmentedListItem(
+-        shapes = shapes, colors = profileRowColors(),
+-        onClick = {
+-            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(
+-                ClipData.newPlainText("ID пользователя", id),
+-            )
+-        },
+-        supportingContent = { Text("ID") },
+-        trailingContent=if(link!=null)({
+-            IconButton(onClick={context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,link),null))}){
+-                Icon(painterResource(UiR.drawable.ic_share),"Поделиться по ID")
+-            }
+-        })else null,
+-    ) { Text(id) }
++private fun profileIdRow(id:String)=ProfileRow("id"){shapes ->
++    ProfileIdentityRow(id,shapes)
+ }
+ 
+ @Composable
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatUsernameManager.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatUsernameManager.kt
+@@ -11,6 +11,15 @@
+ import androidx.compose.material3.Button
+ import androidx.compose.material3.ButtonDefaults
+ import androidx.compose.material3.DropdownMenu
++import androidx.compose.material3.FilledTonalButton
++import androidx.compose.material3.LinearWavyProgressIndicator
++import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
++import androidx.compose.material3.Surface
++import androidx.compose.foundation.layout.heightIn
++import androidx.compose.ui.semantics.LiveRegionMode
++import androidx.compose.ui.semantics.liveRegion
++import androidx.compose.ui.semantics.semantics
++import dev.kyralabs.pingogram.core.ui.theme.spacing
+ import androidx.compose.material3.DropdownMenuItem
+ import androidx.compose.material3.Icon
+ import androidx.compose.material3.IconButton
+@@ -52,6 +61,7 @@
+     username: String,
+ ): Boolean = saved == draft && username in saved && saved.firstOrNull() != username
+ 
++@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+ @Composable
+ internal fun YeChatUsernameManager(
+     data: ProfileCardData,
+@@ -307,18 +317,34 @@
+                 }
+             }
+         }
+-        if (loading) Text("Загружаю юзернеймы…", style = MaterialTheme.typography.bodyMedium)
++        if (loading) {
++            LinearWavyProgressIndicator(Modifier.fillMaxWidth())
++            Text("Загружаю юзернеймы…",style=MaterialTheme.typography.bodyMedium,
++                color=MaterialTheme.colorScheme.onSurfaceVariant)
++        }
+         if (!loading && management == null) {
+             TextButton(onClick = { loadAttempt++ }) { Text("Повторить") }
+         }
+-        result?.let { Text(it, style = MaterialTheme.typography.bodyMedium) }
++        result?.let { message ->
++            Surface(Modifier.fillMaxWidth(),shape=MaterialTheme.shapes.large,
++                color=MaterialTheme.colorScheme.tertiaryContainer,contentColor=MaterialTheme.colorScheme.onTertiaryContainer){
++                Text(message,Modifier.padding(MaterialTheme.spacing.medium).semantics{liveRegion=LiveRegionMode.Polite},
++                    style=MaterialTheme.typography.bodyMedium)
++            }
++        }
+         if (appearanceAvailable && !draftsPending && ready) {
+-            AuthPrimaryButton(
+-                text = "Оформление юзернейма", modifier = Modifier.fillMaxWidth(),
+-                enabled = !busy, inProgress = false, onClick = onAppearance,
+-            )
+-        }
+-        error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
++            FilledTonalButton(onClick=onAppearance,enabled=!busy,
++                modifier=Modifier.fillMaxWidth().heightIn(min=56.dp),shapes=ButtonDefaults.shapes()){
++                Text("Оформление юзернейма")
++            }
++        }
++        error?.let { message ->
++            Surface(Modifier.fillMaxWidth(),shape=MaterialTheme.shapes.large,
++                color=MaterialTheme.colorScheme.errorContainer,contentColor=MaterialTheme.colorScheme.onErrorContainer){
++                Text(message,Modifier.padding(MaterialTheme.spacing.medium).semantics{liveRegion=LiveRegionMode.Polite},
++                    style=MaterialTheme.typography.bodyMedium)
++            }
++        }
+         AuthPrimaryButton(
+             text = "Сохранить", modifier = Modifier.fillMaxWidth(), hero = true,
+             enabled = ready && !busy && draftsPending && draft.size in 0..(3 - inactive.size),
+@@ -402,7 +428,7 @@
+         onChange = { value = it.removePrefix("@").take(32) },
+         onApply = { onCommit(normalized) },
+         canApply = valid && unused && (available == true || networkError),
+-        modifier = Modifier.padding(vertical = 4.dp),
++        modifier = Modifier.padding(vertical = MaterialTheme.spacing.extraSmall),
+         error = message?.takeIf { it.isError }?.text,
+         hint = message?.takeUnless { it.isError }?.text,
+         onClose = onDismiss,
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+@@ -105,7 +105,7 @@
+     val mediaIdentifier get() = if (publicId.isNotBlank()) "id-$publicId" else if (canonicalUsernameHidden) "id-$id" else username
+     val publicUsername get() = publicUsernames.firstOrNull().orEmpty()
+     val title get() = localName.ifBlank {
+-        nickname.ifBlank { publicUsername.takeIf(String::isNotEmpty)?.let { "@$it" } ?: "Пользователь #$id" }
++        nickname.ifBlank { publicUsername.takeIf(String::isNotEmpty)?.let { "@$it" } ?: "Пользователь #${publicId.ifBlank { id.toString() }}" }
+     }
+     companion object {
+         fun read(v: JSONObject) = Person(
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/notes/ChatNoteGroup.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/notes/ChatNoteGroup.kt
+@@ -9,6 +9,7 @@
+ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.unit.dp
+ import dev.kyralabs.pingogram.core.ui.component.YeChatInlineTextEditor
++import dev.kyralabs.pingogram.core.ui.theme.spacing
+ import androidx.annotation.StringRes
+ import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
+ import androidx.compose.material3.Icon
+@@ -68,7 +69,7 @@
+                             YeChatInlineTextEditor(
+                                 editor.name, stringResource(NameRow.label),
+                                 { onEvent(ChatNoteEvent.NameChanged(it)) }, { onEvent(ChatNoteEvent.Save) },
+-                                editor.canSave, Modifier.padding(vertical = 4.dp), enabled = !editor.isSaving,
++                                editor.canSave, Modifier.padding(vertical = MaterialTheme.spacing.extraSmall), enabled = !editor.isSaving,
+                                 error = if (editor.failed) "Не удалось сохранить" else null,
+                                 onClose = { onEvent(ChatNoteEvent.Dismiss) },
+                             )
+@@ -82,7 +83,7 @@
+                             YeChatInlineTextEditor(
+                                 editor.note, stringResource(NoteRow.label),
+                                 { onEvent(ChatNoteEvent.NoteChanged(it)) }, { onEvent(ChatNoteEvent.Save) },
+-                                editor.canSave, Modifier.padding(vertical = 4.dp), enabled = !editor.isSaving,
++                                editor.canSave, Modifier.padding(vertical = MaterialTheme.spacing.extraSmall), enabled = !editor.isSaving,
+                                 singleLine = false, error = if (editor.failed) "Не удалось сохранить" else null,
+                                 onClose = { onEvent(ChatNoteEvent.Dismiss) },
+                             )
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/IdRow.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/IdRow.kt
+@@ -1,5 +1,11 @@
+ package dev.kyralabs.pingogram.feature.profile.ui
+ 
++import android.content.ClipData
++import android.content.ClipboardManager
++import android.content.Intent
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.IconButtonDefaults
+ import androidx.compose.material3.ListItemShapes
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.SegmentedListItem
+@@ -7,35 +13,51 @@
+ import androidx.compose.runtime.Composable
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.platform.LocalContext
+-import android.content.ClipData
+-import android.content.ClipboardManager
++import androidx.compose.ui.res.painterResource
+ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.semantics.onClick
+ import androidx.compose.ui.semantics.semantics
++import dev.kyralabs.pingogram.core.domain.model.YeChatProfileLinks
+ import dev.kyralabs.pingogram.core.ui.text.numericContent
+ import dev.kyralabs.pingogram.feature.profile.R
++import dev.kyralabs.pingogram.core.ui.R as UiR
+ 
+-/** A user's or chat's ID, left to right, over "ID"; a tap copies it ([onCopy]). */
+ @Composable
+ internal fun IdRow(
+     id: Long,
+     shapes: ListItemShapes,
+     onCopy: () -> Unit,
+ ) {
+-    val copy = stringResource(R.string.profile_copy)
+-    val context = LocalContext.current
+     val publicId = LocalPeerPresentation.current?.publicId.orEmpty()
++    ProfileIdentityRow(publicId.ifBlank { id.toString() },shapes,
++        onCopy=onCopy.takeIf { publicId.isBlank() })
++}
++
++@Composable
++fun ProfileIdentityRow(id:String,shapes:ListItemShapes,onCopy:(()->Unit)?=null) {
++    val copy=stringResource(R.string.profile_copy)
++    val context=LocalContext.current
++    val link=YeChatProfileLinks.createPublic(id)
+     SegmentedListItem(
+-        onClick = {
+-            if (publicId.isBlank()) onCopy()
+-            else context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("ID", publicId))
++        onClick={
++            if(onCopy!=null)onCopy()
++            else context.getSystemService(ClipboardManager::class.java)
++                ?.setPrimaryClip(ClipData.newPlainText("ID",id))
+         },
+-        // Names what a tap does; the list item's click supplies the action.
+-        modifier = Modifier.semantics { onClick(label = copy, action = null) },
+-        shapes = shapes,
+-        colors = profileRowColors(),
+-        supportingContent = { Text(stringResource(R.string.profile_id)) },
+-    ) {
+-        Text(publicId.ifBlank { id.toString() }, style = MaterialTheme.typography.bodyLarge.numericContent)
++        modifier=Modifier.semantics{onClick(label=copy,action=null)},
++        shapes=shapes,colors=profileRowColors(),
++        supportingContent={Text(stringResource(R.string.profile_id))},
++        trailingContent=link?.let { url ->
++            @Composable {
++                IconButton(onClick={
++                    val intent=Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,url)
++                    context.startActivity(Intent.createChooser(intent,null))
++                },shapes=IconButtonDefaults.shapes()){
++                    Icon(painterResource(UiR.drawable.ic_share),stringResource(R.string.profile_share_username))
++                }
++            }
++        },
++    ){
++        Text(id,style=MaterialTheme.typography.bodyLarge.numericContent)
+     }
+ }
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileNoteRow.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileNoteRow.kt
+@@ -71,7 +71,7 @@
+         YeChatInlineTextEditor(
+             editor.text, stringResource(R.string.profile_note),
+             { onEvent(ProfileEvent.NoteChanged(it)) }, { onEvent(ProfileEvent.SaveNote) },
+-            editor.canSave, Modifier.padding(vertical = 4.dp), enabled = !editor.isSaving,
++            editor.canSave, Modifier.padding(vertical = MaterialTheme.spacing.extraSmall), enabled = !editor.isSaving,
+             singleLine = false, error = editor.error?.let { "Не удалось сохранить" },
+             onClose = { onEvent(ProfileEvent.DismissNote) },
+         )
+--- a/feature/profile/src/test/kotlin/dev/kyralabs/pingogram/feature/profile/notes/ChatNoteGroupTest.kt
++++ b/feature/profile/src/test/kotlin/dev/kyralabs/pingogram/feature/profile/notes/ChatNoteGroupTest.kt
+@@ -2,6 +2,13 @@
+ 
+ import androidx.activity.ComponentActivity
+ import androidx.annotation.StringRes
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.test.assertIsNotEnabled
++import androidx.compose.ui.test.hasSetTextAction
++import androidx.compose.ui.test.onNodeWithContentDescription
++import androidx.compose.ui.test.performTextReplacement
+ import androidx.compose.ui.test.hasClickAction
+ import androidx.compose.ui.test.hasText
+ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+@@ -56,6 +63,32 @@
+         composeRule.onNodeWithText(string(R.string.chat_note_section)).assertDoesNotExist()
+     }
+ 
++    @Test
++    fun noteEditorOpensInlineAndAppliesOnlyAfterChange(){
++        var state by mutableStateOf(ChatNoteUiState(shown=true))
++        composeRule.setContent{
++            PingogramTheme(dynamicColor=false){
++                ChatNoteGroup(state,{ event ->
++                    events+=event
++                    state=when(event){
++                        ChatNoteEvent.Edit -> state.copy(editor=ChatNoteEditor(state.name,state.note,state.name,state.note))
++                        is ChatNoteEvent.NoteChanged -> state.copy(editor=state.editor?.copy(note=event.text))
++                        is ChatNoteEvent.NameChanged -> state.copy(editor=state.editor?.copy(name=event.text))
++                        ChatNoteEvent.Save -> state.copy(note=state.editor?.note.orEmpty(),editor=null)
++                        ChatNoteEvent.Dismiss -> state.copy(editor=null)
++                    }
++                })
++            }
++        }
++        composeRule.onNode(hasText(string(R.string.chat_note_note_add)) and hasClickAction()).performClick()
++        composeRule.onNodeWithContentDescription("Применить").assertIsNotEnabled()
++        composeRule.onNode(hasSetTextAction()).performTextReplacement("Встреча в пятницу")
++        composeRule.onNodeWithContentDescription("Применить").performClick()
++        composeRule.onNodeWithText("Встреча в пятницу").assertExists()
++        composeRule.onNode(hasSetTextAction()).assertDoesNotExist()
++        assertEquals(ChatNoteEvent.Save,events.last())
++    }
++
+     private fun string(
+         @StringRes id: Int,
+     ): String = RuntimeEnvironment.getApplication().getString(id)
+--- /dev/null
++++ b/feature/profile/src/test/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileIdentityRowTest.kt
+@@ -0,0 +1,55 @@
++package dev.kyralabs.pingogram.feature.profile.ui
++
++import android.content.ClipboardManager
++import androidx.activity.ComponentActivity
++import androidx.compose.ui.test.assertIsDisplayed
++import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
++import androidx.compose.ui.test.onNodeWithContentDescription
++import androidx.compose.ui.test.onNodeWithText
++import androidx.compose.ui.test.performClick
++import dev.kyralabs.pingogram.core.ui.theme.PingogramTheme
++import dev.kyralabs.pingogram.feature.profile.R
++import org.junit.Assert.assertEquals
++import org.junit.Rule
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.RuntimeEnvironment
++import org.robolectric.annotation.Config
++
++@RunWith(RobolectricTestRunner::class)
++@Config(qualifiers=COMPACT)
++class ProfileIdentityRowTest {
++    @get:Rule(order=0) val componentActivity=ComponentActivityRegistration()
++    @get:Rule(order=1) val composeRule=createAndroidComposeRule<ComponentActivity>()
++
++    @Test fun publicIdCopiesExactlyAndOffersShare(){
++        composeRule.setContent{
++            PingogramTheme(dynamicColor=false){
++                ProfileGroup(listOf(ProfileRow("id"){shapes -> ProfileIdentityRow("A7X9K",shapes)}))
++            }
++        }
++        composeRule.onNodeWithText("A7X9K").assertIsDisplayed().performClick()
++        composeRule.runOnIdle{
++            val clipboard=requireNotNull(composeRule.activity.getSystemService(ClipboardManager::class.java))
++            assertEquals("A7X9K",clipboard.primaryClip?.getItemAt(0)?.text?.toString())
++        }
++        composeRule.onNodeWithContentDescription(
++            RuntimeEnvironment.getApplication().getString(R.string.profile_share_username)
++        ).assertIsDisplayed()
++    }
++
++    @Test fun legacyNumericIdKeepsCopyWithoutInvalidShare(){
++        var copied=0
++        composeRule.setContent{
++            PingogramTheme(dynamicColor=false){
++                ProfileGroup(listOf(ProfileRow("id"){shapes -> ProfileIdentityRow("123",shapes){copied++}}))
++            }
++        }
++        composeRule.onNodeWithText("123").performClick()
++        assertEquals(1,copied)
++        composeRule.onNodeWithContentDescription(
++            RuntimeEnvironment.getApplication().getString(R.string.profile_share_username)
++        ).assertDoesNotExist()
++    }
++}
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatPublicIdPresentationTest.kt
+@@ -0,0 +1,22 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++class YeChatPublicIdPresentationTest {
++    private val anonymous=Person(
++        username="private_login",id=123,nickname="",online=null,chat=false,
++        showOnline=false,hasPassword=false,avatar=false,publicUsernames=emptyList(),
++        canonicalUsernameHidden=true,publicId="A7X9K",
++    )
++
++    @Test fun anonymousUsesPublicIdWithoutExposingNumericIdOrLogin(){
++        assertEquals("Пользователь #A7X9K",anonymous.title)
++    }
++
++    @Test fun nicknameAndPublicHandleRetainTheirPriority(){
++        assertEquals("Имя",anonymous.copy(nickname="Имя").title)
++        assertEquals("@visible",anonymous.copy(publicUsernames=listOf("visible")).title)
++        assertEquals("Пользователь #123",anonymous.copy(publicId="").title)
++    }
++}
