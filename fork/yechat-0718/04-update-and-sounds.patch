@@ -84,15 +84,18 @@ index 5718c09..0b55644 100644
                          }
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/YeChatAPKDownload.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/YeChatAPKDownload.kt
 new file mode 100644
-index 0000000..2a06450
+index 0000000..9aa0607
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/YeChatAPKDownload.kt
-@@ -0,0 +1,102 @@
+@@ -0,0 +1,173 @@
 +package dev.kyralabs.pingogram.ui
 +
 +import android.app.DownloadManager
 +import android.content.Context
 +import android.content.Intent
++import android.content.pm.PackageInfo
++import android.content.pm.PackageManager
++import java.io.File
 +import android.net.Uri
 +import android.os.Build
 +import android.os.Environment
@@ -105,6 +108,42 @@ index 0000000..2a06450
 +    private val hosted = Regex("https://ye-chat[.]ru/downloads/yechat-([0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6})-arm64[.]apk")
 +    private val versionPattern=Regex("[0-9]{1,6}\\.[0-9]{1,6}\\.[0-9]{1,6}")
 +    private const val MIME="application/vnd.android.package-archive"
++    private const val PREFS="yechat_apk_download"
++    private const val MAX_BYTES=100L*1024*1024
++    data class Ticket(val id:Long,val update:YeChatAppUpdate)
++
++    fun restore(context:Context,installedVersion:String):Ticket? {
++        val prefs=context.getSharedPreferences(PREFS,Context.MODE_PRIVATE)
++        val id=prefs.getLong("id",-1L)
++        if(id<=0L)return null
++        val update=YeChatAppUpdate(prefs.getString("version","").orEmpty(),prefs.getString("url","").orEmpty(),prefs.getString("sha256",null))
++        if(!accepted(update)||!isNewer(update.version,installedVersion.substringBefore('-'))){
++            clear(context)
++            return null
++        }
++        return Ticket(id,update)
++    }
++
++    fun save(context:Context,ticket:Ticket) {
++        require(ticket.id>0L&&accepted(ticket.update))
++        context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit()
++            .putLong("id",ticket.id).putString("version",ticket.update.version)
++            .putString("url",ticket.update.url).putString("sha256",ticket.update.sha256).apply()
++    }
++
++    fun clear(context:Context){context.getSharedPreferences(PREFS,Context.MODE_PRIVATE).edit().clear().apply()}
++
++    internal fun isNewer(candidate:String,installed:String):Boolean{
++        if(!versionPattern.matches(candidate)||!versionPattern.matches(installed))return false
++        val left=candidate.split('.').map(String::toInt)
++        val right=installed.split('.').map(String::toInt)
++        val i=left.indices.firstOrNull{left[it]!=right[it]}?:return false
++        return left[i]>right[i]
++    }
++
++    internal fun displayOffer(latest:YeChatAppUpdate?,ticket:Ticket?,dismissed:String):YeChatAppUpdate? =
++        (ticket?.update?:latest)?.takeUnless{it.version==dismissed}
++
 +
 +    fun parseHostedLink(raw:String):YeChatAppUpdate? =
 +        hosted.matchEntire(raw)?.let{YeChatAppUpdate(it.groupValues[1],raw)}
@@ -156,7 +195,7 @@ index 0000000..2a06450
 +    }
 +
 +    fun verify(context:Context,uri:Uri,expected:String?):Boolean {
-+        if(expected==null)return true
++        if(expected==null)return verifyOwnPackage(context,uri)
 +        if(!Regex("[a-f0-9]{64}").matches(expected))return false
 +        return runCatching{
 +            val digest=MessageDigest.getInstance("SHA-256")
@@ -168,13 +207,45 @@ index 0000000..2a06450
 +                    val n=it.read(buffer)
 +                    if(n<0)break
 +                    total+=n
-+                    check(total<=100L*1024*1024)
++                    check(total<=MAX_BYTES)
 +                    digest.update(buffer,0,n)
 +                }
 +            }
 +            digest.digest().joinToString(""){byte->"%02x".format(byte.toInt() and 255)}==expected
 +        }.getOrDefault(false)
 +    }
++
++    @Suppress("DEPRECATION")
++    private fun verifyOwnPackage(context:Context,uri:Uri):Boolean=runCatching{
++        val temporary=File.createTempFile("yechat-update-",".apk",context.cacheDir)
++        try{
++            requireNotNull(context.contentResolver.openInputStream(uri)).use{input->
++                temporary.outputStream().use{output->
++                    val buffer=ByteArray(64*1024)
++                    var total=0L
++                    while(true){
++                        val count=input.read(buffer)
++                        if(count<0)break
++                        total+=count
++                        check(total<=MAX_BYTES)
++                        output.write(buffer,0,count)
++                    }
++                    check(total>0)
++                }
++            }
++            val pm=context.packageManager
++            val flag=if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.P) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
++            val offered=requireNotNull(pm.getPackageArchiveInfo(temporary.absolutePath,flag))
++            val installed=pm.getPackageInfo(context.packageName,flag)
++            fun signatures(info:PackageInfo):Set<String>{
++                val values=if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.P)info.signingInfo?.apkContentsSigners else info.signatures
++                return values.orEmpty().map{it.toCharsString()}.toSet()
++            }
++            val current=signatures(installed)
++            offered.packageName==context.packageName&&current.isNotEmpty()&&signatures(offered)==current&&
++                isNewer(offered.versionName.orEmpty().substringBefore('-'),installed.versionName.orEmpty().substringBefore('-'))
++        }finally{temporary.delete()}
++    }.getOrDefault(false)
 +
 +    fun remove(context:Context,id:Long){
 +        runCatching{context.getSystemService(DownloadManager::class.java)?.remove(id)}
@@ -192,10 +263,10 @@ index 0000000..2a06450
 +}
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/YeChatUpdateBanner.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/YeChatUpdateBanner.kt
 new file mode 100644
-index 0000000..970ef14
+index 0000000..d89e421
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/YeChatUpdateBanner.kt
-@@ -0,0 +1,191 @@
+@@ -0,0 +1,196 @@
 +package dev.kyralabs.pingogram.ui
 +
 +import androidx.compose.foundation.layout.Arrangement
@@ -236,7 +307,6 @@ index 0000000..970ef14
 +import androidx.compose.ui.platform.LocalContext
 +import android.app.DownloadManager
 +import android.net.Uri
-+import androidx.compose.runtime.mutableLongStateOf
 +import kotlinx.coroutines.Dispatchers
 +import kotlinx.coroutines.withContext
 +import androidx.compose.ui.unit.dp
@@ -255,8 +325,7 @@ index 0000000..970ef14
 +    var update by remember { mutableStateOf<YeChatAppUpdate?>(null) }
 +    var dismissed by rememberSaveable { mutableStateOf("") }
 +    val context=LocalContext.current
-+    var downloadId by rememberSaveable{mutableLongStateOf(-1L)}
-+    var downloadVersion by rememberSaveable{mutableStateOf("")}
++    var ticket by remember{mutableStateOf(YeChatAPKDownload.restore(context,BuildConfig.VERSION_NAME))}
 +    var downloadState by remember{mutableStateOf<YeChatAPKDownload.Status?>(null)}
 +    var verifiedUri by remember{mutableStateOf<Uri?>(null)}
 +    var downloadError by remember{mutableStateOf<String?>(null)}
@@ -274,20 +343,26 @@ index 0000000..970ef14
 +            }
 +        }
 +    }
-+    val candidate = update?.takeIf { it.version != dismissed }
-+    LaunchedEffect(downloadId,downloadVersion,update){
++    val candidate=YeChatAPKDownload.displayOffer(update,ticket,dismissed)
++    fun clearTicket(){
++        YeChatAPKDownload.clear(context)
 +        verifiedUri=null
 +        downloadState=null
-+        val offered=update?:return@LaunchedEffect
-+        val id=downloadId
-+        if(id<=0||offered.version!=downloadVersion)return@LaunchedEffect
++        ticket=null
++    }
++    LaunchedEffect(ticket){
++        verifiedUri=null
++        downloadState=null
++        val active=ticket?:return@LaunchedEffect
++        val offered=active.update
++        val id=active.id
 +        while(isActive){
 +            val status=withContext(Dispatchers.IO){runCatching{YeChatAPKDownload.read(context,id)}.getOrNull()}
 +            downloadState=status
 +            when{
 +                status==null||status.state==DownloadManager.STATUS_FAILED->{
 +                    downloadError="Не удалось скачать APK. Повтори."
-+                    downloadId=-1L
++                    clearTicket()
 +                    break
 +                }
 +                status.state==DownloadManager.STATUS_SUCCESSFUL->{
@@ -297,7 +372,7 @@ index 0000000..970ef14
 +                    else{
 +                        YeChatAPKDownload.remove(context,id)
 +                        downloadError="Не удалось проверить APK. Скачай заново."
-+                        downloadId=-1L
++                        clearTicket()
 +                    }
 +                    break
 +                }
@@ -311,7 +386,7 @@ index 0000000..970ef14
 +        ),
 +    ) {
 +        if (candidate != null) {
-+            val downloading=downloadId>0&&downloadVersion==candidate.version
++            val downloading=ticket?.update?.version==candidate.version
 +            val ready=verifiedUri.takeIf{downloading}
 +            YeChatUpdateCapsule(
 +                version=candidate.version,
@@ -325,10 +400,11 @@ index 0000000..970ef14
 +                        ready!=null->runCatching{YeChatAPKDownload.install(context,ready)}.onSuccess{
 +                            if(!it)downloadError="Разреши установку и нажми ещё раз."
 +                        }.onFailure{downloadError="Не удалось открыть установщик."}
-+                        downloading->{YeChatAPKDownload.remove(context,downloadId);downloadId=-1L}
++                        downloading->{ticket?.let{YeChatAPKDownload.remove(context,it.id)};clearTicket()}
 +                        else->runCatching{YeChatAPKDownload.enqueue(context,candidate)}.onSuccess{
-+                            downloadVersion=candidate.version
-+                            downloadId=it
++                            verifiedUri=null
++                            downloadState=null
++                            ticket=YeChatAPKDownload.Ticket(it,candidate).also{next->YeChatAPKDownload.save(context,next)}
 +                        }.onFailure{downloadError="Не удалось начать загрузку."}
 +                    }
 +                },
@@ -389,14 +465,19 @@ index 0000000..970ef14
 +}
 diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/ui/YeChatAPKDownloadTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/ui/YeChatAPKDownloadTest.kt
 new file mode 100644
-index 0000000..07d34b7
+index 0000000..2536031
 --- /dev/null
 +++ b/app/src/test/kotlin/dev/kyralabs/pingogram/ui/YeChatAPKDownloadTest.kt
-@@ -0,0 +1,16 @@
+@@ -0,0 +1,49 @@
 +package dev.kyralabs.pingogram.ui
 +
 +import org.junit.Assert.*
 +import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.RuntimeEnvironment
++import org.robolectric.annotation.Config
++import dev.kyralabs.pingogram.core.tdlib.main.YeChatAppUpdate
 +
 +class YeChatAPKDownloadTest {
 +    @Test fun exactHostedAPKLinkOnly(){
@@ -407,6 +488,34 @@ index 0000000..07d34b7
 +        assertNull(YeChatAPKDownload.parseHostedLink("https://ye-chat.ru.evil/downloads/yechat-0.7.26-arm64.apk"))
 +        assertNull(YeChatAPKDownload.parseHostedLink("https://ye-chat.ru/downloads/../yechat-0.7.26-arm64.apk"))
 +        assertNull(YeChatAPKDownload.parseHostedLink("https://ye-chat.ru/downloads/yechat-not-version.apk"))
++    }
++    @Test fun activeDownloadIsNotReplacedByNewOffer(){
++        val active=YeChatAppUpdate("0.7.30","https://ye-chat.ru/downloads/yechat-0.7.30-arm64.apk","a".repeat(64))
++        val latest=YeChatAppUpdate("0.7.31","https://ye-chat.ru/downloads/yechat-0.7.31-arm64.apk","b".repeat(64))
++        val ticket=YeChatAPKDownload.Ticket(123L,active)
++        assertEquals(active,YeChatAPKDownload.displayOffer(latest,ticket,""))
++        assertEquals(active,YeChatAPKDownload.displayOffer(null,ticket,""))
++        assertNull(YeChatAPKDownload.displayOffer(latest,ticket,"0.7.30"))
++        assertEquals(latest,YeChatAPKDownload.displayOffer(latest,null,"0.7.30"))
++        assertTrue(YeChatAPKDownload.isNewer("0.7.31","0.7.9"))
++        assertFalse(YeChatAPKDownload.isNewer("0.7.30","0.7.31"))
++        assertFalse(YeChatAPKDownload.isNewer("0.7.30","0.7.30"))
++    }
++
++}
++
++@RunWith(RobolectricTestRunner::class)
++@Config(application=android.app.Application::class)
++class YeChatAPKDownloadPersistenceTest {
++    @Test fun ticketSurvivesProcessStateAndClearsAfterUpdate(){
++        val context=RuntimeEnvironment.getApplication()
++        YeChatAPKDownload.clear(context)
++        val update=YeChatAppUpdate("0.7.31","https://ye-chat.ru/downloads/yechat-0.7.31-arm64.apk","a".repeat(64))
++        val ticket=YeChatAPKDownload.Ticket(45L,update)
++        YeChatAPKDownload.save(context,ticket)
++        assertEquals(ticket,YeChatAPKDownload.restore(context,"0.7.30-foss"))
++        assertNull(YeChatAPKDownload.restore(context,"0.7.31"))
++        assertNull(YeChatAPKDownload.restore(context,"0.7.30"))
 +    }
 +}
 diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/ui/YeChatUpdateCapsuleTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/ui/YeChatUpdateCapsuleTest.kt
