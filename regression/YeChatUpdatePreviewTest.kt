@@ -146,7 +146,7 @@ class YeChatUpdatePreviewTest {
     }
 
     private fun capsule(name:String,downloading:Boolean,theme:ThemeMode)=capture(name,theme,"yechat-update-capsule"){
-        YeChatUpdateCapsule("0.7.39",downloading,if(downloading)42 else null,false,null,{}, {})
+        YeChatUpdateCapsule("0.7.40",downloading,if(downloading)42 else null,false,null,{}, {})
     }
     private fun channels(name:String,theme:ThemeMode)=capture(name,theme){
         val icon=TopicIcon(TopicColor.Green,isGeneral=false)
