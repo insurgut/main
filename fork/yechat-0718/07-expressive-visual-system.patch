@@ -474,7 +474,7 @@ diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallHos
 +                        title=callPerson?.name ?: "@${call.peer}",
 +                        subtitle=when {
 +                            active?.reconnecting==true -> "Восстанавливаем связь…"
-+                            active?.connectedAt?.let{it>0}==true -> if(active?.muted==true)"Микрофон выключен" else "Идёт разговор"
++                            active?.connectedAt?.let{it>0}==true -> if(active.muted)"Микрофон выключен" else "Идёт разговор"
 +                            else -> "Звонок"
 +                        },
 +                        leading={Icon(painterResource(UiR.drawable.ic_call_filled),null,Modifier.size(24.dp))},
