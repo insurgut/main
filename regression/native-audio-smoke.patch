@@ -20,7 +20,7 @@
      testImplementation(libs.androidx.datastore.preferences)
 --- /dev/null
 +++ b/app/src/androidTest/kotlin/dev/kyralabs/pingogram/navigation/NativeAudioSmokeTest.kt
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,183 @@
 +package dev.kyralabs.pingogram.navigation
 +
 +import android.Manifest
@@ -155,6 +155,7 @@
 +            assertTrue("native audio never rendered a frame",ready.await(30,TimeUnit.SECONDS))
 +            assertNull("native audio failure",error.get())
 +            until("authenticated microphone frames"){frames.get()>=20}
++            Log.i("YeChatNativeSmoke","native render and authenticated capture verified, frames=${frames.get()}")
 +            assertEquals(AudioManager.MODE_IN_COMMUNICATION,manager.mode)
 +            val available=engine.availableAudioDevices()
 +            Log.i("YeChatNativeSmoke","available audio devices: "+available.map{it.type})
@@ -177,8 +178,9 @@
 +            val beforeHome=frames.get()
 +            until("foreground service carries real microphone capture in background"){frames.get()>=beforeHome+30}
 +            assertTrue(NativeAudioSmokeHarness.active(id))
++            Log.i("YeChatNativeSmoke","background capture verified, frames=${frames.get()-beforeHome}")
 +            val oldConnection=connections.get()
-+            lastSocket.get()?.cancel()
++            assertTrue("fixture could not close socket",requireNotNull(lastSocket.get()).close(1012,"synthetic reconnect"))
 +            until("websocket reconnected",25000){connections.get()>oldConnection}
 +            val beforeReconnect=frames.get()
 +            until("encrypted microphone frames resume after reconnection"){frames.get()>=beforeReconnect+20}
@@ -190,6 +192,7 @@
 +            until("muted encrypted PCM continues"){mutedFrames.get()>=20}
 +            measureMute.set(false)
 +            assertEquals("muting must send zeros",0,nonzeroMuted.get())
++            Log.i("YeChatNativeSmoke","notification mute sends zero PCM, frames=${mutedFrames.get()}")
 +            val end=requireNotNull(callNotification(context)).actions.first{it.title.toString()=="Завершить"}
 +            end.actionIntent.send()
 +            until("notification ended foreground session"){!NativeAudioSmokeHarness.active(id)&&callNotification(context)==null}
