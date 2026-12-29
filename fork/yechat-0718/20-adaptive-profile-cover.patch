@@ -1,0 +1,36 @@
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YeChatPeerProfile.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YeChatPeerProfile.kt
+@@ -38,7 +38,9 @@
+ /** Same coordinate space for the editor, palette preview and expanded profile. */
+ fun profileArtworkHeight(width: Dp, ratio: Float?, scale: Float): Dp {
+     val base = ratio?.let { (width * it).coerceIn(260.dp, 370.dp) } ?: 310.dp
+-    return base * scale.coerceIn(1f, 1.45f)
++    // Only the two lines of text grow with the user's font setting. Scaling the whole
++    // artwork also enlarged the unchanged avatar and empty space, hiding the actions.
++    return base + 96.dp * (scale.coerceIn(1f, 2f) - 1f)
+ }
+ 
+ internal val LocalPeerPresentation = staticCompositionLocalOf<PeerPresentation?> { null }
+--- /dev/null
++++ b/feature/profile/src/test/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileArtworkHeightTest.kt
+@@ -0,0 +1,20 @@
++package dev.kyralabs.pingogram.feature.profile.ui
++
++import androidx.compose.ui.unit.dp
++import org.junit.Test
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++
++class ProfileArtworkHeightTest {
++    @Test fun normalLayoutRemainsUnchanged(){
++        assertEquals(310.dp, profileArtworkHeight(411.dp,null,1f))
++        assertEquals(260.dp, profileArtworkHeight(411.dp,.5f,1f))
++        assertEquals(370.dp, profileArtworkHeight(411.dp,1.5f,1f))
++    }
++    @Test fun highFontScalesTextSpaceRatherThanWholeArtwork(){
++        assertEquals(358.dp,profileArtworkHeight(320.dp,null,1.5f))
++        assertEquals(406.dp,profileArtworkHeight(320.dp,null,2f))
++        assertTrue(profileArtworkHeight(320.dp,null,1.5f)<310.dp*1.45f)
++        assertEquals(406.dp,profileArtworkHeight(320.dp,null,3f))
++    }
++}
