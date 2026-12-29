@@ -1,0 +1,374 @@
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+@@ -604,6 +604,7 @@
+ 
+     private val contacts get() = account.node("contacts")
+     private val peers get() = account.node("peers")
++    private val historyCache = YeChatHistoryCache<List<Message>>()
+     private val keys get() = account.getJSONObject("keys")
+     private fun save() = vault.save(state)
+     private fun authorized(method: String, path: String, body: JSONObject? = null) = Wire.api(method, path, token, body)
+@@ -917,6 +918,7 @@
+     }
+ 
+     private fun discardOldOutbox(profile: JSONObject) {
++        historyCache.clear()
+         profile.remove("outbox")
+         val chats = profile.optJSONObject("peers") ?: return
+         for (peer in chats.keys()) {
+@@ -1136,6 +1138,7 @@
+     }
+ 
+     @Synchronized fun clearSession() {
++        historyCache.clear()
+         if (name.isBlank()) return
+         account.remove("token"); state.remove("active"); save()
+     }
+@@ -1439,6 +1442,7 @@
+         history?.keys()?.asSequence()?.forEach { id -> maxSeq = max(maxSeq, history.optJSONObject(id)?.optLong("seq") ?: 0L) }
+         val hidden = account.node("hidden_chats")
+         hidden.put(peer, max(maxSeq, hidden.optLong(peer)))
++        historyCache.invalidate(peer)
+         if (removeFromList) {
+             peers.remove(peer)
+             account.node("drafts").remove(peer)
+@@ -1618,6 +1622,7 @@
+         val localId = nextLocalMessageId(account.optLong("last_local_id"))
+         account.put("last_local_id", localId)
+         record.put("local_id", localId)
++        historyCache.invalidate(peer)
+         peers.node(peer).node("history").put(id, record)
+         val outgoing = json("recipient" to peer, "client_id" to id, "ciphertext" to sealed,
+             "recipient_key" to encryptionFingerprint(targetKey.getString("encryption_key")))
+@@ -1645,6 +1650,7 @@
+                 if (terminalRejection(error.status, error.code)) {
+                     val rejected = batch?.objects() ?: listOf(next)
+                     for (item in rejected) {
++                        historyCache.invalidate(item.getString("recipient"))
+                         val history = peers.node(item.getString("recipient")).node("history")
+                         val id = item.getString("client_id")
+                         history.optJSONObject(id)?.takeIf { it.optBoolean("pending") }?.let {
+@@ -1683,6 +1689,7 @@
+             reply.getString("client_id"), reply.getString("recipient"), reply.getLong("seq")))
+         val local = peers.node(item.getString("recipient")).node("history").optJSONObject(item.getString("client_id"))
+             ?: return // A pre-upgrade local chat may already have been deleted.
++        historyCache.invalidate(item.getString("recipient"))
+         local.put("seq", reply.getLong("seq")).put("time", reply.getLong("created_at")).put("pending", false)
+     }
+ 
+@@ -1692,6 +1699,7 @@
+         val sealed = Encryption.seal(keys, targetKey, name, peer, message.id, message.version+1, text)
+         val answer = authorized("POST", "/v1/messages/${message.seq}/edit", json("revision" to message.version, "ciphertext" to sealed,
+             "recipient_key" to encryptionFingerprint(targetKey.getString("encryption_key"))))
++        historyCache.invalidate(peer)
+         peers.node(peer).node("history").getJSONObject(message.id).put("text",text).put("version",answer.getInt("revision")).put("edited",true)
+         save()
+         return snapshot()
+@@ -1709,12 +1717,14 @@
+             "recipient_key" to encryptionFingerprint(targetKey.getString("encryption_key")),
+         ))
+         val local = peers.node(peer).node("history").getJSONObject(message.id)
++        historyCache.invalidate(peer)
+         local.put("text", caption).put("media", metadata).put("version", answer.getInt("revision")).put("edited", true)
+         save()
+         return snapshot()
+     }
+ 
+     @Synchronized fun delete(peer: String, message: Message, forEveryone: Boolean = true): AccountView {
++        historyCache.invalidate(peer)
+         if (message.rejected != 0 && !forEveryone) {
+             peers.node(peer).node("history").remove(message.id)
+             save()
+@@ -1740,7 +1750,7 @@
+         val id=item.getString("client_id")
+         val history=peers.node(remote).node("history")
+         val old=history.optJSONObject(id)
+-        if (item.optBoolean("deleted")) { history.remove(id); return }
++        if (item.optBoolean("deleted")) { historyCache.invalidate(remote); history.remove(id); return }
+         val version=max(item.optInt("revision",1),1)
+         if (sender==name || (old!=null && old.optInt("version")>=version)) return
+         val attachment = item.optString("attachment_id")
+@@ -1768,6 +1778,7 @@
+             runCatching { JSONObject(plaintext) }.getOrNull() ?: return
+         } else null
+         val text = media?.optString("caption") ?: forwarded?.optString("text") ?: plaintext
++        historyCache.invalidate(remote)
+         history.put(id,json("media" to media,"id" to id,"seq" to item.getLong("seq"),"reply_to" to item.optLong("reply_to"),"text" to text,"time" to item.getLong("created_at"),
+             "forwarded_from" to (forwarded?.optString("from") ?: media?.optString("forwarded_from")).orEmpty().take(80),
+             "mine" to false,"version" to version,"edited" to (version>1)))
+@@ -1963,6 +1974,7 @@
+             val response = authorized("GET", "/v1/me/hidden-messages?after=$after")
+             val items = response.items("items")
+             if (items.length() == 0) break
++            historyCache.clear()
+             val hidden = account.node("hidden_messages")
+             for (index in 0 until items.length()) {
+                 hidden.put(items.getLong(index).toString(), true)
+@@ -1976,14 +1988,14 @@
+     private fun refreshProfilePresence(openChat: String?) {
+         val now = android.os.SystemClock.elapsedRealtime()
+         if (now < nextProfileRefresh) return
+-        nextProfileRefresh = now + 20_000
++        nextProfileRefresh = now + 10_000
+         val handles = peers.keys().asSequence().filter { handlePattern.matches(it) && it != name }.toList()
+         val targets = buildList {
+             if (openChat != null && openChat != name && handlePattern.matches(openChat)) add(openChat)
+             if (handles.isNotEmpty()) {
+                 val offset = profileRefreshOffset % handles.size
+-                repeat(minOf(5, handles.size)) { add(handles[(offset + it) % handles.size]) }
+-                profileRefreshOffset = (offset + 5) % handles.size
++                repeat(minOf(2, handles.size)) { add(handles[(offset + it) % handles.size]) }
++                profileRefreshOffset = (offset + 2) % handles.size
+             }
+         }.distinct()
+         var changed = false
+@@ -2060,13 +2072,20 @@
+                 localNote = local?.optString("note").orEmpty(),
+             )
+         }
+-        val history=peers.keys().asSequence().associateWith {
+-            peers.getJSONObject(it).node("history").keys().asSequence().mapNotNull { id ->
+-                val data=peers.getJSONObject(it).node("history").optJSONObject(id)
+-                data?.takeUnless { row -> account.node("hidden_messages").has(row.optLong("seq").toString()) }?.let { d -> Message(d.optLong("seq", d.optLong("local_id")), id, d.optString("text"), d.optLong("time"), d.optBoolean("mine"),
+-                    d.optInt("version",1),d.optBoolean("edited"),d.optBoolean("pending"), d.optJSONObject("media"), d.optLong("reply_to"), d.optString("forwarded_from"), d.optInt("rejected")) }
+-            }.sortedWith(compareBy<Message>{m->m.time}.thenBy{m->m.seq}).toList()
+-        }
++        val currentAccount = account
++        val hiddenMessages = currentAccount.node("hidden_messages")
++        val currentPeers = peers
++        val history = currentPeers.keys().asSequence().associateWith { peer ->
++            val rows = currentPeers.getJSONObject(peer).node("history")
++            historyCache.get(currentAccount, peer, rows) {
++                rows.keys().asSequence().mapNotNull { id ->
++                    rows.optJSONObject(id)?.takeUnless { row -> hiddenMessages.has(row.optLong("seq").toString()) }
++                        ?.let { d -> Message(d.optLong("seq", d.optLong("local_id")), id, d.optString("text"), d.optLong("time"), d.optBoolean("mine"),
++                            d.optInt("version",1),d.optBoolean("edited"),d.optBoolean("pending"), d.optJSONObject("media"), d.optLong("reply_to"), d.optString("forwarded_from"), d.optInt("rejected")) }
++                }.sortedWith(compareBy<Message>{m->m.time}.thenBy{m->m.seq}).toList()
++            }
++        }
++        historyCache.retain(history.keys)
+         val drafts = account.node("drafts").let { saved ->
+             saved.keys().asSequence().associateWith { peer ->
+                 val draft = saved.getJSONObject(peer)
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayClient.kt
+@@ -546,20 +546,22 @@
+             if (chat != oldChat || old?.folders != view.folders) {
+                 emitChat(view, id, chat.username, chat)
+             }
+-            val (prior, after) = publishedHistoryDelta(
+-                oldChat,
+-                old?.history?.get(chat.username).orEmpty(),
+-                view.history[chat.username].orEmpty(),
+-            )
++            if (oldChat?.markedUnread != chat.markedUnread) {
++                events.emit(TdApi.UpdateChatIsMarkedAsUnread(id, chat.markedUnread))
++            }
++            val oldHistory = old?.history?.get(chat.username).orEmpty()
++            val newHistory = view.history[chat.username].orEmpty()
++            val oldDetails = old?.chatDetails?.takeIf { it.peer == chat.username }
++            val newDetails = view.chatDetails?.takeIf { it.peer == chat.username }
++            if (oldChat != null && oldHistory === newHistory && oldDetails == newDetails &&
++                !notifications.hasActive(chat.profileId)) continue
++            val (prior, after) = publishedHistoryDelta(oldChat, oldHistory, newHistory)
+             if (old != null) {
+                 notifications.update(
+                     view, chat, prior.keys, after.values,
+                     open = hideBackgroundAlert(openChat, chat.username, MainRelayWindow.isVisible.value),
+                     knownChat = oldChat?.username == chat.username,
+                 )
+-            }
+-            if (oldChat?.markedUnread != chat.markedUnread) {
+-                events.emit(TdApi.UpdateChatIsMarkedAsUnread(id, chat.markedUnread))
+             }
+             // CreatePrivateChat can expose a composer before the peer appears in AccountView.chats.
+             // The repository consumes this event, not the SendMessage response.
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayNotifications.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainRelayNotifications.kt
+@@ -8,6 +8,8 @@
+     private val emit: suspend (TdApi.Update) -> Unit,
+ ) {
+     private val notifications = mutableMapOf<Int, LinkedHashMap<Int, Long>>()
++
++    fun hasActive(group: Int): Boolean = !notifications[group].isNullOrEmpty()
+ 
+     fun settings(scope: TdApi.NotificationSettingsScope): TdApi.ScopeNotificationSettings {
+         val saved = relay.notificationSettings(scope.constructor)
+--- /dev/null
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatHistoryCache.kt
+@@ -0,0 +1,21 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++internal class YeChatHistoryCache<T> {
++    private data class Entry<T>(val source: Any, val value: T)
++    private var owner: Any? = null
++    private val entries = mutableMapOf<String, Entry<T>>()
++
++    fun get(account: Any, peer: String, source: Any, load: () -> T): T {
++        if (owner !== account) {
++            clear()
++            owner = account
++        }
++        val entry = entries[peer]
++        if (entry != null && entry.source === source) return entry.value
++        return load().also { entries[peer] = Entry(source, it) }
++    }
++
++    fun invalidate(peer: String) { entries.remove(peer) }
++    fun retain(peers: Set<String>) { entries.keys.retainAll(peers) }
++    fun clear() { entries.clear(); owner = null }
++}
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatEchoGuard.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatEchoGuard.kt
+@@ -10,13 +10,17 @@
+  */
+ internal class YeChatEchoGuard(
+     private val blockSize: Int = 320,
+-    historyFrames: Int = 18,
++    historyFrames: Int = 24,
+ ) {
+     private val lock = Any()
+     private val ring = ShortArray(blockSize * historyFrames)
+     private var next = 0
+     private var count = 0
+     private var lastPlayedAt = Long.MIN_VALUE
++    private var generation = 0L
++    private var captureGeneration = -1L
++    private var lastLag = -1
++    private var stableMatches = 0
+     private val raw = ShortArray(ring.size)
+     private val coarse = IntArray(ring.size / 4)
+     private val sumPower = LongArray(coarse.size + 1)
+@@ -33,6 +37,7 @@
+         if (lastPlayedAt != Long.MIN_VALUE && nowMs - lastPlayedAt > 100) {
+             next = 0
+             count = 0
++            generation++
+         }
+         pcm.copyInto(ring, next)
+         next = (next + blockSize) % ring.size
+@@ -44,6 +49,7 @@
+         next = 0
+         count = 0
+         lastPlayedAt = Long.MIN_VALUE
++        generation++
+     }
+ 
+     private data class Match(val index:Int,val score:Double,val gain:Double,val power:Double,val dot:Double)
+@@ -97,7 +103,12 @@
+         for(i in mic.indices){signal[i]=mic[i].toDouble();micPower+=signal[i]*signal[i]}
+         if(micPower<blockSize*30.0*30.0)return false
+         val size=synchronized(lock){
+-            if(count<blockSize||nowMs-lastPlayedAt>360)return false
++            if (captureGeneration != generation) {
++                captureGeneration = generation
++                lastLag = -1
++                stableMatches = 0
++            }
++            if(count<blockSize||nowMs-lastPlayedAt>360){ stableMatches = 0; lastLag = -1; return false }
+             val from=(next-count+ring.size)%ring.size
+             val first=minOf(count,ring.size-from)
+             ring.copyInto(raw,0,from,from+first)
+@@ -110,8 +121,18 @@
+             coarse[i]=value
+             sumPower[i+1]=sumPower[i]+value.toLong()*value
+         }
+-        val first=findMatch(signal,size)?:return false
+-        if(first.score<0.52||first.gain !in -2.0..2.0)return false
++        val first=findMatch(signal,size)
++        if (first == null || first.score < 0.52 || first.gain !in -4.0..4.0) {
++            stableMatches = 0
++            lastLag = -1
++            return false
++        }
++        val lag = size - first.index
++        stableMatches = if (lastLag >= 0 && abs(lag - lastLag) <= blockSize / 4) {
++            minOf(stableMatches + 1, 4)
++        } else 1
++        lastLag = lag
++        val stable = stableMatches >= 3
+         var firstGain=first.gain
+         var secondIndex=-1
+         var secondGain=0.0
+@@ -143,10 +164,11 @@
+                 }
+             }
+         }
+-        if(secondIndex<0&&first.score<0.80)return false
++        if(secondIndex<0&&first.score<(if (stable) 0.61 else 0.80))return false
+         for(i in mic.indices){
+             val extra=if(secondIndex>=0)secondGain*raw[secondIndex+i] else 0.0
+-            mic[i]=(signal[i]-0.92*(firstGain*raw[first.index+i]+extra)).roundToInt()
++            val strength = if (first.score >= 0.90 || stable || secondIndex >= 0) 0.97 else 0.92
++            mic[i]=(signal[i]-strength*(firstGain*raw[first.index+i]+extra)).roundToInt()
+                 .coerceIn(Short.MIN_VALUE.toInt(),Short.MAX_VALUE.toInt()).toShort()
+         }
+         return true
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatHistoryCacheTest.kt
+@@ -0,0 +1,30 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import org.junit.Assert.*
++import org.junit.Test
++
++class YeChatHistoryCacheTest {
++    @Test fun reusesUnchangedHistoryAndInvalidatesOnlyChangedPeer() {
++        val cache = YeChatHistoryCache<List<Int>>()
++        val owner = Any(); val a = Any(); val b = Any()
++        var loads = 0
++        fun read(peer: String, source: Any) = cache.get(owner, peer, source) { loads++; listOf(loads) }
++        val first = read("alpha", a); val other = read("beta", b)
++        repeat(1000) { assertSame(first, read("alpha", a)); assertSame(other, read("beta", b)) }
++        assertEquals(2, loads)
++        cache.invalidate("alpha")
++        assertNotSame(first, read("alpha", a)); assertSame(other, read("beta", b))
++        assertEquals(3, loads)
++        cache.retain(setOf("alpha"))
++        assertNotSame(other, read("beta", b))
++    }
++    @Test fun replacementSourceAndAccountCannotReuseOldHistory() {
++        val cache = YeChatHistoryCache<List<Int>>()
++        val account = Any(); val source = Any(); val other = Any()
++        val a = cache.get(account, "peer", source) { listOf(1) }
++        assertEquals(listOf(2), cache.get(account, "peer", other) { listOf(2) })
++        assertEquals(listOf(3), cache.get(Any(), "peer", source) { listOf(3) })
++        cache.clear()
++        assertNotSame(a, cache.get(account, "peer", source) { listOf(1) })
++    }
++}
+--- a/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatEchoGuardTest.kt
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/YeChatEchoGuardTest.kt
+@@ -75,6 +75,32 @@
+     }
+ 
+     @Test
++    fun suppressesStrongEchoAndLearnsRepeatableDelayDuringMixedSpeech() {
++        prime()
++        val local = shortNoise(size, 821)
++        val strongEcho = ShortArray(size) { (history[500 + it] * 2.8).toInt().coerceIn(-32768,32767).toShort() }
++        val strongBefore = rms(strongEcho)
++        assertTrue(guard.reduce(strongEcho, 359))
++        assertTrue(rms(strongEcho) < strongBefore * .18)
++        guard.reset()
++        prime()
++        for (frame in 0..3) {
++            val next = shortNoise(size, 100 + frame)
++            guard.played(next, 360L + 20L * frame)
++            val offset = 800 + frame * size
++            val mic = ShortArray(size) { (history[offset + it] * .7 + local[it] * .45).toInt().toShort() }
++            val original = mic.copyOf()
++            val reduced = guard.reduce(mic, 361L + 20L * frame)
++            if (frame == 3) {
++                assertTrue(reduced)
++                val wanted = ShortArray(size) { (local[it] * .45).toInt().toShort() }
++                fun error(a: ShortArray) = rms(ShortArray(size) { (a[it] - wanted[it]).toShort() })
++                assertTrue(error(mic) < error(original) * .55)
++            }
++        }
++    }
++
++    @Test
+     fun oldPlaybackAndRouteChangesDoNotChangeMicrophone() {
+         prime()
+         val echo = history.copyOfRange(250, 570)
