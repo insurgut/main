@@ -190,61 +190,101 @@ func prepareAPK(ctx context.Context, dir string, r clientReleaseManifest, fetch 
 	return target, nil
 }
 
-type apkCache struct {
-	mu      sync.Mutex
+type apkCacheEntry struct {
 	ready   string
-	digest  string
 	busy    bool
 	retryAt time.Time
-	streams chan struct{}
 }
 
-func (c *apkCache) request(dir string, r clientReleaseManifest) string {
-	if !r.hasAPKParts() {
+type apkCache struct {
+	mu        sync.Mutex
+	entries   map[string]*apkCacheEntry
+	retained  map[string]bool
+	preparing int
+	streams   chan struct{}
+}
+
+func (r clientReleaseManifest) previousAPK(origin string) *clientReleaseManifest {
+	p := r.Previous
+	if p == nil || !p.hasAPKParts() || p.URL != origin+p.apkPath() ||
+		p.APKSHA256 == r.APKSHA256 || compareAppVersion(p.Version, r.Version) >= 0 {
+		return nil
+	}
+	return p
+}
+
+func (c *apkCache) pruneLocked(dir string) {
+	for digest, entry := range c.entries {
+		if !c.retained[digest] && !entry.busy {
+			delete(c.entries, digest)
+		}
+	}
+	if files, err := os.ReadDir(dir); err == nil {
+		for _, f := range files {
+			name := f.Name()
+			digest := strings.TrimSuffix(name, ".apk")
+			if f.IsDir() || !strings.HasSuffix(name, ".apk") || !apkHashPattern.MatchString(digest) || c.retained[digest] {
+				continue
+			}
+			if entry := c.entries[digest]; entry == nil || !entry.busy {
+				_ = os.Remove(filepath.Join(dir, name))
+			}
+		}
+	}
+}
+
+func (c *apkCache) request(dir string, r clientReleaseManifest, retained map[string]bool) string {
+	if !r.hasAPKParts() || !retained[r.APKSHA256] {
 		return ""
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.ready != "" && c.digest == r.APKSHA256 {
-		if info, err := os.Stat(c.ready); err == nil && info.Size() == r.APKSize {
-			return c.ready
-		}
-		c.ready = ""
+	if c.entries == nil {
+		c.entries = make(map[string]*apkCacheEntry)
 	}
-	if c.busy || c.digest == r.APKSHA256 && time.Now().Before(c.retryAt) {
+	c.retained = retained
+	c.pruneLocked(dir)
+	entry := c.entries[r.APKSHA256]
+	if entry == nil {
+		entry = &apkCacheEntry{}
+		c.entries[r.APKSHA256] = entry
+	}
+	if entry.ready != "" {
+		if info, err := os.Stat(entry.ready); err == nil && info.Size() == r.APKSize {
+			return entry.ready
+		}
+		entry.ready = ""
+	}
+	if entry.busy || c.preparing >= 2 || time.Now().Before(entry.retryAt) {
 		return ""
 	}
-	c.digest = r.APKSHA256
-	c.ready = ""
-	c.busy = true
+	entry.busy = true
+	c.preparing++
 	go func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
 		path, err := prepareAPK(ctx, dir, r, githubAPKFetcher(r.APKCommit))
 		c.mu.Lock()
 		defer c.mu.Unlock()
-		c.busy = false
+		entry.busy = false
+		c.preparing--
 		if err != nil {
-			c.retryAt = time.Now().Add(time.Minute)
-			return
+			entry.retryAt = time.Now().Add(time.Minute)
+		} else {
+			entry.ready = path
+			entry.retryAt = time.Time{}
 		}
-		c.ready = path
-		c.retryAt = time.Time{}
-		// This directory holds only verified application download objects.
-		if files, err := os.ReadDir(dir); err == nil {
-			for _, f := range files {
-				name := f.Name()
-				if !f.IsDir() && name != filepath.Base(path) && strings.HasSuffix(name, ".apk") && apkHashPattern.MatchString(strings.TrimSuffix(name, ".apk")) {
-					_ = os.Remove(filepath.Join(dir, name))
-				}
-			}
-		}
+		c.pruneLocked(dir)
 	}()
 	return ""
 }
 
-func (s *service) hostedAPK(r clientReleaseManifest) string {
-	return s.apkCache.request(filepath.Join(filepath.Dir(s.files), "apk-cache"), r)
+func (s *service) hostedAPK(r, current clientReleaseManifest) string {
+	retained := map[string]bool{current.APKSHA256: true}
+	if previous := current.previousAPK(s.origin); previous != nil {
+		retained[previous.APKSHA256] = true
+	}
+	return s.apkCache.request(filepath.Join(filepath.Dir(s.files), "apk-cache"), r, retained)
 }
 
 func (s *service) apkDownload(w http.ResponseWriter, r *http.Request) {
@@ -253,13 +293,22 @@ func (s *service) apkDownload(w http.ResponseWriter, r *http.Request) {
 		reject(w, 405, "method_not_allowed")
 		return
 	}
-	release := configuredClientRelease()
+	current := configuredClientRelease()
+	release := current
 	latest := r.URL.Path == "/downloads/latest.apk"
-	if !release.hasAPKParts() || (!latest && r.URL.Path != release.apkPath()) {
+	if !current.hasAPKParts() || current.URL != s.origin+current.apkPath() {
 		reject(w, 404, "download_not_found")
 		return
 	}
-	path := s.hostedAPK(release)
+	if !latest && r.URL.Path != current.apkPath() {
+		previous := current.previousAPK(s.origin)
+		if previous == nil || r.URL.Path != previous.apkPath() {
+			reject(w, 404, "download_not_found")
+			return
+		}
+		release = *previous
+	}
+	path := s.hostedAPK(release, current)
 	if path == "" {
 		w.Header().Set("Retry-After", "15")
 		w.Header().Set("Cache-Control", "no-store")

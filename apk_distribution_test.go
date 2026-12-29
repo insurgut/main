@@ -84,7 +84,7 @@ func TestHostedAPKRangeAndBannerBeforeVerification(t *testing.T) {
 	}
 	// A pending verification cannot advertise an update.
 	f.s.apkCache.mu.Lock()
-	f.s.apkCache.busy = true
+	f.s.apkCache.entries = map[string]*apkCacheEntry{r.APKSHA256: {busy: true}}
 	f.s.apkCache.mu.Unlock()
 	var pending appUpdateReply
 	f.request("GET", "/v1/app-update?version=0.7.22", "", nil, 200, &pending)
@@ -93,9 +93,7 @@ func TestHostedAPKRangeAndBannerBeforeVerification(t *testing.T) {
 	}
 	// Model a completed verification, not just a filename on disk.
 	f.s.apkCache.mu.Lock()
-	f.s.apkCache.busy = false
-	f.s.apkCache.ready = path
-	f.s.apkCache.digest = r.APKSHA256
+	f.s.apkCache.entries[r.APKSHA256] = &apkCacheEntry{ready: path}
 	f.s.apkCache.mu.Unlock()
 	var reply appUpdateReply
 	f.request("GET", "/v1/app-update?version=0.7.22", "", nil, 200, &reply)
@@ -142,5 +140,65 @@ func TestHostedAPKRangeAndBannerBeforeVerification(t *testing.T) {
 	f.s.routes().ServeHTTP(recorder, bad)
 	if recorder.Code != 404 {
 		t.Fatalf("unexpected APK path %d", recorder.Code)
+	}
+}
+
+func TestPreviousAPKRemainsResumableAfterNewRelease(t *testing.T) {
+	f := newChatActionFixture(t)
+	current, _, paths := testAPKDistribution()
+	current.URL = f.s.origin + current.apkPath()
+	priorBytes := []byte("previous signed apk bytes")
+	previous := clientReleaseManifest{Version: "0.7.22", APKCommit: strings.Repeat("b", 64), APKSHA256: testAPKDigest(priorBytes), APKSize: int64(len(priorBytes))}
+	previous.URL = f.s.origin + previous.apkPath()
+	current.Previous = &previous
+	config := filepath.Join(t.TempDir(), "manifest.json")
+	raw, _ := json.Marshal(current)
+	if err := os.WriteFile(config, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("YECHAT_RELEASE_MANIFEST", config)
+	t.Setenv("YECHAT_LATEST_VERSION", "")
+	t.Setenv("YECHAT_UPDATE_URL", "")
+	dir := filepath.Join(filepath.Dir(f.s.files), "apk-cache")
+	currentPath, err := prepareAPK(context.Background(), dir, current, func(_ context.Context, path string, _ int64) ([]byte, error) { return paths[path], nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	previousPath := filepath.Join(dir, previous.APKSHA256+".apk")
+	if err := os.WriteFile(previousPath, priorBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	f.s.apkCache.entries = map[string]*apkCacheEntry{current.APKSHA256: {ready: currentPath}, previous.APKSHA256: {ready: previousPath}}
+	obsolete := filepath.Join(dir, strings.Repeat("c", 64)+".apk")
+	if err := os.WriteFile(obsolete, []byte("obsolete"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{previous.apkPath(), "/downloads/latest.apk", previous.apkPath()} {
+		req := httptest.NewRequest(http.MethodGet, f.s.origin+path, nil)
+		req.Header.Set("Range", "bytes=0-4")
+		w := httptest.NewRecorder()
+		f.s.routes().ServeHTTP(w, req)
+		want := "first"
+		if path == previous.apkPath() {
+			want = "previ"
+		}
+		if w.Code != 206 || w.Body.String() != want {
+			t.Fatalf("%s: %d %q", path, w.Code, w.Body.String())
+		}
+	}
+	if !matchesAPK(previousPath, previous) || !matchesAPK(currentPath, current) {
+		t.Fatal("active release evicted")
+	}
+	if _, err := os.Stat(obsolete); !os.IsNotExist(err) {
+		t.Fatal("obsolete cache not pruned")
+	}
+	var reply appUpdateReply
+	f.request("GET", "/v1/app-update?version=0.7.22", "", nil, 200, &reply)
+	if reply.Version != current.Version || reply.SHA256 != current.APKSHA256 {
+		t.Fatalf("old version advertised: %+v", reply)
+	}
+	previous.URL = "https://untrusted.invalid/" + previous.apkName()
+	if current.previousAPK(f.s.origin) != nil {
+		t.Fatal("accepted foreign previous URL")
 	}
 }

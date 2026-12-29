@@ -57,11 +57,12 @@ func appUpdateFor(client, latest, download, domain string) appUpdateReply {
 }
 
 type clientReleaseManifest struct {
-	Version   string `json:"version"`
-	URL       string `json:"url"`
-	APKCommit string `json:"apk_commit,omitempty"`
-	APKSHA256 string `json:"apk_sha256,omitempty"`
-	APKSize   int64  `json:"apk_size,omitempty"`
+	Version   string                 `json:"version"`
+	URL       string                 `json:"url"`
+	APKCommit string                 `json:"apk_commit,omitempty"`
+	APKSHA256 string                 `json:"apk_sha256,omitempty"`
+	APKSize   int64                  `json:"apk_size,omitempty"`
+	Previous  *clientReleaseManifest `json:"previous,omitempty"`
 }
 
 func readClientRelease(path string) clientReleaseManifest {
@@ -102,7 +103,7 @@ func (s *service) handleAppUpdate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "public, max-age=300")
 	release := configuredClientRelease()
 	if release.APKCommit != "" {
-		if !release.hasAPKParts() || release.URL != s.origin+release.apkPath() || s.hostedAPK(release) == "" {
+		if !release.hasAPKParts() || release.URL != s.origin+release.apkPath() || s.hostedAPK(release, release) == "" {
 			w.Header().Set("Cache-Control", "no-store")
 			write(w, 200, appUpdateReply{})
 			return
