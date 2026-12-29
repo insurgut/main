@@ -46,7 +46,15 @@ jobs:
         id: sdk
         run: |
           set -euo pipefail
-          sdkmanager --list --channel=0 > sdk-images.txt
+          manager="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if ! test -x "$manager"; then
+            manager="$(find -L "${ANDROID_HOME}/cmdline-tools" -type f -path '*/bin/sdkmanager' 2>/dev/null | sort -V | tail -1 || true)"
+          fi
+          if ! test -x "$manager"; then
+            manager="$(command -v sdkmanager || true)"
+          fi
+          test -x "$manager"
+          "$manager" --list --channel=0 > sdk-images.txt
           level=35
           for candidate in 37 36; do
             if grep -Fq "system-images;android-${candidate};google_apis;x86_64" sdk-images.txt; then

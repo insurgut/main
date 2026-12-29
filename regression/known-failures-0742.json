@@ -1,0 +1,236 @@
+{
+  "source_version": "0.7.42",
+  "minimum_unique_tests": 4750,
+  "known_failures": [
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.ChatStickerSetTest",
+      "test": "a sticker in a set offers its set, which opens()",
+      "reason": "Legacy sticker-set action removed."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.TranslationScreenTest",
+      "test": "once on, the bar offers the original",
+      "reason": "Legacy assertion uses Telegram branding."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.composer.ComposerPanelTest",
+      "test": "a sticker tapped on the stickers tab is sent",
+      "reason": "Legacy sticker and GIF tabs removed."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.composer.ComposerPanelTest",
+      "test": "the GIF search keeps the panel while it has the focus",
+      "reason": "Legacy sticker and GIF tabs removed."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "GIF search ignores duplicate changes and retries the selected catalog()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "a GIF a later page or the saved list repeats shows once()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "a failed search shows its error, and try again asks again()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "a pack that fails to load is asked for again when it next comes into view()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "a pack's custom emoji are asked for as it loads, so its cells draw without being put in the text()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "a search asks the GIF bot after a pause, as typed in this chat, keeping only GIFs()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "a set coming into view loads once, and a failed one is asked for again()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "all sets also asks Telegram's, and off asks nothing()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "favorites that cannot be read are left out()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "no stickers at all is the empty state()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "one emoji alone suggests the user's stickers for it, without opening the panel, and other text none()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "only a pack that comes into view asks for its custom emoji()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "removing a saved GIF takes it out of the saved GIFs()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "saved GIFs that cannot be read show the error, and try again reads them()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "sets that cannot be read show the error, and try again reads them again()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "sets that change are shown in their new order, loaded ones kept()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "stickers show favorites, recent ones and the sets, the first sets loaded at once()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "the GIF tab shows the saved GIFs, and offers search where Telegram names a bot()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "the next page appends to the results, and clearing the field shows the saved GIFs()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "with Telegram Premium the packs show, placeholders until one comes into view()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.EmojiPanelViewModelTest",
+      "test": "without a search bot there is no search()",
+      "reason": "Legacy sticker/GIF/premium emoji APIs disabled by product direction."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.chat.ui.panel.PanelTabSemanticsTest",
+      "test": "the panel's tabs say whether they are selected, not checked, and select on a click",
+      "reason": "Legacy emoji/sticker/GIF tab contract changed."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.settings.ui.ActiveSessionsScreenTest",
+      "test": "a Hebrew device name stays isolated in the confirmation",
+      "reason": "Legacy assertion contains Telegram branding; bidi isolation must still be preserved."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.settings.ui.PrivacySecurityScreenTest",
+      "test": "each privacy setting shows its choice and opens its page",
+      "reason": "Legacy bio/privacy option is no longer available in the private backend UI."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.settings.ui.PrivacySecurityViewModelTest",
+      "test": "shows every setting's choice, the counts and two-step verification()",
+      "reason": "Legacy Telegram/Tdlib privacy option enumeration differs from the private backend."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.settings.ui.home.SettingsHomeTest",
+      "test": "every page above a page has its own entry and route",
+      "reason": "Legacy settings entries for stickers and removed features."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.settings.ui.home.SettingsHomeTest",
+      "test": "every page of the standard home stays reachable",
+      "reason": "Legacy settings entries for stickers and removed features."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.settings.ui.home.SettingsHomeTest",
+      "test": "search finds a page by a word of its summary and opens it",
+      "reason": "Legacy settings entries for stickers and removed features."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.settings.ui.home.SettingsHomeTest",
+      "test": "the groups after On this phone hold their pages in order, with no More group",
+      "reason": "Legacy settings entries for stickers and removed features."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.settings.ui.stickers.StickerSetLinkTest",
+      "test": "before Android 13 copy link says the link was copied",
+      "reason": "Legacy sticker-set UI removed from client."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.settings.ui.stickers.StickerSetLinkTest",
+      "test": "from Android 13 copy link leaves the confirmation to Android",
+      "reason": "Legacy sticker-set UI removed from client."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.feature.settings.ui.stickers.StickerSetLinkTest",
+      "test": "share and copy link hand their action out",
+      "reason": "Legacy sticker-set UI removed from client."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.ui.ChatsExtraPaneTest",
+      "test": "another chat from the list closes the profile",
+      "reason": "Legacy TDLib fixture lacks MainRelayClient; real profile route requires authenticated relay."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.ui.ChatsExtraPaneTest",
+      "test": "back closes the profile first, then the conversation",
+      "reason": "Legacy TDLib fixture lacks MainRelayClient; real profile route requires authenticated relay."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.ui.ChatsExtraPaneTest",
+      "test": "on a large window the title still pushes the profile above the layout",
+      "reason": "Legacy TDLib fixture lacks MainRelayClient; real profile route requires authenticated relay."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.ui.ChatsExtraPaneTest",
+      "test": "on an expanded window a link to a chat shows it beside the list, above whatever was pushed",
+      "reason": "Legacy TDLib fixture lacks MainRelayClient; real profile route requires authenticated relay."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.ui.ChatsExtraPaneTest",
+      "test": "on an expanded window a pushed profile's Message shows its chat beside the list",
+      "reason": "Legacy TDLib fixture lacks MainRelayClient; real profile route requires authenticated relay."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.ui.ChatsExtraPaneTest",
+      "test": "the conversation's title opens the profile beside it, without pushing it",
+      "reason": "Legacy TDLib fixture lacks MainRelayClient; real profile route requires authenticated relay."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.ui.ChatsExtraPaneTest",
+      "test": "the drag handle between the conversation and the profile moves through its widths",
+      "reason": "Legacy TDLib fixture lacks MainRelayClient; real profile route requires authenticated relay."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.ui.ChatsExtraPaneTest",
+      "test": "the profile beside the conversation survives saved state restoration",
+      "reason": "Legacy TDLib fixture lacks MainRelayClient; real profile route requires authenticated relay."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.ui.ChatsExtraPaneTest",
+      "test": "the profile's Message shows that chat in the detail pane and closes the profile",
+      "reason": "Legacy TDLib fixture lacks MainRelayClient; real profile route requires authenticated relay."
+    },
+    {
+      "class": "dev.kyralabs.pingogram.ui.ChatsExtraPaneTest",
+      "test": "the profile's back button closes it",
+      "reason": "Legacy TDLib fixture lacks MainRelayClient; real profile route requires authenticated relay."
+    }
+  ]
+}

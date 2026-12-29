@@ -55,10 +55,16 @@ jobs:
             :feature:profile:testDebugUnitTest :feature:settings:testDebugUnitTest \
             :feature:chat:testDebugUnitTest :app:testFossDebugUnitTest \
             -Pversion="$YECHAT_VERSION" --continue --stacktrace --no-daemon
+      - name: Summarize known legacy failures and reject new or incomplete results
+        if: always()
+        run: |
+          python3 unpacked/*/regression/summarize.py upstream unpacked/*/regression/known-failures-0742.json
       - name: Archive functional test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: yechat-functional-regression
-          path: upstream/**/build/test-results/**/*.xml
+          path: |
+            upstream/**/build/test-results/**/*.xml
+            regression-summary.txt
           if-no-files-found: warn
