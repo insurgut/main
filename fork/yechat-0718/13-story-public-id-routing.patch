@@ -1,0 +1,181 @@
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/Api.kt
+@@ -313,6 +313,24 @@
+ internal fun isProfileAddress(value: String): Boolean =
+     value.matches(Regex("[1-9][0-9]{2,7}")) || isPublicProfileId(value)
+ 
++internal fun preferredProfileAddress(numericId:Long, publicId:String?):String =
++    publicId?.takeIf(::isPublicProfileId)?.uppercase() ?: numericId.toString()
++
++internal fun presenceProfilePath(handle:String, publicId:String?):String =
++    publicId?.takeIf(::isPublicProfileId)?.uppercase()?.let{"/v1/users/id/$it"} ?: "/v1/users/$handle"
++
++internal fun storyAudienceAddresses(users:LongArray, publicId:(Long)->String?):JSONObject {
++    val external=JSONArray()
++    val legacy=JSONArray()
++    users.distinct().forEach{id->
++        val address=publicId(id)?.takeIf(::isPublicProfileId)?.uppercase()
++        if(address!=null)external.put(address) else legacy.put(id)
++    }
++    return json("people" to legacy).apply{
++        if(external.length()>0)put("people_public_ids",external)
++    }
++}
++
+ private object Wire {
+     private val normal = OkHttpClient.Builder()
+         .followRedirects(false).followSslRedirects(false)
+@@ -1030,11 +1048,11 @@
+         return profile
+     }
+ 
+-    @Synchronized fun listMainStories(owner: Long? = null): List<MainStory> {
++    @Synchronized fun listMainStories(owner: Long? = null, knownPublicId:String?=null): List<MainStory> {
+         val result = ArrayList<MainStory>()
+         var before = 0
+         repeat(if (owner == null) 3 else 1) {
+-            val params = listOfNotNull(owner?.let { "owner=$it" }, before.takeIf { it > 0 }?.let { "before=$it" })
++            val params = listOfNotNull(owner?.let { "owner=${preferredProfileAddress(it,knownPublicId?:publicIdFor(it))}" }, before.takeIf { it > 0 }?.let { "before=$it" })
+             val url = "/v1/stories" + if (params.isEmpty()) "" else params.joinToString("&", prefix = "?")
+             val page = authorized("GET", url)
+             result += page.getJSONArray("items").objects().map(MainStory::read)
+@@ -1047,17 +1065,19 @@
+ 
+     @Synchronized fun postMainStory(file: File, caption: String, audience: String, users: LongArray): MainStory {
+         val photo = storyUploadJpeg(file) ?: throw Failure(415, "story_photo_format", "Не удалось подготовить фото. Выбери другое.")
+-        val answer = authorized("POST", "/v1/stories", json(
+-            "photo" to Base64.getEncoder().encodeToString(photo),
+-            "caption" to caption,
+-            "audience" to audience,
+-            "people" to JSONArray(users.toList()),
+-        ))
++        val body=storyAudienceAddresses(users,::publicIdFor).apply{
++            put("photo",Base64.getEncoder().encodeToString(photo))
++            put("caption",caption)
++            put("audience",audience)
++        }
++        val answer=authorized("POST","/v1/stories",body)
+         return MainStory.read(answer)
+     }
+ 
+-    @Synchronized fun changeMainStoryActivity(chat: Long, id: Int, action: String, emoji: String? = null): MainStory {
+-        val body = json("action" to action, "owner_id" to chat)
++    @Synchronized fun changeMainStoryActivity(chat: Long, id: Int, action: String, emoji: String? = null, knownPublicId:String?=null): MainStory {
++        val address=(knownPublicId?:publicIdFor(chat))?.takeIf(::isPublicProfileId)?.uppercase()
++        val body=if(address!=null)json("action" to action,"owner_public_id" to address)
++            else json("action" to action,"owner_id" to chat)
+         if (emoji != null) body.put("emoji", emoji)
+         return MainStory.read(authorized("POST", "/v1/stories/$id", body))
+     }
+@@ -1430,9 +1450,11 @@
+     }
+ 
+     private fun publicIdFor(id: Long): String? =
+-        contacts.keys().asSequence().mapNotNull(contacts::optJSONObject)
+-            .firstOrNull { it.optLong("id") == id }
++        account.optJSONObject("me")?.takeIf{it.optLong("id")==id}
+             ?.optString("public_id")?.takeIf(::isPublicProfileId)?.uppercase()
++            ?: contacts.keys().asSequence().mapNotNull(contacts::optJSONObject)
++                .firstOrNull { it.optLong("id") == id }
++                ?.optString("public_id")?.takeIf(::isPublicProfileId)?.uppercase()
+ 
+     private fun peerAddress(peer: String): String =
+         contacts.optJSONObject(peer)?.optString("public_id")?.takeIf(::isPublicProfileId)
+@@ -1967,8 +1989,10 @@
+         var changed = false
+         for (handle in targets) {
+             try {
+-                val current = authorized("GET", "/v1/users/$handle")
+-                val previous = contacts.optJSONObject(handle)
++                val previous=contacts.optJSONObject(handle)
++                val publicId=previous?.optString("public_id")?.takeIf(::isPublicProfileId)
++                val current=authorized("GET",presenceProfilePath(handle,publicId))
++                if(publicId!=null&&!current.optString("public_id").equals(publicId,true)) continue
+                 if (previous?.toString() != current.toString()) {
+                     contacts.put(handle, current)
+                     changed = true
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainStories.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/MainStories.kt
+@@ -19,6 +19,7 @@
+     val ownReaction: String = "",
+     val views: Int = 0,
+     val reactions: Int = 0,
++    val ownerPublicId:String="",
+ ) {
+     fun toInfo() = TdApi.StoryInfo(id, created, false, false)
+ 
+@@ -59,6 +60,7 @@
+             v.getInt("height"),
+             v.getLong("size"),
+             v.optBoolean("is_read"), v.optString("own_reaction"), v.optInt("views"), v.optInt("reactions"),
++            v.optString("owner_public_id").takeIf(::isPublicProfileId)?.uppercase().orEmpty(),
+         )
+     }
+ }
+@@ -130,8 +132,12 @@
+         current = emptyMap()
+     }
+ 
++    private fun ownerPublicId(chatId:Long,storyId:Int?=null):String? =
++        current[chatId]?.firstOrNull{storyId==null||it.id==storyId}
++            ?.ownerPublicId?.takeIf(::isPublicProfileId)
++
+     fun active(chatId: Long): TdApi.ChatActiveStories =
+-        from(chatId, relay.listMainStories(chatId).sortedBy { it.id })
++        from(chatId, relay.listMainStories(chatId,ownerPublicId(chatId)).sortedBy { it.id })
+ 
+     fun get(userId: Long, request: TdApi.GetStory): TdApi.Object {
+         val story = relay.getMainStory(request.storyId)
+@@ -171,7 +177,7 @@
+     }
+ 
+     suspend fun open(userId: Long, chatId: Long, storyId: Int): TdApi.Object {
+-        val updated = relay.changeMainStoryActivity(chatId, storyId, "view")
++        val updated = relay.changeMainStoryActivity(chatId, storyId, "view",knownPublicId=ownerPublicId(chatId,storyId))
+         publishActivity(userId, updated)
+         return TdApi.Ok()
+     }
+@@ -184,7 +190,7 @@
+             else -> return TdApi.Error(400, "Доступны только обычные реакции")
+         }
+         if (emoji.isNotEmpty() && emoji !in mainStoryReactions) return TdApi.Error(400, "Эта реакция недоступна")
+-        val updated = relay.changeMainStoryActivity(request.storyPosterChatId, request.storyId, "reaction", emoji)
++        val updated = relay.changeMainStoryActivity(request.storyPosterChatId, request.storyId, "reaction", emoji,ownerPublicId(request.storyPosterChatId,request.storyId))
+         publishActivity(userId, updated)
+         return TdApi.Ok()
+     }
+@@ -196,7 +202,7 @@
+     }
+ 
+     fun profileStories(userId: Long, request: TdApi.GetChatPostedToChatPageStories): TdApi.Stories {
+-        val visible = relay.listMainStories(request.chatId)
++        val visible = relay.listMainStories(request.chatId,ownerPublicId(request.chatId))
+         val page = visible.sortedByDescending { it.id }.asSequence()
+             .filter { request.fromStoryId == 0 || it.id < request.fromStoryId }
+             .take(request.limit.coerceIn(1, 100)).map { it.toTd(userId, media) }.toList()
+--- /dev/null
++++ b/core/tdlib/src/test/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatStoryPublicAddressTest.kt
+@@ -0,0 +1,23 @@
++package dev.kyralabs.pingogram.core.tdlib.main
++
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Test
++
++class YeChatStoryPublicAddressTest {
++    @Test fun profileRefreshPrefersStableIdAndRetainsUnknownFallback(){
++        assertEquals("/v1/users/id/A7X9K",presenceProfilePath("old_handle","a7x9k"))
++        assertEquals("/v1/users/old_handle",presenceProfilePath("old_handle",null))
++        assertEquals("A7X9K",preferredProfileAddress(123,"a7x9k"))
++        assertEquals("123",preferredProfileAddress(123,"AAAAA"))
++    }
++
++    @Test fun storyAudienceUsesPublicIdsWhereKnownWithoutDroppingLegacyPeople(){
++        val body=storyAudienceAddresses(longArrayOf(123,456,123)){if(it==123L)"a7x9k" else null}
++        assertEquals("A7X9K",body.getJSONArray("people_public_ids").getString(0))
++        assertEquals(1,body.getJSONArray("people_public_ids").length())
++        assertEquals(456L,body.getJSONArray("people").getLong(0))
++        assertEquals(1,body.getJSONArray("people").length())
++        assertFalse(storyAudienceAddresses(longArrayOf(456)){null}.has("people_public_ids"))
++    }
++}
