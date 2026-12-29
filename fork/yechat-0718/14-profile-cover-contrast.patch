@@ -1,0 +1,285 @@
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+@@ -78,6 +78,7 @@
+ import androidx.compose.ui.draw.clip
+ import androidx.compose.ui.graphics.Brush
+ import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.luminance
+ import androidx.compose.ui.graphics.asImageBitmap
+ import androidx.compose.ui.input.pointer.pointerInput
+ import androidx.compose.ui.layout.ContentScale
+@@ -218,10 +219,12 @@
+     }
+ }
+ 
++@Composable
+ internal fun peerPresentation(data: ProfileCardData, changing: Boolean): PeerPresentation {
+     val person = data.person
+     val look = person.look
+     val contrast = Contrast.entries[look.usernameContrast]
++    val coverTone=rememberProfileCoverTone(data.avatar,data.background)
+     return PeerPresentation(
+         person.id.toLong(), person.title, peerStatus(person), person.online == true, person.publicUsernames,
+         data.background?.let { it.height.toFloat() / it.width }, look.coverRadius,
+@@ -230,11 +233,12 @@
+             ProfileArtwork(
+                 person, data.avatar, data.background, avatarPosition(person), namePosition(person),
+                 usernamePosition(person), displayName, person.publicUsername, person.usernameColors, look,
+-                contrast, Modifier.fillMaxSize(), headerInsets = top to bottom,
++                contrast, Modifier.fillMaxSize(), headerInsets = top to bottom, coverTone=coverTone,
+             )
+         },
+         photoInfo = person.portraitDetails?.let { details -> @Composable { PortraitDetailsButton(details) } },
+         publicId = person.publicId,
++        coverForeground=coverTone.foreground,
+         coloredName = if (person.usernameColors.isEmpty() || person.publicUsername.isBlank()) null else ({
+             OutlinedUsername(person.publicUsername, person.usernameColors, contrast,
+                 cardTextStyle(look.usernameFont, false), Modifier.fillMaxWidth())
+@@ -574,11 +578,13 @@
+             }
+         }
+     }
++    val coverTone=rememberProfileCoverTone(photo,background)
+     OwnProfilePage(
+         onStatus = { if (!busy) { error = null; statusOpen = true } },
+         id = person.id.toLong(), name = displayName, status = peerStatus(person),
+         coverAspect = background?.let { it.height.toFloat() / it.width }, coverRadius = activeLook.coverRadius,
+         editing = editing, positioning = current != null, snackbar = snackbar,
++        coverForeground=coverTone.foreground,
+         navigation = {
+             FilledTonalIconButton(onClick = { if (editing) cancel() else onBack() }, enabled = !busy) {
+                 Icon(painterResource(if (editing) UiR.drawable.ic_close else UiR.drawable.ic_arrow_back),
+@@ -601,7 +607,7 @@
+                 if (editing) normalized else person.publicUsername,
+                 person.usernameColors.takeIf { !editing || normalized == person.publicUsername }.orEmpty(),
+                 activeLook, Contrast.entries[activeLook.usernameContrast],
+-                Modifier.fillMaxSize(), headerInsets = top to bottom,
++                Modifier.fillMaxSize(), headerInsets = top to bottom, coverTone=coverTone,
+                 editable = editing && !busy,
+                 menu = menu,
+                 onMenu = { menu = it },
+@@ -861,6 +867,43 @@
+     }
+ }
+ 
++private data class ProfileCoverTone(val container:Color,val foreground:Color)
++
++internal fun profileCoverTextColor(container:Color):Color =
++    if(container.luminance()>.179f)Color.Black else Color.White
++
++@Composable
++private fun rememberProfileCoverTone(photo:Bitmap?,background:Bitmap?):ProfileCoverTone {
++    val dominant=remember(photo){
++        photo?.let{ bitmap ->
++            val sample=Bitmap.createScaledBitmap(bitmap,12,12,true)
++            try {
++                var r=0f
++                var g=0f
++                var b=0f
++                var total=0f
++                for(x in 0..11)for(y in 0..11){
++                    val color=Color(sample.getPixel(x,y))
++                    val weight=color.alpha*(.15f+maxOf(color.red,color.green,color.blue)-minOf(color.red,color.green,color.blue))
++                    r+=color.red*weight
++                    g+=color.green*weight
++                    b+=color.blue*weight
++                    total+=weight
++                }
++                if(total>0f)Color((r/total).coerceIn(0f,1f),(g/total).coerceIn(0f,1f),(b/total).coerceIn(0f,1f)) else null
++            } finally {if(sample!==bitmap)sample.recycle()}
++        }
++    }
++    val colors=MaterialTheme.colorScheme
++    val container=dominant?:colors.primaryContainer
++    val foreground=when{
++        background!=null->Color.White
++        dominant!=null->profileCoverTextColor(container)
++        else->colors.onPrimaryContainer
++    }
++    return ProfileCoverTone(container,foreground)
++}
++
+ @Composable
+ private fun ProfileArtwork(
+     person: Person,
+@@ -881,26 +924,9 @@
+     onMenu: (CardPart?) -> Unit = {},
+     onMove: (CardPart, Float, Float) -> Unit = { _, _, _ -> },
+     actions: @Composable (CardPart) -> Unit = {},
++    coverTone:ProfileCoverTone?=null,
+ ) {
+-    val photoTint = remember(photo) {
+-        photo?.let { bitmap ->
+-            val sample = Bitmap.createScaledBitmap(bitmap, 12, 12, true)
+-            var r = 0f
+-            var g = 0f
+-            var b = 0f
+-            var total = 0f
+-            for (x in 0..11) for (y in 0..11) {
+-                val c = Color(sample.getPixel(x, y))
+-                val w = c.alpha * (0.15f + maxOf(c.red, c.green, c.blue) - minOf(c.red, c.green, c.blue))
+-                r += c.red * w
+-                g += c.green * w
+-                b += c.blue * w
+-                total += w
+-            }
+-            if (total > 0f) Color((r / total).coerceIn(0f,1f), (g / total).coerceIn(0f,1f), (b / total).coerceIn(0f,1f)) else null
+-        }
+-    }
+-    val tint = photoTint ?: MaterialTheme.colorScheme.primaryContainer
++    val resolved=coverTone?:rememberProfileCoverTone(photo,background)
+     fun Modifier.menuTarget(part: CardPart): Modifier =
+         if (!editable) this else combinedClickable(
+             role = Role.Button, onClickLabel = "Редактировать: ${part.label.lowercase()}",
+@@ -916,11 +942,12 @@
+             Box(Modifier.fillMaxSize()) {
+                 Box(
+                     Modifier.fillMaxSize().menuTarget(CardPart.Cover)
+-                        .background(tint),
++                        .background(resolved.container),
+                 ) {
+                     background?.let { Image(it.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+-                    if (background == null) Box(Modifier.fillMaxSize().background(Color.Black.copy(.56f)))
+-                    else Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(.42f), Color.Black.copy(.66f)))))
++                    if(background!=null)Box(Modifier.fillMaxSize().background(
++                        Brush.verticalGradient(listOf(Color.Black.copy(.55f),Color.Black.copy(.68f)))
++                    ))
+                     CardPartMenu(CardPart.Cover, menu, onMenu, actions)
+                 }
+                 BoxWithConstraints(Modifier.fillMaxSize().padding(
+@@ -969,7 +996,7 @@
+                             Modifier.sizeIn(minWidth = 48.dp, minHeight = 48.dp).menuTarget(CardPart.Name),
+                             contentAlignment = Alignment.Center,
+                         ) {
+-                            Text(label, style = cardTextStyle(look.nameFont, true), color = Color.White,
++                            Text(label, style = cardTextStyle(look.nameFont, true), color = resolved.foreground,
+                                 autoSize = androidx.compose.foundation.text.TextAutoSize.StepBased(maxFontSize = cardTextStyle(look.nameFont, true).fontSize),
+                                 textAlign = TextAlign.Center, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                         }
+@@ -982,9 +1009,9 @@
+                             .sizeIn(minWidth = 48.dp, minHeight = 48.dp).menuTarget(CardPart.Username),
+                         contentAlignment = Alignment.Center,
+                     ) {
+-                        if (handle.isEmpty() && editable) Text("Добавить ник", color = Color.White, style = MaterialTheme.typography.bodyMedium)
++                        if (handle.isEmpty() && editable) Text("Добавить ник", color = resolved.foreground, style = MaterialTheme.typography.bodyMedium)
+                         if (handle.isNotEmpty()) OutlinedUsername(
+-                            handle, colors, contrast, style = cardTextStyle(look.usernameFont, false), color = Color.White,
++                            handle, colors, contrast, style = cardTextStyle(look.usernameFont, false), color = resolved.foreground,
+                         )
+                         CardPartMenu(CardPart.Username, menu, onMenu, actions)
+                     }
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YeChatPeerProfile.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/YeChatPeerProfile.kt
+@@ -4,6 +4,7 @@
+ import androidx.compose.material3.SnackbarHostState
+ import androidx.compose.runtime.*
+ import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.unit.Dp
+ import androidx.compose.ui.unit.dp
+ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+@@ -31,6 +32,7 @@
+     val photoInfo: (@Composable () -> Unit)?,
+     val coloredName: (@Composable () -> Unit)?,
+     val publicId: String = "",
++    val coverForeground:Color=Color.White,
+ )
+ 
+ /** Same coordinate space for the editor, palette preview and expanded profile. */
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/ProfileTopBar.kt
+@@ -100,6 +100,7 @@
+         ProfileCoverBar(
+             header, peer.status, peer.coverAspect, peer.coverRadius, scrollBehavior, modifier,
+             artwork = peer.artwork,
++            coverForeground=peer.coverForeground,
+             navigation = {
+                 if (onBack != null) {
+                     FilledTonalIconButton(onClick = onBack) {
+@@ -170,6 +171,7 @@
+     modifier: Modifier = Modifier,
+     editing: Boolean = false,
+     onStatus: (() -> Unit)? = null,
++    coverForeground:Color=Color.White,
+     artwork: @Composable (String, Dp, Dp) -> Unit,
+     navigation: @Composable () -> Unit,
+     actions: @Composable RowScope.(Boolean) -> Unit,
+@@ -178,7 +180,8 @@
+     val density = LocalDensity.current
+     val insets = TopAppBarDefaults.windowInsets
+     val top = insets.asPaddingValues().calculateTopPadding()
+-    val statusHeight = with(density) { MaterialTheme.typography.bodyMedium.lineHeight.toDp() } + 28.dp
++    val spacing=MaterialTheme.spacing
++    val statusHeight=with(density){MaterialTheme.typography.bodyMedium.lineHeight.toDp()}+spacing.medium*2
+     val collapsed by remember(behavior) { derivedStateOf { behavior.state.collapsedFraction > .75f } }
+     val edge = coverRadius.dp
+     BoxWithConstraints(
+@@ -215,15 +218,15 @@
+                 Row(
+                     modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                         .then(if (onStatus == null) Modifier else Modifier.clickable(onClickLabel = "Изменить статус", onClick = onStatus))
+-                        .padding(horizontal = 24.dp, vertical = 14.dp),
++                        .padding(horizontal=spacing.extraLarge,vertical=spacing.medium),
+                     horizontalArrangement = Arrangement.Center,
+                     verticalAlignment = Alignment.CenterVertically,
+                 ) {
+                     if (onStatus != null) {
+-                        Icon(painterResource(UiR.drawable.ic_edit), null, Modifier.size(14.dp), tint = Color.White)
+-                        androidx.compose.foundation.layout.Spacer(Modifier.size(5.dp))
++                        Icon(painterResource(UiR.drawable.ic_edit), null, Modifier.size(14.dp), tint = coverForeground)
++                        androidx.compose.foundation.layout.Spacer(Modifier.size(spacing.extraSmall))
+                     }
+-                    Text(status, style = MaterialTheme.typography.bodyMedium, color = Color.White,
++                    Text(status, style = MaterialTheme.typography.bodyMedium, color = coverForeground,
+                         maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
+                 }
+             }
+--- a/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/OwnProfilePage.kt
++++ b/feature/profile/src/main/kotlin/dev/kyralabs/pingogram/feature/profile/ui/OwnProfilePage.kt
+@@ -17,6 +17,7 @@
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.LaunchedEffect
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.Color
+ import androidx.compose.ui.input.nestedscroll.nestedScroll
+ import androidx.compose.ui.unit.Dp
+ import androidx.compose.ui.unit.max
+@@ -41,6 +42,7 @@
+     action: @Composable () -> Unit,
+     artwork: @Composable (String, Dp, Dp) -> Unit,
+     pills: @Composable () -> Unit,
++    coverForeground:Color=Color.White,
+     content: @Composable ColumnScope.() -> Unit,
+ ) {
+     val scroll = rememberScrollState()
+@@ -62,6 +64,7 @@
+                 ProfileHeader(userId = id, name = UiText.Plain(name), photo = null),
+                 status, coverAspect, coverRadius, behavior,
+                 onStatus = onStatus, editing = editing, artwork = artwork, navigation = navigation,
++                coverForeground=coverForeground,
+                 actions = { action() },
+             )
+         },
+--- /dev/null
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/ProfileCoverToneTest.kt
+@@ -0,0 +1,20 @@
++package dev.kyralabs.pingogram.navigation
++
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.luminance
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertTrue
++import org.junit.Test
++
++class ProfileCoverToneTest {
++    @Test fun avatarDerivedCoverUsesAccessibleForeground(){
++        assertEquals(Color.Black,profileCoverTextColor(Color.White))
++        assertEquals(Color.White,profileCoverTextColor(Color.Black))
++        for(background in listOf(Color(0xFFE5AD50),Color(0xFF23558A),Color(0xFF757575),Color(0xFF20AC69))){
++            val foreground=profileCoverTextColor(background)
++            val a=background.luminance()
++            val b=foreground.luminance()
++            assertTrue("contrast on $background",(maxOf(a,b)+.05f)/(minOf(a,b)+.05f)>=4.5f)
++        }
++    }
++}
