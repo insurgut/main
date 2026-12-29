@@ -50,11 +50,12 @@ const storyVisible = `(st.owner = me.id OR (NOT EXISTS(
  ELSE EXISTS(SELECT 1 FROM story_audience a WHERE a.story=st.id AND a.viewer=me.id) END))`
 const storyFrom = ` FROM stories st JOIN profiles p ON st.owner=p.id
  JOIN profiles me ON me.owner=? WHERE st.expires>? AND ` + storyVisible
-const storyFields = `st.id, p.id, p.owner, st.created, st.expires, st.audience, st.caption, st.width, st.height, st.bytes` + storyActivityFields
+const storyFields = `st.id, p.id, COALESCE((SELECT public_id FROM public_profile_ids WHERE profile_id=p.id),''), p.owner, st.created, st.expires, st.audience, st.caption, st.width, st.height, st.bytes` + storyActivityFields
 
 type storySummary struct {
 	ID          int    `json:"id"`
 	OwnerID     int    `json:"owner_id"`
+	OwnerPublicID string `json:"owner_public_id,omitempty"`
 	Username    string `json:"username"`
 	Created     int64  `json:"created"`
 	Expires     int64  `json:"expires"`
@@ -100,11 +101,12 @@ func (s *service) postStory(w http.ResponseWriter, r *http.Request) {
 		Photo    []byte `json:"photo"`
 		Audience string `json:"audience"`
 		People   []int  `json:"people"`
+		PeoplePublicIDs []string `json:"people_public_ids"`
 	}
 	if !readJSON(w, r, ((storyMaxPhoto+2)/3)*4+8192, &in) {
 		return
 	}
-	if len(in.Photo) == 0 || len(in.Photo) > storyMaxPhoto || !utf8.ValidString(in.Caption) || utf8.RuneCountInString(in.Caption) > 512 || len(in.People) > 100 {
+	if len(in.Photo) == 0 || len(in.Photo) > storyMaxPhoto || !utf8.ValidString(in.Caption) || utf8.RuneCountInString(in.Caption) > 512 || len(in.People)+len(in.PeoplePublicIDs) > 100 {
 		reject(w, 400, "invalid_story")
 		return
 	}
@@ -131,12 +133,12 @@ func (s *service) postStory(w http.ResponseWriter, r *http.Request) {
 		reject(w, 415, "story_photo_format")
 		return
 	}
-	if err := storeValidatedStory(s, w, r, username, in.Audience, in.People, in.Caption, stripped.Bytes(), "image/jpeg", config); err != nil {
+	if err := storeValidatedStory(s, w, r, username, in.Audience, in.People, in.PeoplePublicIDs, in.Caption, stripped.Bytes(), "image/jpeg", config); err != nil {
 		internal(w, err)
 	}
 }
 
-func storeValidatedStory(s *service, w http.ResponseWriter, r *http.Request, username, audience string, people []int, caption string, photo []byte, mime string, config image.Config) error {
+func storeValidatedStory(s *service, w http.ResponseWriter, r *http.Request, username, audience string, people []int, peoplePublicIDs []string, caption string, photo []byte, mime string, config image.Config) error {
 	ctx := r.Context()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -144,7 +146,8 @@ func storeValidatedStory(s *service, w http.ResponseWriter, r *http.Request, use
 	}
 	defer tx.Rollback()
 	var owner, count int
-	if err = tx.QueryRowContext(ctx, `SELECT id FROM profiles WHERE owner=?`, username).Scan(&owner); err != nil {
+	var ownerPublicID string
+	if err = tx.QueryRowContext(ctx, `SELECT p.id, COALESCE(ids.public_id,'') FROM profiles p LEFT JOIN public_profile_ids ids ON ids.profile_id=p.id WHERE p.owner=?`, username).Scan(&owner,&ownerPublicID); err != nil {
 		return err
 	}
 	now := s.stamp()
@@ -165,6 +168,21 @@ func storeValidatedStory(s *service, w http.ResponseWriter, r *http.Request, use
 			listed[id] = true
 		}
 	}
+    for _, raw := range peoplePublicIDs {
+        publicID, ok := normalizePublicProfileID(raw)
+        if !ok {
+            reject(w,400,"invalid_story_audience")
+            return nil
+        }
+        var viewer int
+        err := tx.QueryRowContext(ctx,"SELECT profile_id FROM public_profile_ids WHERE public_id=?",publicID).Scan(&viewer)
+        if errors.Is(err,sql.ErrNoRows) {
+            reject(w,400,"invalid_story_audience")
+            return nil
+        }
+        if err != nil { return err }
+        if viewer != owner { listed[viewer] = true }
+    }
 	if audience == "contacts" {
 		// Explicit excludes remain valid regardless of when a contact wrote.
 		rs, err := tx.QueryContext(ctx, `SELECT p.id FROM profiles p WHERE EXISTS(
@@ -224,7 +242,7 @@ func storeValidatedStory(s *service, w http.ResponseWriter, r *http.Request, use
 	if err = tx.Commit(); err != nil {
 		return err
 	}
-	write(w, http.StatusCreated, storySummary{ID: int(id), OwnerID: owner, Username: username, Created: now, Expires: expires, Audience: audience, Caption: caption, Width: config.Width, Height: config.Height, Size: int64(len(photo)), Read: true})
+	write(w, http.StatusCreated, storySummary{ID: int(id), OwnerID: owner, OwnerPublicID:ownerPublicID, Username: username, Created: now, Expires: expires, Audience: audience, Caption: caption, Width: config.Width, Height: config.Height, Size: int64(len(photo)), Read: true})
 	return nil
 }
 
@@ -233,7 +251,7 @@ type storyRow interface{ Scan(...any) error }
 func (s *service) scanStory(row storyRow) (storySummary, error) {
 	var st storySummary
 	var sealed []byte
-	err := row.Scan(&st.ID, &st.OwnerID, &st.Username, &st.Created, &st.Expires, &st.Audience, &sealed, &st.Width, &st.Height, &st.Size, &st.Read, &st.OwnReaction, &st.Views, &st.Reactions)
+	err := row.Scan(&st.ID, &st.OwnerID, &st.OwnerPublicID, &st.Username, &st.Created, &st.Expires, &st.Audience, &sealed, &st.Width, &st.Height, &st.Size, &st.Read, &st.OwnReaction, &st.Views, &st.Reactions)
 	if err != nil {
 		return st, err
 	}
@@ -255,15 +273,20 @@ func (s *service) listStories(w http.ResponseWriter, r *http.Request) {
 	}
 	query := `SELECT ` + storyFields + storyFrom + ` AND st.id<? `
 	args := []any{owner, now, before}
-	if v := r.URL.Query().Get("owner"); v != "" {
-		id, err := strconv.Atoi(v)
-		if err != nil || id < 100 || id > maxInternalProfileID {
-			reject(w, 400, "invalid_story_owner")
-			return
-		}
-		query += ` AND st.owner=? `
-		args = append(args, id)
-	}
+    if v := r.URL.Query().Get("owner"); v != "" {
+        if publicID, ok := normalizePublicProfileID(v); ok {
+            query += ` AND st.owner=(SELECT profile_id FROM public_profile_ids WHERE public_id=?) `
+            args = append(args,publicID)
+        } else {
+            id, err := strconv.Atoi(v)
+            if err != nil || id < 100 || id > maxInternalProfileID {
+                reject(w,400,"invalid_story_owner")
+                return
+            }
+            query += ` AND st.owner=? `
+            args = append(args,id)
+        }
+    }
 	rs, err := s.db.QueryContext(r.Context(), query+` ORDER BY st.id DESC LIMIT 201`, args...)
 	if err != nil {
 		internal(w, err)

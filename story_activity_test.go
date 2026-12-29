@@ -90,3 +90,33 @@ func TestStoryActivityPrivatePersistedAndIdempotent(t *testing.T) {
 		t.Fatalf("story activity not removed: %d, %v", count, err)
 	}
 }
+
+func TestStoryPublicIdentityAndAudience(t *testing.T) {
+    f:=newChatActionFixture(t)
+    alice,_:=f.signup("publicstorya","")
+    bob,_:=f.signup("publicstoryb","")
+    eve,_:=f.signup("publicstorye","")
+    var a,b profileInfo
+    f.request("GET","/v1/me",alice,nil,200,&a)
+    f.request("GET","/v1/me",bob,nil,200,&b)
+    var photo bytes.Buffer
+    if err:=jpeg.Encode(&photo,image.NewRGBA(image.Rect(0,0,2,2)),nil);err!=nil{t.Fatal(err)}
+    var story storySummary
+    f.request("POST","/v1/stories",alice,map[string]any{"photo":photo.Bytes(),"audience":"selected","people_public_ids":[]string{b.PublicID}},201,&story)
+    if story.OwnerID!=a.ID||story.OwnerPublicID!=a.PublicID{t.Fatalf("incorrect story identity: %+v",story)}
+    var feed struct{Items []storySummary}
+    f.request("GET","/v1/stories?owner="+a.PublicID,bob,nil,200,&feed)
+    if len(feed.Items)!=1||feed.Items[0].OwnerPublicID!=a.PublicID{t.Fatalf("public profile filter: %+v",feed)}
+    f.request("GET","/v1/stories?owner="+a.PublicID,eve,nil,200,&feed)
+    if len(feed.Items)!=0{t.Fatal("public ID bypassed story visibility")}
+    path:=fmt.Sprintf("/v1/stories/%d",story.ID)
+    f.request("POST",path,bob,map[string]any{"action":"view","owner_public_id":a.PublicID},200,nil)
+    f.request("POST",path,bob,map[string]any{"action":"view","owner_id":b.ID,"owner_public_id":a.PublicID},404,nil)
+    f.request("POST",path,bob,map[string]any{"action":"view","owner_public_id":"AAAAA"},400,nil)
+    f.request("POST",path,eve,map[string]any{"action":"view","owner_public_id":a.PublicID},404,nil)
+    f.request("POST","/v1/stories",alice,map[string]any{"photo":photo.Bytes(),"audience":"everyone","people_public_ids":[]string{"AAAAA"}},400,nil)
+    var excluded storySummary
+    f.request("POST","/v1/stories",alice,map[string]any{"photo":photo.Bytes(),"audience":"everyone","people_public_ids":[]string{b.PublicID}},201,&excluded)
+    f.request("GET",fmt.Sprintf("/v1/stories/%d",excluded.ID),bob,nil,404,nil)
+    f.request("GET",fmt.Sprintf("/v1/stories/%d",excluded.ID),eve,nil,200,nil)
+}

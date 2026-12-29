@@ -44,16 +44,20 @@ func (s *service) changeStoryActivity(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		OwnerID int     `json:"owner_id"`
+		OwnerPublicID string `json:"owner_public_id"`
 		Action  string  `json:"action"`
 		Emoji   *string `json:"emoji"`
 	}
 	if !readJSON(w, r, 1024, &in) {
 		return
 	}
-	if in.OwnerID < 100 || in.OwnerID > maxInternalProfileID {
-		reject(w, 400, "invalid_story_activity")
-		return
-	}
+    publicID, validPublic := normalizePublicProfileID(in.OwnerPublicID)
+    if (in.OwnerPublicID!="" && !validPublic) ||
+        (in.OwnerID!=0 && (in.OwnerID<100 || in.OwnerID>maxInternalProfileID)) ||
+        (in.OwnerID==0 && !validPublic) {
+        reject(w,400,"invalid_story_activity")
+        return
+    }
 	var emoji, conflict string
 	switch {
 	case in.Action == "view" && in.Emoji == nil:
@@ -75,7 +79,11 @@ func (s *service) changeStoryActivity(w http.ResponseWriter, r *http.Request) {
 
 	// Authorization and mutation use the same transaction and the same story
 	// visibility predicate as metadata/media. Unauthorized IDs look absent.
-	row := tx.QueryRowContext(ctx, `SELECT st.owner=me.id`+storyFrom+` AND st.id=? AND st.owner=?`, actor, now, id, in.OwnerID)
+    query := `SELECT st.owner=me.id`+storyFrom+` AND st.id=?`
+    args := []any{actor,now,id}
+    if in.OwnerID!=0 {query+=` AND st.owner=?`;args=append(args,in.OwnerID)}
+    if validPublic {query+=` AND st.owner=(SELECT profile_id FROM public_profile_ids WHERE public_id=?)`;args=append(args,publicID)}
+    row := tx.QueryRowContext(ctx,query,args...)
 	var own bool
 	if err = row.Scan(&own); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
