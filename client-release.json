@@ -1,7 +1,7 @@
 {
-  "version": "0.7.30",
-  "url": "https://ye-chat.ru/downloads/yechat-0.7.30-arm64.apk",
-  "apk_commit": "523a6d6bed3c1f65f73d8cdd8e225d6fe37e168c8b7a43e04a7d532d7cbf3e2a",
-  "apk_sha256": "9a74108e7fa03a68e9e723f4535fbcc964e6302d9d0959da1e64505ab4cdc725",
-  "apk_size": 90739112
+  "version": "0.7.31",
+  "url": "https://ye-chat.ru/downloads/yechat-0.7.31-arm64.apk",
+  "apk_commit": "b0274da7cc4dc1cbb7d2789dd514a26e38f49092ad5fce04a798bde3d6724410",
+  "apk_sha256": "466742f16426ff4047bb32ee4835304f351167cb1e010113eb9dcdb3d7a1e0c4",
+  "apk_size": 90755500
 }
