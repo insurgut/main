@@ -1,0 +1,20 @@
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/AppManifestTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/AppManifestTest.kt
+index 2d54611..d1f7750 100644
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/AppManifestTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/AppManifestTest.kt
+@@ -79,6 +79,7 @@ class AppManifestTest {
+                 Manifest.permission.ACCESS_FINE_LOCATION,
+                 Manifest.permission.USE_BIOMETRIC,
+                 Manifest.permission.RECORD_AUDIO,
++                Manifest.permission.VIBRATE,
+                 Manifest.permission.FOREGROUND_SERVICE,
+                 Manifest.permission.FOREGROUND_SERVICE_DATA_SYNC,
+                 Manifest.permission.POST_PROMOTED_NOTIFICATIONS,
+@@ -127,6 +128,7 @@ class AppManifestTest {
+                 Manifest.permission.ACCESS_FINE_LOCATION to "",
+                 Manifest.permission.USE_BIOMETRIC to "",
+                 Manifest.permission.RECORD_AUDIO to "",
++                Manifest.permission.VIBRATE to "",
+                 Manifest.permission.FOREGROUND_SERVICE to "",
+                 Manifest.permission.FOREGROUND_SERVICE_DATA_SYNC to "",
+                 Manifest.permission.POST_PROMOTED_NOTIFICATIONS to "",

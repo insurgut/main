@@ -969,10 +969,10 @@ index ef8961f..14fc909 100644
 -)
 diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallSession.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallSession.kt
 new file mode 100644
-index 0000000..6b9d9b3
+index 0000000..319010b
 --- /dev/null
 +++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallSession.kt
-@@ -0,0 +1,327 @@
+@@ -0,0 +1,351 @@
 +package dev.kyralabs.pingogram.navigation
 +
 +import android.app.Notification
@@ -983,6 +983,7 @@ index 0000000..6b9d9b3
 +import android.content.Context
 +import android.content.Intent
 +import android.content.pm.ServiceInfo
++import android.net.Uri
 +import android.os.Build
 +import android.os.IBinder
 +import android.os.PowerManager
@@ -1206,8 +1207,21 @@ index 0000000..6b9d9b3
 +            stopSelf(startId)
 +            return START_NOT_STICKY
 +        }
-+        if (intent.action == ACTION_END) {
-+            YeChatCallSession.end(id)
++        when (intent.action) {
++            ACTION_END, ACTION_MUTE, ACTION_UNMUTE -> {
++                if (callId == id && YeChatCallSession.isCurrent(id)) {
++                    when (intent.action) {
++                        ACTION_END -> YeChatCallSession.end(id)
++                        ACTION_MUTE -> YeChatCallSession.setMuted(id, true)
++                        ACTION_UNMUTE -> YeChatCallSession.setMuted(id, false)
++                    }
++                } else if (callId == null && YeChatCallSession.state.value?.ended != false) {
++                    stopSelf(startId)
++                }
++                return START_NOT_STICKY
++            }
++        }
++        if (callId?.let(YeChatCallSession::isCurrent) == true && !YeChatCallSession.isCurrent(id)) {
 +            return START_NOT_STICKY
 +        }
 +        callId = id
@@ -1228,11 +1242,11 @@ index 0000000..6b9d9b3
 +            YeChatCallSession.foregroundStarted(id)
 +            notificationJob?.cancel()
 +            notificationJob = serviceScope.launch {
-+                var last: Triple<String, Boolean, Long>? = null
++                var last: NotificationState? = null
 +                YeChatCallSession.state.collectLatest { value ->
 +                    val snapshot = value ?: return@collectLatest
 +                    if (snapshot.call.id != id || snapshot.ended) return@collectLatest
-+                    val next = Triple(snapshot.call.state, snapshot.reconnecting, snapshot.connectedAt)
++                    val next = NotificationState(snapshot.call.state, snapshot.reconnecting, snapshot.connectedAt, snapshot.muted)
 +                    if (next != last) {
 +                        last = next
 +                        runCatching { getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, callNotification(id, snapshot)) }
@@ -1252,7 +1266,9 @@ index 0000000..6b9d9b3
 +        val flags = PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
 +        val open = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java)
 +            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP), flags)
-+        val end = PendingIntent.getService(this, 1, intent(this, id).setAction(ACTION_END), flags)
++        val end = PendingIntent.getService(this, 1, notificationAction(this, id, ACTION_END), flags)
++        val muted = snapshot?.muted == true
++        val mute = PendingIntent.getService(this, 2, notificationAction(this, id, if (muted) ACTION_UNMUTE else ACTION_MUTE), flags)
 +        val status = when {
 +            snapshot?.reconnecting == true -> "Восстанавливаем связь…"
 +            snapshot?.connectedAt?.let { it > 0 } == true -> "Идёт разговор"
@@ -1275,6 +1291,7 @@ index 0000000..6b9d9b3
 +            .setOnlyAlertOnce(true)
 +            .setCategory(NotificationCompat.CATEGORY_CALL)
 +            .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
++            .addAction(android.R.drawable.ic_btn_speak_now, if (muted) "Включить микрофон" else "Выключить микрофон", mute)
 +            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Завершить", end)
 +            .build()
 +    }
@@ -1292,12 +1309,19 @@ index 0000000..6b9d9b3
 +        super.onDestroy()
 +    }
 +
++    private data class NotificationState(val state: String, val reconnecting: Boolean, val connectedAt: Long, val muted: Boolean)
++
 +    companion object {
 +        private const val EXTRA_ID = "call_id"
-+        private const val ACTION_END = "dev.kyralabs.pingogram.YECHAT_HANGUP"
++        internal const val ACTION_END = "dev.kyralabs.pingogram.YECHAT_HANGUP"
++        internal const val ACTION_MUTE = "dev.kyralabs.pingogram.YECHAT_MUTE"
++        internal const val ACTION_UNMUTE = "dev.kyralabs.pingogram.YECHAT_UNMUTE"
 +        private const val CHANNEL_ID = "yechat_active_call"
 +        private const val NOTIFICATION_ID = 80618
 +        fun intent(context: Context, id: String) = Intent(context, YeChatCallForegroundService::class.java).putExtra(EXTRA_ID, id)
++        internal fun notificationAction(context: Context, id: String, action: String) = intent(context, id)
++            .setAction(action)
++            .setData(Uri.Builder().scheme("yechat-call").authority("notification").appendPath(id).appendPath(action).build())
 +    }
 +}
 diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceForegroundServiceTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceForegroundServiceTest.kt
@@ -1333,12 +1357,13 @@ index 0000000..3ac497b
 +}
 diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallForegroundServiceTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallForegroundServiceTest.kt
 new file mode 100644
-index 0000000..326a01f
+index 0000000..a0140ba
 --- /dev/null
 +++ b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallForegroundServiceTest.kt
-@@ -0,0 +1,26 @@
+@@ -0,0 +1,49 @@
 +package dev.kyralabs.pingogram.navigation
 +
++import org.junit.Assert.assertFalse
 +import org.junit.Assert.assertTrue
 +import org.junit.Test
 +import org.junit.runner.RunWith
@@ -1362,6 +1387,28 @@ index 0000000..326a01f
 +        assertTrue(shadow.isForegroundStopped)
 +        assertTrue(shadow.isStoppedBySelf)
 +    }
++    @Test
++    fun notificationActionsAreUniquePerCallAndOperation() {
++        val context = RuntimeEnvironment.getApplication()
++        fun action(id: String, operation: String) = YeChatCallForegroundService.notificationAction(context, id, operation)
++        val endA = action("a", YeChatCallForegroundService.ACTION_END)
++        val endB = action("b", YeChatCallForegroundService.ACTION_END)
++        val mute = action("a", YeChatCallForegroundService.ACTION_MUTE)
++        val unmute = action("a", YeChatCallForegroundService.ACTION_UNMUTE)
++        assertFalse(endA.filterEquals(endB))
++        assertFalse(mute.filterEquals(unmute))
++        assertTrue(endA.filterEquals(action("a", YeChatCallForegroundService.ACTION_END)))
++    }
++
++    @Test
++    fun staleNotificationActionDoesNotLeaveAServiceRunning() {
++        val context = RuntimeEnvironment.getApplication()
++        val intent = YeChatCallForegroundService.notificationAction(context, "stale", YeChatCallForegroundService.ACTION_MUTE)
++        val service = Robolectric.buildService(YeChatCallForegroundService::class.java, intent)
++            .create().startCommand(0, 1).get()
++        assertTrue(shadowOf(service).isStoppedBySelf)
++    }
++
 +}
 diff --git a/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibLinkRepository.kt b/core/data/src/main/kotlin/dev/kyralabs/pingogram/core/data/repository/TdlibLinkRepository.kt
 index 34b299e..b32e845 100644
