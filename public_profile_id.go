@@ -23,16 +23,22 @@ func normalizePublicProfileID(raw string) (string, bool) {
 	if len(raw) != 5 {
 		return "", false
 	}
-	id := strings.ToUpper(raw)
+	id := []byte(raw)
 	letter, digit := false, false
-	for _, ch := range id {
-		if !strings.ContainsRune(publicIDAlphabet, ch) {
+	for i, ch := range id {
+		switch {
+		case ch >= 'a' && ch <= 'z':
+			id[i] = ch - ('a' - 'A')
+			letter = true
+		case ch >= 'A' && ch <= 'Z':
+			letter = true
+		case ch >= '0' && ch <= '9':
+			digit = true
+		default:
 			return "", false
 		}
-		letter = letter || ch >= 'A'
-		digit = digit || ch <= '9'
 	}
-	return id, letter && digit
+	return string(id), letter && digit
 }
 
 func randomPublicProfileID() (string, error) {
@@ -55,6 +61,10 @@ func randomPublicProfileID() (string, error) {
 }
 
 func assignPublicProfileID(ctx context.Context, tx *sql.Tx, profileID int64) (string, error) {
+	return assignPublicProfileIDWith(ctx, tx, profileID, randomPublicProfileID)
+}
+
+func assignPublicProfileIDWith(ctx context.Context, tx *sql.Tx, profileID int64, generate func() (string, error)) (string, error) {
 	var existing string
 	err := tx.QueryRowContext(ctx, "SELECT public_id FROM public_profile_ids WHERE profile_id=?", profileID).Scan(&existing)
 	if err == nil {
@@ -64,9 +74,12 @@ func assignPublicProfileID(ctx context.Context, tx *sql.Tx, profileID int64) (st
 		return "", err
 	}
 	for i := 0; i < 128; i++ {
-		id, err := randomPublicProfileID()
+		id, err := generate()
 		if err != nil {
 			return "", err
+		}
+		if normalized, ok := normalizePublicProfileID(id); !ok || normalized != id {
+			return "", errors.New("invalid generated public profile ID")
 		}
 		result, err := tx.ExecContext(ctx, "INSERT INTO public_profile_ids(profile_id,public_id) VALUES(?,?) ON CONFLICT(public_id) DO NOTHING", profileID, id)
 		if err != nil {
