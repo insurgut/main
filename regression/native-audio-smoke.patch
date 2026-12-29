@@ -1,0 +1,294 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -20,6 +20,7 @@
+ 
+     defaultConfig {
+         applicationId = "dev.lisurgut.yechat"
++        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+         // Whether the launch extras of BenchmarkOverrides are read: only in the builds :benchmark runs, below.
+         buildConfigField("boolean", "BENCHMARK_OVERRIDES", "false")
+     }
+@@ -152,6 +153,9 @@
+     "gmsImplementation"(libs.kotlinx.coroutines.play.services)
+ 
+     // Navigation and view model tests run the real repositories on FakeTdlibClient, bound with Hilt (docs/TESTING.md).
++    androidTestImplementation(libs.androidx.test.ext.junit)
++    androidTestImplementation("androidx.test:runner:1.7.0")
++    androidTestImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+     testImplementation(projects.core.testing)
+     // The language repository's tests keep the app's settings in a DataStore of their own.
+     testImplementation(libs.androidx.datastore.preferences)
+--- /dev/null
++++ b/app/src/androidTest/kotlin/dev/kyralabs/pingogram/navigation/NativeAudioSmokeTest.kt
+@@ -0,0 +1,180 @@
++package dev.kyralabs.pingogram.navigation
++
++import android.Manifest
++import android.app.NotificationManager
++import android.content.Context
++import android.content.Intent
++import android.media.AudioDeviceInfo
++import android.media.AudioManager
++import android.os.SystemClock
++import android.util.Log
++import androidx.test.ext.junit.runners.AndroidJUnit4
++import androidx.test.platform.app.InstrumentationRegistry
++import dev.kyralabs.pingogram.core.tdlib.main.YeChatNativeAudio
++import java.net.InetAddress
++import java.nio.ByteBuffer
++import java.nio.ByteOrder
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.TimeUnit
++import java.util.concurrent.atomic.AtomicBoolean
++import java.util.concurrent.atomic.AtomicInteger
++import java.util.concurrent.atomic.AtomicLong
++import java.util.concurrent.atomic.AtomicReference
++import javax.crypto.Cipher
++import javax.crypto.spec.GCMParameterSpec
++import javax.crypto.spec.SecretKeySpec
++import kotlin.math.PI
++import kotlin.math.sin
++import okhttp3.Response
++import okhttp3.WebSocket
++import okhttp3.WebSocketListener
++import okhttp3.mockwebserver.MockResponse
++import okhttp3.mockwebserver.MockWebServer
++import okio.ByteString
++import okio.ByteString.Companion.toByteString
++import org.junit.Assert.*
++import org.junit.Test
++import org.junit.runner.RunWith
++
++@RunWith(AndroidJUnit4::class)
++class NativeAudioSmokeTest {
++    private val id="1234567890abcdef1234567890abcdef"
++    private val sendKey=ByteArray(32){(it+11).toByte()}
++    private val receiveKey=ByteArray(32){(it+77).toByte()}
++    private val outgoing=AtomicLong()
++    private val frames=AtomicInteger()
++    private val connections=AtomicInteger()
++    private val mutedFrames=AtomicInteger()
++    private val nonzeroMuted=AtomicInteger()
++    private val measureMute=AtomicBoolean(false)
++    private val lastSocket=AtomicReference<WebSocket>()
++    private val error=AtomicReference<String?>()
++
++    private fun crypt(key:ByteArray,sequence:Long,mode:Int,bytes:ByteArray):ByteArray {
++        val nonce=ByteBuffer.allocate(12).putInt(0).putLong(sequence).array()
++        return Cipher.getInstance("AES/GCM/NoPadding").apply{
++            init(mode,SecretKeySpec(key,"AES"),GCMParameterSpec(128,nonce))
++            updateAAD("yechat-audio-key-v1\n$id".toByteArray(Charsets.UTF_8))
++        }.doFinal(bytes)
++    }
++    private fun tone(sequence:Long):ByteArray {
++        val pcm=ByteBuffer.allocate(640).order(ByteOrder.LITTLE_ENDIAN)
++        repeat(320){i->
++            val phase=((sequence-1)*320+i)*440.0/16000
++            pcm.putShort((sin(phase*2*PI)*2200).toInt().toShort())
++        }
++        val payload=crypt(receiveKey,sequence,Cipher.ENCRYPT_MODE,pcm.array())
++        return ByteBuffer.allocate(664).putLong(sequence).put(payload).array()
++    }
++    private fun serverListener()=object:WebSocketListener(){
++        override fun onOpen(webSocket:WebSocket,response:Response){
++            lastSocket.set(webSocket);connections.incrementAndGet()
++        }
++        override fun onMessage(webSocket:WebSocket,bytes:ByteString){
++            try{
++                require(bytes.size==664)
++                val packet=bytes.toByteArray()
++                val sequence=ByteBuffer.wrap(packet).long
++                val pcm=crypt(sendKey,sequence,Cipher.DECRYPT_MODE,packet.copyOfRange(8,packet.size))
++                require(pcm.size==640)
++                frames.incrementAndGet()
++                if(measureMute.get()){
++                    mutedFrames.incrementAndGet()
++                    if(pcm.any{it!=0.toByte()})nonzeroMuted.incrementAndGet()
++                }
++                webSocket.send(tone(outgoing.incrementAndGet()).toByteString())
++            }catch(problem:Exception){error.set(problem.toString())}
++        }
++    }
++
++    private fun until(label:String,millis:Long=15000,condition:()->Boolean){
++        val deadline=SystemClock.elapsedRealtime()+millis
++        while(SystemClock.elapsedRealtime()<deadline){
++            if(condition())return
++            error.get()?.let{throw AssertionError("$label: $it")}
++            Thread.sleep(100)
++        }
++        assertTrue("$label (frames=${frames.get()}, connections=${connections.get()}, error=${error.get()})",condition())
++    }
++    private fun foregroundReady():Boolean {
++        var result=false
++        InstrumentationRegistry.getInstrumentation().runOnMainSync{
++            result=NativeAudioSmokeHarness.foregroundReady(id)
++        }
++        return result
++    }
++    private fun callNotification(context:Context)=requireNotNull(context.getSystemService(NotificationManager::class.java))
++        .activeNotifications.firstOrNull{it.id==80618}?.notification
++
++    @Test fun encryptedAudioRouteAndForegroundContinuation(){
++        val inst=InstrumentationRegistry.getInstrumentation()
++        val context=inst.targetContext
++        inst.uiAutomation.grantRuntimePermission(context.packageName,Manifest.permission.RECORD_AUDIO)
++        inst.uiAutomation.grantRuntimePermission(context.packageName,Manifest.permission.POST_NOTIFICATIONS)
++        val activity=inst.startActivitySync(Intent(context,NativeAudioSmokeActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
++        inst.waitForIdleSync()
++        val manager=requireNotNull(context.getSystemService(AudioManager::class.java))
++        val priorMode=manager.mode
++        val server=MockWebServer()
++        repeat(6){server.enqueue(MockResponse().withWebSocketUpgrade(serverListener()))}
++        server.start(InetAddress.getByName("127.0.0.1"),0)
++        val endpoint=server.url("/native-smoke").newBuilder().host("127.0.0.1").build().toString()
++        var audio:YeChatNativeAudio?=null
++        try{
++            inst.runOnMainSync{audio=NativeAudioSmokeHarness.prepare(context,endpoint,id,sendKey,receiveKey)}
++            until("foreground microphone service"){foregroundReady()&&callNotification(context)!=null}
++            val engine=requireNotNull(audio)
++            val ready=CountDownLatch(1)
++            inst.runOnMainSync{
++                engine.start(ready={NativeAudioSmokeHarness.connected(id);ready.countDown()},
++                    failed={error.set(engine.failureReason?:"native audio failure");ready.countDown()})
++            }
++            assertTrue("native audio never rendered a frame",ready.await(30,TimeUnit.SECONDS))
++            assertNull("native audio failure",error.get())
++            until("authenticated microphone frames"){frames.get()>=20}
++            assertEquals(AudioManager.MODE_IN_COMMUNICATION,manager.mode)
++            val available=engine.availableAudioDevices()
++            Log.i("YeChatNativeSmoke","available audio devices: "+available.map{it.type})
++            val speaker=available.firstOrNull{it.type==AudioDeviceInfo.TYPE_BUILTIN_SPEAKER}
++            if(speaker!=null){
++                var selected=false
++                inst.runOnMainSync{selected=engine.selectAudioDevice(speaker.id)}
++                assertTrue("speaker selection rejected",selected)
++                until("speaker route selected"){engine.currentAudioDeviceId()==speaker.id}
++            }
++            val earpiece=available.firstOrNull{it.type==AudioDeviceInfo.TYPE_BUILTIN_EARPIECE}
++            if(earpiece!=null){
++                var selected=false
++                inst.runOnMainSync{selected=engine.selectAudioDevice(earpiece.id)}
++                assertTrue("earpiece selection rejected",selected)
++                until("earpiece route selected"){engine.currentAudioDeviceId()==earpiece.id}
++            }
++            inst.uiAutomation.executeShellCommand("input keyevent KEYCODE_HOME").close()
++            until("activity backgrounded"){NativeAudioSmokeActivity.stopped}
++            val beforeHome=frames.get()
++            until("foreground service carries real microphone capture in background"){frames.get()>=beforeHome+30}
++            assertTrue(NativeAudioSmokeHarness.active(id))
++            val oldConnection=connections.get()
++            lastSocket.get()?.cancel()
++            until("websocket reconnected",25000){connections.get()>oldConnection}
++            val beforeReconnect=frames.get()
++            until("encrypted microphone frames resume after reconnection"){frames.get()>=beforeReconnect+20}
++            val mute=requireNotNull(callNotification(context)).actions.first{it.title.toString().contains("Выключить микрофон")}
++            mute.actionIntent.send()
++            until("notification mute changed engine"){engine.muted}
++            Thread.sleep(400)
++            measureMute.set(true)
++            until("muted encrypted PCM continues"){mutedFrames.get()>=20}
++            measureMute.set(false)
++            assertEquals("muting must send zeros",0,nonzeroMuted.get())
++            val end=requireNotNull(callNotification(context)).actions.first{it.title.toString()=="Завершить"}
++            end.actionIntent.send()
++            until("notification ended foreground session"){!NativeAudioSmokeHarness.active(id)&&callNotification(context)==null}
++            until("audio mode restored"){manager.mode==priorMode}
++            Log.i("YeChatNativeSmoke","PASS frames=${frames.get()} connections=${connections.get()} muted=${mutedFrames.get()} routes=${available.map{it.type}}")
++        }finally{
++            inst.runOnMainSync{NativeAudioSmokeHarness.end(id);audio?.close();activity.finish()}
++            server.shutdown()
++        }
++    }
++}
+--- a/app/src/main/AndroidManifest.xml
++++ b/app/src/main/AndroidManifest.xml
+@@ -175,6 +175,7 @@
+              configChanges: a rotation, a fold or unfold, a resize in multi-window and a dark mode switch reach the
+              activity as a configuration change, which Compose follows, instead of creating the activity and composing
+              the whole app again; as the call and media screens do. A change of language still creates it again. -->
++        <activity android:name=".navigation.NativeAudioSmokeActivity" android:exported="false" />
+         <activity
+             android:name=".MainActivity"
+             android:configChanges="screenSize|smallestScreenSize|screenLayout|orientation|uiMode"
+--- /dev/null
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/NativeAudioSmokeHarness.kt
+@@ -0,0 +1,26 @@
++package dev.kyralabs.pingogram.navigation
++
++import android.app.Activity
++import android.content.Context
++import android.os.Bundle
++import dev.kyralabs.pingogram.core.tdlib.main.YeChatNativeAudio
++import dev.kyralabs.pingogram.core.tdlib.main.YeChatVoiceCall
++import dev.kyralabs.pingogram.core.tdlib.main.nativeSmokeLoopbackAudio
++
++class NativeAudioSmokeActivity:Activity(){
++    override fun onCreate(savedInstanceState:Bundle?){super.onCreate(savedInstanceState);stopped=false}
++    override fun onStop(){stopped=true;super.onStop()}
++    companion object{@Volatile var stopped=false}
++}
++
++object NativeAudioSmokeHarness{
++    fun prepare(context:Context,endpoint:String,id:String,send:ByteArray,receive:ByteArray):YeChatNativeAudio{
++        val audio=nativeSmokeLoopbackAudio(context.applicationContext,endpoint,id,send,receive)
++        YeChatCallSession.prepareNativeSmoke(context,YeChatVoiceCall(id,"active","local_smoke",false,0,"[]",emptyList(),123L),audio)
++        return audio
++    }
++    fun foregroundReady(id:String)=YeChatCallSession.nativeSmokeForegroundReady(id)
++    fun connected(id:String)=YeChatCallSession.nativeSmokeConnected(id)
++    fun active(id:String)=YeChatCallSession.isCurrent(id)
++    fun end(id:String){YeChatCallSession.end(id)}
++}
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallSession.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YeChatCallSession.kt
+@@ -74,6 +74,19 @@
+         return true
+     }
+ 
++    fun prepareNativeSmoke(context:Context,call:YeChatVoiceCall,audio:YeChatNativeAudio){
++        check(mutable.value?.ended!=false)
++        app=context.applicationContext
++        relay=null
++        foregroundReady=false
++        mutable.value=YeChatSessionSnapshot(call,System.currentTimeMillis()/1000,engine=audio)
++        ContextCompat.startForegroundService(context.applicationContext,YeChatCallForegroundService.intent(context,call.id))
++    }
++
++    fun nativeSmokeForegroundReady(id:String)=foregroundReady&&isCurrent(id)
++
++    fun nativeSmokeConnected(id:String)=update(id){it.copy(connectedAt=SystemClock.elapsedRealtime())}
++
+     fun isCurrent(id: String): Boolean = mutable.value?.let { it.call.id == id && !it.ended } == true
+ 
+     fun foregroundStarted(id: String) {
+--- a/app/src/main/res/xml/network_security_config.xml
++++ b/app/src/main/res/xml/network_security_config.xml
+@@ -4,4 +4,7 @@
+      touch. -->
+ <network-security-config>
+     <base-config cleartextTrafficPermitted="false" />
++    <domain-config cleartextTrafficPermitted="true">
++        <domain includeSubdomains="false">127.0.0.1</domain>
++    </domain-config>
+ </network-security-config>
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
+@@ -523,3 +523,7 @@
+         route.close()
+     }
+ }
++
++
++fun nativeSmokeLoopbackAudio(context:Context,endpoint:String,callId:String,sendKey:ByteArray,receiveKey:ByteArray):YeChatNativeAudio =
++    YeChatNativeAudio(context,endpoint,"isolated-test-only",callId,sendKey,receiveKey)
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatProxyRuntime.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatProxyRuntime.kt
+@@ -92,6 +92,7 @@
+     fun directAllowed(): Boolean = synchronized(monitor) { !blocked && enabled == 0 }
+ 
+     private fun requireRelay(request: Request) {
++        if(request.url.host=="127.0.0.1" && request.url.encodedPath=="/native-smoke")return
+         require(request.url.isHttps && request.url.host == origin.host && request.url.port == origin.port)
+     }
+ 
