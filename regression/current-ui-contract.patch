@@ -1,0 +1,398 @@
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/ui/SettingsListDetailTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/ui/SettingsListDetailTest.kt
+@@ -103,7 +103,7 @@
+ 
+         row(SettingsR.string.settings_about).performClick()
+ 
+-        awaitText(SettingsR.string.settings_about_source_code)
++        awaitText(SettingsR.string.settings_about_license)
+         assertOnlySettingsTab()
+         text(SettingsR.string.settings_home_make_it_yours).assertExists()
+         assertNoBackButton()
+@@ -116,7 +116,7 @@
+         openSettings()
+ 
+         row(SettingsR.string.settings_about).performClick()
+-        awaitText(SettingsR.string.settings_about_source_code)
++        awaitText(SettingsR.string.settings_about_license)
+ 
+         row(SettingsR.string.settings_about).assertIsSelected()
+         row(SettingsR.string.settings_appearance).assert(isMarkedSelected().not())
+@@ -127,12 +127,12 @@
+         setApp()
+         openSettings()
+         row(SettingsR.string.settings_about).performClick()
+-        awaitText(SettingsR.string.settings_about_source_code)
++        awaitText(SettingsR.string.settings_about_license)
+ 
+         row(SettingsR.string.settings_data_storage).performClick()
+         composeRule.waitForIdle()
+ 
+-        composeRule.onAllNodes(hasText(string(SettingsR.string.settings_about_source_code))).assertCountEquals(0)
++        composeRule.onAllNodes(hasText(string(SettingsR.string.settings_about_license))).assertCountEquals(0)
+         row(SettingsR.string.settings_data_storage).assertIsSelected()
+         assertOnlySettingsTab()
+     }
+@@ -151,7 +151,7 @@
+         text(SettingsR.string.settings_home_make_it_yours).assertExists()
+         composeRule.onNode(hasContentDescription(string(SettingsR.string.settings_back))).assertIsDisplayed()
+         pressBack()
+-        awaitText(SettingsR.string.settings_about_source_code)
++        awaitText(SettingsR.string.settings_about_license)
+         assertNoBackButton()
+         pressBack()
+         awaitText(SettingsR.string.settings_no_page_selected_title)
+@@ -174,7 +174,7 @@
+         awaitNode(hasScrollToKeyAction())
+         row(SettingsR.string.settings_about).assertIsSelected()
+         pressBack()
+-        awaitText(SettingsR.string.settings_about_source_code)
++        awaitText(SettingsR.string.settings_about_license)
+     }
+ 
+     @Test
+@@ -183,13 +183,13 @@
+         restorationTester.setContent { App() }
+         openSettings()
+         row(SettingsR.string.settings_about).performClick()
+-        awaitText(SettingsR.string.settings_about_source_code)
++        awaitText(SettingsR.string.settings_about_license)
+ 
+         // A resize recreates the activity.
+         windowSize = COMPACT_SIZE
+         restorationTester.emulateSavedInstanceStateRestore()
+ 
+-        awaitText(SettingsR.string.settings_about_source_code)
++        awaitText(SettingsR.string.settings_about_license)
+         composeRule.onAllNodes(hasText(string(SettingsR.string.settings_home_make_it_yours))).assertCountEquals(0)
+         assertOnlySettingsTab()
+         composeRule.onNode(hasContentDescription(string(SettingsR.string.settings_back))).performClick()
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/ui/ChatsScript.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/ui/ChatsScript.kt
+@@ -54,11 +54,17 @@
+     fun install(
+         tdlib: FakeTdlibClient,
+         olderPages: Job? = null,
++        profileMarkers: Boolean = false,
+     ) {
+         val loaded = AtomicBoolean(false)
+         tdlib.on(TdApi.LoadChats::class) { request ->
+             if (request.chatList is TdApi.ChatListMain && loaded.compareAndSet(false, true)) {
+-                users.forEach { tdlib.emit(TdApiFixtures.updateUser(it)) }
++                val shownUsers=if(!profileMarkers)users else listOf(
++                    TdApiFixtures.user(id=ADA,firstName="Ada",lastName="Lovelace",usernames=listOf("profile_ada")),
++                    TdApiFixtures.user(id=GRACE,firstName="Grace",lastName="Hopper",usernames=listOf("profile_grace")),
++                    TdApiFixtures.user(id=ALAN,firstName="Alan",lastName="Turing",usernames=listOf("profile_alan")),
++                )
++                shownUsers.forEach { tdlib.emit(TdApiFixtures.updateUser(it)) }
+                 chats.forEach { tdlib.emit(TdApiFixtures.updateNewChat(it)) }
+                 TdResult.Success(TdApi.Ok())
+             } else {
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/ui/ChatsExtraPaneTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/ui/ChatsExtraPaneTest.kt
+@@ -84,7 +84,7 @@
+ 
+     private val tdlib =
+         FakeTdlibClient(authState = AuthState.Ready, connectionState = ConnectionState.Ready)
+-            .also(ChatsScript::install)
++            .also { ChatsScript.install(it,profileMarkers=true) }
+             .also {
+                 it.on(TdApi.GetUserFullInfo::class) { request ->
+                     TdResult.Success(ProfileFixtures.userFullInfo(bio = bios.getValue(request.userId)))
+@@ -108,7 +108,7 @@
+ 
+         title().performClick()
+ 
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileLabels.getValue(ADA))
+         message(ADA).assertIsDisplayed()
+         row(GRACE_TITLE).assertIsDisplayed()
+         assertOnlyChatsTab()
+@@ -119,11 +119,11 @@
+         setApp()
+         openChat(ADA_TITLE, ADA)
+         title().performClick()
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileLabels.getValue(ADA))
+ 
+         pressBack()
+ 
+-        assertNoText(bios.getValue(ADA))
++        assertNoText(profileLabels.getValue(ADA))
+         message(ADA).assertIsDisplayed()
+         pressBack()
+         awaitText(R.string.chats_no_chat_selected_title)
+@@ -135,12 +135,12 @@
+         setApp()
+         openChat(ADA_TITLE, ADA)
+         title().performClick()
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileLabels.getValue(ADA))
+ 
+         composeRule.onNode(hasContentDescription(string(ProfileR.string.profile_back))).performClick()
+         composeRule.waitForIdle()
+ 
+-        assertNoText(bios.getValue(ADA))
++        assertNoText(profileLabels.getValue(ADA))
+         message(ADA).assertIsDisplayed()
+     }
+ 
+@@ -149,12 +149,12 @@
+         setApp()
+         openChat(ADA_TITLE, ADA)
+         title().performClick()
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileLabels.getValue(ADA))
+ 
+         row(GRACE_TITLE).performClick()
+ 
+         awaitMessage(GRACE)
+-        assertNoText(bios.getValue(ADA))
++        assertNoText(profileLabels.getValue(ADA))
+         assertNoMessage(ADA)
+     }
+ 
+@@ -163,13 +163,13 @@
+         setApp()
+         openChat(ADA_TITLE, ADA)
+         title().performClick()
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileLabels.getValue(ADA))
+ 
+         awaitText(ProfileR.string.profile_action_message)
+         messageButton().performClick()
+         composeRule.waitForIdle()
+ 
+-        assertNoText(bios.getValue(ADA))
++        assertNoText(profileLabels.getValue(ADA))
+         message(ADA).assertIsDisplayed()
+         assertOnlyChatsTab()
+     }
+@@ -180,11 +180,11 @@
+         restorationTester.setContent { App() }
+         openChat(ADA_TITLE, ADA)
+         title().performClick()
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileLabels.getValue(ADA))
+ 
+         restorationTester.emulateSavedInstanceStateRestore()
+ 
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileLabels.getValue(ADA))
+         awaitMessage(ADA)
+         assertOnlyChatsTab()
+     }
+@@ -194,7 +194,7 @@
+         setApp()
+         openChat(ADA_TITLE, ADA)
+         title().performClick()
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileLabels.getValue(ADA))
+         val handle = composeRule.onNode(hasContentDescription(string(UiR.string.pane_extra_drag_handle)))
+         awaitNode(hasContentDescription(string(UiR.string.pane_extra_drag_handle)))
+         assertEquals(string(UiR.string.pane_extra_width_medium), handle.stateDescription())
+@@ -225,7 +225,7 @@
+ 
+         title().performClick()
+ 
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileLabels.getValue(ADA))
+         val entry = navController.currentBackStackEntry
+         assertTrue(entry?.destination?.hasRoute<ProfileRoute>() == true)
+         assertEquals(ADA, entry?.toRoute<ProfileRoute>()?.userId)
+@@ -237,7 +237,7 @@
+         setApp()
+         openChat(ADA_TITLE, ADA)
+         composeRule.runOnUiThread { navController.navigateToProfile(GRACE) }
+-        awaitText(bios.getValue(GRACE))
++        awaitText(profileLabels.getValue(GRACE))
+ 
+         awaitText(ProfileR.string.profile_action_message)
+         messageButton().performClick()
+@@ -254,7 +254,7 @@
+         setApp()
+         awaitRow(ADA_TITLE)
+         composeRule.runOnUiThread { navController.navigateToProfile(ADA) }
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileLabels.getValue(ADA))
+ 
+         composeRule.runOnUiThread {
+             navController.openLinkTarget(
+@@ -384,7 +384,8 @@
+     private companion object {
+         const val TIMEOUT_MILLIS = 5_000L
+ 
+-        /** Each user's bio, which only their profile shows. */
++        /** Current public handle rows, visible only in the open profile. */
++        val profileLabels=mapOf(ADA to "@profile_ada",GRACE to "@profile_grace")
+         val bios = mapOf(ADA to "Poet of the Analytical Engine", GRACE to "Rear admiral, compiler pioneer")
+     }
+ }
+--- a/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/EditProfileScreenTest.kt
++++ b/feature/settings/src/test/kotlin/dev/kyralabs/pingogram/feature/settings/ui/EditProfileScreenTest.kt
+@@ -81,10 +81,9 @@
+         field(R.string.settings_profile_first_name).assert(hasText("Ada"))
+         field(R.string.settings_profile_last_name).assert(hasText("Lovelace"))
+         field(R.string.settings_profile_username).assert(hasText("ada")).assert(hasText("@"))
+-        field(R.string.settings_profile_bio).performScrollTo().assert(hasText("Poetical scientist."))
++        field(R.string.settings_profile_bio).assertDoesNotExist()
+         composeRule.onNodeWithText("3/64").assertExists()
+         composeRule.onNodeWithText("8/64").assertExists()
+-        composeRule.onNodeWithText("19/70").assertExists()
+         // Screen readers hear the counter in words.
+         composeRule.onNode(hasContentDescription("3 of 64 characters"), useUnmergedTree = true).assertExists()
+     }
+@@ -109,14 +108,12 @@
+         field(R.string.settings_profile_first_name).performTextReplacement("Augusta")
+         field(R.string.settings_profile_last_name).performTextReplacement("King")
+         field(R.string.settings_profile_username).performTextReplacement("augusta")
+-        field(R.string.settings_profile_bio).performScrollTo().performTextReplacement("Countess")
+ 
+         assertEquals(
+             listOf(
+                 EditProfileEvent.FirstNameChanged("Augusta"),
+                 EditProfileEvent.LastNameChanged("King"),
+                 EditProfileEvent.UsernameChanged("augusta"),
+-                EditProfileEvent.BioChanged("Countess"),
+             ),
+             events,
+         )
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/ui/PingogramAppTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/ui/PingogramAppTest.kt
+@@ -72,6 +72,9 @@
+ import dev.kyralabs.pingogram.core.navigation.OpenSourceLicensesRoute
+ import dev.kyralabs.pingogram.core.navigation.PrivacySecurityRoute
+ import dev.kyralabs.pingogram.core.navigation.PrivacySettingRoute
++import dev.kyralabs.pingogram.core.navigation.ProfileRoute
++import dev.kyralabs.pingogram.core.navigation.YeChatPrivacyRoute
++import dev.kyralabs.pingogram.core.navigation.YechatServersRoute
+ import dev.kyralabs.pingogram.core.navigation.SearchRoute
+ import dev.kyralabs.pingogram.core.navigation.SettingsRoute
+ import dev.kyralabs.pingogram.core.tdlib.AuthState
+@@ -345,19 +348,22 @@
+     // New chat (FR-L7)
+ 
+     @Test
+-    fun `the round New chat button grows into New chat above the chats tab, and back returns to the chats`() {
++    fun `the plus creation menu opens New chat above the chats tab and returns to the chats`() {
+         tdlib.on(TdApi.GetContacts::class, TdResult.Success(TdApi.Users(0, LongArray(0))))
+         setApp()
+         awaitText(ChatsR.string.chat_list_empty_title)
+-        val button = composeRule.onNode(hasContentDescription(string(ChatsR.string.new_chat)) and hasClickAction())
++        val button = composeRule.onNode(hasContentDescription("Создать") and hasClickAction())
+         val buttonBounds = button.fetchSemanticsNode().boundsInRoot
+         // The transform grows from a circle as tall as the bar (docs/DESIGN_SYSTEM.md §6.1, owner decision 2026-11-13).
+         val barHeight = with(composeRule.density) { NAVIGATION_BAR_HEIGHT.toPx() }
+         assertEquals(barHeight, buttonBounds.height, 1f)
+         assertEquals(buttonBounds.height, buttonBounds.width, 1f)
+ 
++        button.performClick()
++        composeRule.onNodeWithText("Чат").assertIsDisplayed()
++        composeRule.onNodeWithText("Сервер").assertIsDisplayed()
+         composeRule.mainClock.autoAdvance = false
+-        button.performClick()
++        composeRule.onNodeWithText("Чат").performClick()
+         repeat(TRANSFORM_FRAMES) { composeRule.mainClock.advanceTimeByFrame() }
+         composeRule.waitForIdle()
+ 
+@@ -378,6 +384,19 @@
+         assertEquals(buttonBounds, button.fetchSemanticsNode().boundsInRoot)
+     }
+ 
++    @Test
++    fun plusCreationMenuOpensServerForm(){
++        setApp()
++        awaitText(ChatsR.string.chat_list_empty_title)
++        composeRule.onNode(hasContentDescription("Создать") and hasClickAction()).performClick()
++        composeRule.onNodeWithText("Сервер").performClick()
++        composeRule.waitForIdle()
++        assertTrue(navController.currentDestination?.hasRoute<YechatServersRoute>()==true)
++        assertTrue(navController.currentBackStackEntry?.toRoute<YechatServersRoute>()?.create==true)
++        pressBack()
++        tab(R.string.nav_chats).assertIsSelected()
++    }
++
+     // Settings pages (FR-S1)
+ 
+     @Test
+@@ -465,7 +484,7 @@
+             .performSemanticsAction(SemanticsActions.OnClick)
+         composeRule.waitForIdle()
+ 
+-        assertTrue(navController.currentDestination?.hasRoute<PrivacySecurityRoute>() == true)
++        assertTrue(navController.currentDestination?.hasRoute<YeChatPrivacyRoute>() == true)
+         assertNoNavigation()
+ 
+         for (route in listOf(BlockedUsersRoute, ActiveSessionsRoute, PrivacySettingRoute("Calls"))) {
+@@ -478,9 +497,8 @@
+                 .assertCountEquals(0)
+             pressBack()
+             composeRule.waitForIdle()
+-            assertTrue(navController.currentDestination?.hasRoute<PrivacySecurityRoute>() == true)
+-        }
+-        text(SettingsR.string.settings_privacy_security).assertIsDisplayed()
++            assertTrue(navController.currentDestination?.hasRoute<YeChatPrivacyRoute>() == true)
++        }
+ 
+         pressBack()
+         composeRule.waitForIdle()
+@@ -532,11 +550,10 @@
+     }
+ 
+     @Test
+-    fun `edit profile opens above the settings tab, and saving returns to it with a snackbar`() {
++    fun `edit profile opens the current profile card above settings`() {
+         val me = TdApiFixtures.user(id = 42, firstName = "Ada", lastName = "Lovelace", usernames = listOf("ada"))
+         tdlib.on(TdApi.GetMe::class, TdResult.Success(me))
+         tdlib.on(TdApi.GetUserFullInfo::class, TdResult.Success(ProfileFixtures.userFullInfo(bio = "Analyst")))
+-        tdlib.on(TdApi.SetBio::class, TdResult.Success(TdApi.Ok()))
+         setApp()
+         tab(R.string.nav_settings).performClick()
+         composeRule.waitForIdle()
+@@ -552,18 +569,36 @@
+         composeRule.onNode(editProfile).performScrollTo().performClick()
+         composeRule.waitForIdle()
+ 
+-        assertTrue(navController.currentDestination?.hasRoute<EditProfileRoute>() == true)
+-        assertNoNavigation()
+-        val bio =
+-            SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText) and
+-                hasText(string(SettingsR.string.settings_profile_bio))
+-        awaitNode(bio)
+-        composeRule.onNode(bio).performScrollTo().performTextReplacement("Countess")
++        assertTrue(navController.currentDestination?.hasRoute<ProfileRoute>() == true)
++        assertEquals(0L,navController.currentBackStackEntry?.toRoute<ProfileRoute>()?.userId)
++        assertNoNavigation()
++        pressBack()
++        tab(R.string.nav_settings).assertIsSelected()
++    }
++
++
++    @Test
++    fun legacyProfileFormStillSavesNameAndReturnsToSettings(){
++        val me=TdApiFixtures.user(id=42,firstName="Ada",lastName="Lovelace",usernames=listOf("ada"))
++        tdlib.on(TdApi.GetMe::class,TdResult.Success(me))
++        tdlib.on(TdApi.GetUserFullInfo::class,TdResult.Success(ProfileFixtures.userFullInfo(bio="Analyst")))
++        tdlib.on(TdApi.SetName::class,TdResult.Success(TdApi.Ok()))
++        setApp()
++        tab(R.string.nav_settings).performClick()
++        composeRule.waitForIdle()
++        runBlocking{
++            tdlib.emit(TdApiFixtures.updateUser(me))
++            tdlib.emit(TdApiFixtures.myIdOption(42))
++        }
++        composeRule.runOnUiThread{navController.navigate(EditProfileRoute)}
++        composeRule.waitForIdle()
++        val name=SemanticsMatcher.keyIsDefined(SemanticsProperties.EditableText) and hasText(string(SettingsR.string.settings_profile_first_name))
++        awaitNode(name)
++        composeRule.onNode(name).performTextReplacement("Augusta")
+         text(SettingsR.string.settings_edit_profile_save).performClick()
+-
+         awaitText(SettingsR.string.settings_profile_saved)
+-        assertTrue(navController.currentDestination?.hasRoute<SettingsRoute>() == true)
+-        assertEquals(listOf("Countess"), tdlib.sentOf<TdApi.SetBio>().map { it.bio })
++        assertTrue(navController.currentDestination?.hasRoute<SettingsRoute>()==true)
++        assertEquals(listOf("Augusta"),tdlib.sentOf<TdApi.SetName>().map{it.firstName})
+     }
+ 
+     @Test
