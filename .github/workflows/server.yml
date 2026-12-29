@@ -34,7 +34,14 @@ jobs:
           go-version: "1.25.x"
           cache: true
       - run: go test -tags "assetdisk catalogtest" ./...
+      - run: go test -race -tags "assetdisk catalogtest" ./...
       - run: go vet -tags "assetdisk catalogtest" ./...
+      - name: Read exact server package version
+        id: version
+        run: |
+          version="$(sed -n 's/^const serviceVersion = "\([0-9][0-9.]*\)"$/\1/p' main.go)"
+          test -n "$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Package server for CtrlFree
         env:
           CGO_ENABLED: "0"
@@ -56,9 +63,9 @@ jobs:
               (root / f'x{i:02d}.xz').write_bytes(lzma.compress(chunk))
           assert b''.join(lzma.decompress(p.read_bytes()) for p in sorted(root.glob('x*.xz'))) == binary
           PY
-          (cd dist && zip -qr yechat-0.7.26-server-linux-amd64.zip run.py x*.xz catalog-assets client-release.json)
+          (cd dist && zip -qr yechat-${{ steps.version.outputs.version }}-server-linux-amd64.zip run.py x*.xz catalog-assets client-release.json)
       - uses: actions/upload-artifact@v4
         with:
-          name: yechat-0.7.26-server-linux-amd64
-          path: dist/yechat-0.7.26-server-linux-amd64.zip
+          name: yechat-${{ steps.version.outputs.version }}-server-linux-amd64
+          path: dist/yechat-${{ steps.version.outputs.version }}-server-linux-amd64.zip
           if-no-files-found: error
