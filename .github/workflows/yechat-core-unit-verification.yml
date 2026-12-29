@@ -1,0 +1,51 @@
+name: yeчат actual core audio and ID verification
+on:
+  push:
+    branches: [build/overnight-yechat-0718]
+    paths: ['regression/native-unit-engine.patch', '.github/workflows/yechat-core-unit-verification.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Fetch exact verified source and enable its existing unit tests
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/zipball/${{ github.sha }}" -o descriptor.zip
+          mkdir unpacked artifact upstream
+          unzip -q descriptor.zip -d unpacked
+          cp unpacked/*/regression/current.json descriptor.json
+          version="$(jq -er .version descriptor.json)"
+          run="$(jq -er .run_id descriptor.json)"
+          commit="$(jq -er .commit descriptor.json)"
+          gh run view "$run" --repo "$GITHUB_REPOSITORY" --json conclusion,headSha > run.json
+          jq -e --arg sha "$commit" '.conclusion=="success" and .headSha==$sha' run.json >/dev/null
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "yechat-$version-android-source" --dir artifact
+          tar -xzf "artifact/yechat-$version-android-source.tar.gz" -C upstream
+          patchfile="$(find "$PWD/unpacked" -path '*/regression/native-unit-engine.patch' -type f)"
+          (cd upstream && git apply --check "$patchfile" && git apply "$patchfile")
+          printf 'TELEGRAM_API_ID=0\nTELEGRAM_API_HASH=00000000000000000000000000000000\n' > upstream/secrets.properties
+          echo "YECHAT_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run and require every audio and public ID unit test class
+        working-directory: upstream
+        run: |
+          set -euo pipefail
+          tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :core:tdlib:testDebugUnitTest --tests '*YeChat*Test' --tests '*MainRelayWindowTest' --tests '*MainSyncEventsTest' --tests '*DiscussionSealedTest' -Pversion="$YECHAT_VERSION" --stacktrace --no-daemon
+          python3 ../unpacked/*/regression/verify_core_tests.py core/tdlib/build/test-results/testDebugUnitTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: yechat-core-verification
+          path: upstream/core/tdlib/build/test-results/**/*.xml
+          if-no-files-found: warn
