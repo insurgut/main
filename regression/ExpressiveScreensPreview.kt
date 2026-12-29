@@ -35,6 +35,7 @@ import kotlinx.collections.immutable.persistentListOf
 import dev.kyralabs.pingogram.feature.chat.ui.DiscussionChannel
 import dev.kyralabs.pingogram.feature.chat.ui.DiscussionChannelList
 import dev.kyralabs.pingogram.feature.chat.ui.topics.TopicIcon
+import dev.kyralabs.pingogram.navigation.CreationCard
 import dev.kyralabs.pingogram.navigation.VoiceRoomHero
 import dev.kyralabs.pingogram.navigation.YeChatServerDirectoryRow
 import dev.kyralabs.pingogram.navigation.ServerNameRow
@@ -90,8 +91,20 @@ class YeChatUpdatePreviewTest {
         }
     }
 
+    @Test fun channelCreationLight()=creation("channel-creation-light",ThemeMode.Light)
+    @Test @Config(qualifiers="ru-rRU-w320dp-h640dp-xxhdpi",fontScale=1.5f)
+    fun channelCreationCompact()=creation("channel-creation-compact",ThemeMode.Dark)
+    private fun creation(name:String,theme:ThemeMode)=capture(name,theme){
+        Column(Modifier.fillMaxWidth().padding(MaterialTheme.spacing.large).testTag("preview"),
+            verticalArrangement=Arrangement.spacedBy(MaterialTheme.spacing.large)){
+            CreationCard("Создание канала","Название канала","Новости",true,{},submit={})
+            Text("или",color=MaterialTheme.colorScheme.onSurfaceVariant)
+            CreationCard("Создание категории","Название категории","Общение",true,{},duplicate=true,submit={})
+        }
+    }
+
     private fun capsule(name:String,downloading:Boolean,theme:ThemeMode)=capture(name,theme,"yechat-update-capsule"){
-        YeChatUpdateCapsule("0.7.37",downloading,if(downloading)42 else null,false,null,{}, {})
+        YeChatUpdateCapsule("0.7.38",downloading,if(downloading)42 else null,false,null,{}, {})
     }
     private fun channels(name:String,theme:ThemeMode)=capture(name,theme){
         val icon=TopicIcon(TopicColor.Green,isGeneral=false)
