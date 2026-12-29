@@ -1,0 +1,277 @@
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceSession.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceSession.kt
+@@ -10,9 +10,11 @@
+ import android.content.Intent
+ import android.content.pm.PackageManager
+ import android.content.pm.ServiceInfo
++import android.net.Uri
+ import android.os.Build
+ import android.os.IBinder
+ import android.os.PowerManager
++import android.os.SystemClock
+ import androidx.core.app.NotificationCompat
+ import androidx.core.app.ServiceCompat
+ import androidx.core.content.ContextCompat
+@@ -23,6 +25,7 @@
+ import kotlinx.coroutines.*
+ import kotlinx.coroutines.flow.MutableStateFlow
+ import kotlinx.coroutines.flow.asStateFlow
++import kotlinx.coroutines.flow.first
+ 
+ internal data class CommunityVoiceSnapshot(
+     val token:String,
+@@ -36,6 +39,18 @@
+     val microphoneError:String?=null,
+ )
+ 
++internal class CommunityRoomRetryBudget {
++    private var window:Long?=null
++    private var attempts=0
++    fun nextDelay(now:Long):Long?{
++        val start=window
++        if(start==null||now-start>=60_000L){window=now;attempts=0}
++        val waits=listOf(800L,1800L,4000L)
++        return waits.getOrNull(attempts)?.also{attempts++}
++    }
++    fun reset(){window=null;attempts=0}
++}
++
+ internal object CommunityVoiceSession {
+     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+     private val mutable=MutableStateFlow<CommunityVoiceSnapshot?>(null)
+@@ -45,7 +60,10 @@
+     private var job:Job?=null
+     private var statusJob:Job?=null
+     private var micJob:Job?=null
+-    private var connectTimeout:Job?=null
++    private var micFailureJob:Job?=null
++    private var reconnectJob:Job?=null
++    private val retryBudget=CommunityRoomRetryBudget()
++    private var preferredDeviceId:Int?=null
+     private var ready=false
+ 
+     fun start(app:Context,api:MainRelayClient,server:Long,topic:Long,title:String):Boolean {
+@@ -69,33 +87,84 @@
+             try{
+                 withTimeout(12_000){while(isCurrent(token)&&!ready)delay(40)}
+                 if(!isCurrent(token))return@launch
+-                val audio=api.communityAudio(application,server,topic)
+-                if(!isCurrent(token)){audio.close();return@launch}
+-                update(token){it.copy(audio=audio)}
+-                audio.start()
+-                statusJob=scope.launch(start=CoroutineStart.LAZY){
+-                    audio.status.collect{status->
+-                        if(status=="closed")fail(token,"Голосовой канал отключился. Можно подключиться заново.")
+-                        else update(token){it.copy(status=status)}
+-                    }
+-                }
+-                micJob=scope.launch(start=CoroutineStart.LAZY){
+-                    audio.speaking.collect{speaking->update(token){it.copy(speaking=speaking)}}
+-                }
+-                statusJob?.start()
+-                if(isCurrent(token)){
+-                    micJob?.start()
+-                    connectTimeout=scope.launch{
+-                        delay(15_000)
+-                        if(mutable.value?.let{it.token==token&&it.status=="connecting"}==true)
+-                            fail(token,"Сервер не подтвердил подключение к каналу.")
+-                    }
+-                }
++                openAndBind(token,api,application,server,topic)
+             }catch(cancelled:CancellationException){
+                 if(cancelled is TimeoutCancellationException)fail(token,"Голосовой канал не успел подключиться.")
+                 else throw cancelled
+             }catch(_:Exception){fail(token,"Не удалось войти в голосовой канал.")}
+         }
++        return true
++    }
++
++    private suspend fun openAndBind(token:String,api:MainRelayClient,application:Context,server:Long,topic:Long){
++        val audio=api.communityAudio(application,server,topic)
++        if(!isCurrent(token)){audio.close();return}
++        update(token){it.copy(audio=audio)}
++        try{
++            audio.start()
++            val status=withTimeout(15_000){audio.status.first{it=="speak"||it=="listen"||it=="closed"}}
++            check(status!="closed")
++            if(!isCurrent(token)){audio.close();return}
++            preferredDeviceId?.let{id->if(!audio.selectAudioDevice(id))preferredDeviceId=null}
++            update(token){it.copy(status=status,speaking=false,microphoneError=null)}
++            statusJob?.cancel()
++            micJob?.cancel()
++            micFailureJob?.cancel()
++            statusJob=scope.launch(start=CoroutineStart.LAZY){
++                audio.status.collect{next->
++                    if(next=="closed")onDisconnected(token,audio)
++                    else update(token){it.copy(status=next)}
++                }
++            }
++            micJob=scope.launch(start=CoroutineStart.LAZY){
++                audio.speaking.collect{speaking->update(token){it.copy(speaking=speaking)}}
++            }
++            micFailureJob=scope.launch(start=CoroutineStart.LAZY){
++                audio.microphoneFailed.collect{failed->
++                    if(failed)update(token){it.copy(microphoneError="Микрофон не запустился. Можно повторить.")}
++                }
++            }
++            statusJob?.start()
++            if(isCurrent(token)){micJob?.start();micFailureJob?.start()}
++        }catch(problem:Exception){
++            audio.close()
++            update(token){it.copy(audio=null,speaking=false)}
++            throw problem
++        }
++    }
++
++    private fun onDisconnected(token:String,audio:CommunityAudio){
++        val room=mutable.value?:return
++        if(!isCurrent(token)||room.audio!==audio)return
++        val application=context?:return fail(token,"Голосовой канал отключился.")
++        val api=relay?:return fail(token,"Голосовой канал отключился.")
++        update(token){it.copy(audio=null,status="reconnecting",speaking=false,microphoneError=null)}
++        audio.close()
++        statusJob?.cancel();statusJob=null
++        micJob?.cancel();micJob=null
++        micFailureJob?.cancel();micFailureJob=null
++        reconnectJob?.cancel()
++        reconnectJob=scope.launch{
++            while(isCurrent(token)){
++                val wait=retryBudget.nextDelay(SystemClock.elapsedRealtime())?:break
++                delay(wait)
++                if(!isCurrent(token))return@launch
++                try{
++                    openAndBind(token,api,application,room.server,room.topic)
++                    return@launch
++                }catch(_:TimeoutCancellationException){}
++                catch(cancelled:CancellationException){throw cancelled}
++                catch(_:Exception){}
++            }
++            if(isCurrent(token))fail(token,"Не удалось восстановить голосовой канал. Подключись заново.")
++        }
++    }
++
++    fun selectDevice(token:String,id:Int):Boolean{
++        val room=mutable.value?:return false
++        if(room.token!=token||room.failure!=null)return false
++        if(room.audio?.selectAudioDevice(id)!=true)return false
++        preferredDeviceId=id
+         return true
+     }
+ 
+@@ -151,7 +220,9 @@
+         job?.cancel();job=null
+         statusJob?.cancel();statusJob=null
+         micJob?.cancel();micJob=null
+-        connectTimeout?.cancel();connectTimeout=null
++        micFailureJob?.cancel();micFailureJob=null
++        reconnectJob?.cancel();reconnectJob=null
++        retryBudget.reset();preferredDeviceId=null
+         val wasReady=ready
+         ready=false
+         if(wasReady)context?.let{it.stopService(CommunityVoiceForegroundService.intent(it,old.token))}
+@@ -224,7 +295,7 @@
+         return NotificationCompat.Builder(this,CHANNEL)
+             .setSmallIcon(dev.kyralabs.pingogram.core.notifications.R.drawable.ic_notification)
+             .setContentTitle(room?.title?:"Голосовой канал yeчат")
+-            .setContentText(if(room?.speaking==true)"Микрофон включён" else if(room?.status=="connecting")"Подключение…" else "Прослушивание")
++            .setContentText(if(room?.speaking==true)"Микрофон включён" else if(room?.status=="reconnecting")"Восстанавливаем связь…" else if(room?.status=="connecting")"Подключение…" else "Прослушивание")
+             .setSilent(true).setOnlyAlertOnce(true).setOngoing(true)
+             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+             .setContentIntent(open)
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt
+@@ -48,7 +48,7 @@
+     val bluetooth=rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()){granted->
+         val device=pendingDevice
+         pendingDevice=null
+-        if(granted&&device!=null&&audio?.selectAudioDevice(device)==true)routeId=device
++        if(granted&&device!=null&&room?.let{CommunityVoiceSession.selectDevice(it.token,device)}==true)routeId=device
+         else error="Не удалось переключить гарнитуру."
+     }
+     fun enableMic(){
+@@ -70,12 +70,10 @@
+             }
+         }
+         when(room?.status){
+-            "connecting"->{
++            "connecting","reconnecting"->{
+                 OutlinedButton(onClick={CommunityVoiceSession.stop(room.token)},modifier=Modifier.fillMaxWidth(),shapes=ButtonDefaults.shapes()){Text("Отмена")}
+             }
+             "speak","listen"->{
+-                val failed=audio?.microphoneFailed?.collectAsState()?.value==true
+-                if(failed)Text("Микрофон не запустился. Можно повторить.",color=MaterialTheme.colorScheme.error)
+                 if(room.status=="speak"){
+                     Primary(if(room.speaking)"Выключить микрофон" else "Включить микрофон",true){
+                         error=null
+@@ -101,7 +99,7 @@
+                                         val isBluetooth=device.type in setOf(AudioDeviceInfo.TYPE_BLUETOOTH_SCO,AudioDeviceInfo.TYPE_BLE_HEADSET,AudioDeviceInfo.TYPE_HEARING_AID)
+                                         if(isBluetooth&&Build.VERSION.SDK_INT>=Build.VERSION_CODES.S&&context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT)!=PackageManager.PERMISSION_GRANTED){
+                                             pendingDevice=device.id;bluetooth.launch(Manifest.permission.BLUETOOTH_CONNECT)
+-                                        }else if(audio?.selectAudioDevice(device.id)==true)routeId=device.id else error="Аудиовыход недоступен."
++                                        }else if(CommunityVoiceSession.selectDevice(room.token,device.id))routeId=device.id else error="Аудиовыход недоступен."
+                                     })
+                             }
+                                 }
+@@ -137,11 +135,11 @@
+                     contentColor=if(joined)colors.onTertiaryContainer else colors.onPrimaryContainer){
+                     Box(Modifier.size(72.dp),contentAlignment=Alignment.Center){Icon(painterResource(UiR.drawable.ic_mic),null,Modifier.size(36.dp))}
+                 }
+-                Text(when(status){"connecting"->"Подключение…";"speak"->"Вы в голосовом канале";"listen"->"Только прослушивание";else->"Голосовой канал"},
++                Text(when(status){"connecting"->"Подключение…";"reconnecting"->"Восстанавливаем связь…";"speak"->"Вы в голосовом канале";"listen"->"Только прослушивание";else->"Голосовой канал"},
+                     style=MaterialTheme.typography.headlineSmallEmphasized,textAlign=TextAlign.Center)
+                 YeChatStatusPill("$count из 12",active=joined)
+                 Text("Канал продолжает работать при сворачивании приложения.",style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant,textAlign=TextAlign.Center)
+-                if(status=="connecting")LinearWavyProgressIndicator(Modifier.fillMaxWidth())
++                if(status in setOf("connecting","reconnecting"))LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+             }
+         }
+     }
+@@ -162,9 +160,9 @@
+             Box(Modifier.fillMaxWidth().windowInsetsPadding(WindowInsets.statusBars)){
+                 YeChatExpressiveBanner(
+                     title=active.title,
+-                    subtitle=if(active.speaking)"Микрофон включён" else if(active.status=="connecting")"Подключение…" else "Голосовой канал",
++                    subtitle=if(active.speaking)"Микрофон включён" else if(active.status=="reconnecting")"Восстанавливаем связь…" else if(active.status=="connecting")"Подключение…" else "Голосовой канал",
+                     leading={Icon(painterResource(UiR.drawable.ic_mic),null,Modifier.size(24.dp))},
+-                    tone=YeChatBannerTone.Active,
++                    tone=if(active.status in setOf("speak","listen"))YeChatBannerTone.Active else YeChatBannerTone.Accent,
+                     actions={
+                         if(active.speaking)FilledTonalIconButton(onClick={CommunityVoiceSession.mute(active.token)},shape=CircleShape){Icon(painterResource(UiR.drawable.ic_mic_filled),"Выключить микрофон")}
+                         FilledTonalButton(onClick={CommunityVoiceSession.stop(active.token)},shapes=ButtonDefaults.shapes()){Text("Выйти")}
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceForegroundServiceTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoiceForegroundServiceTest.kt
+@@ -1,6 +1,9 @@
+ package dev.kyralabs.pingogram.navigation
+ 
+ import org.junit.Assert.assertTrue
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertNull
+ import org.junit.Test
+ import org.junit.runner.RunWith
+ import org.robolectric.Robolectric
+@@ -22,4 +25,24 @@
+         assertTrue(shadow.isForegroundStopped)
+         assertTrue(shadow.isStoppedBySelf)
+     }
++    @Test
++    fun actionsAreUniqueToTheRoomToken(){
++        val context=RuntimeEnvironment.getApplication()
++        val a=CommunityVoiceForegroundService.intent(context,"room-one","stop")
++        val b=CommunityVoiceForegroundService.intent(context,"room-two","stop")
++        assertFalse(a.filterEquals(b))
++        assertEquals("room-one",a.data?.pathSegments?.first())
++    }
++
++    @Test
++    fun reconnectAttemptsAreBoundedAndResetOnlyAfterStableWindow(){
++        val budget=CommunityRoomRetryBudget()
++        assertEquals(800L,budget.nextDelay(0))
++        assertEquals(1800L,budget.nextDelay(1000))
++        assertEquals(4000L,budget.nextDelay(3000))
++        assertNull(budget.nextDelay(59999))
++        assertEquals(800L,budget.nextDelay(60000))
++        budget.reset()
++        assertEquals(800L,budget.nextDelay(60001))
++    }
+ }

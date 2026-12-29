@@ -1,0 +1,218 @@
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt
+@@ -77,37 +77,52 @@
+             if(closed.get()){socket?.cancel();return}
+             worker.launch{
+                 try{
+-                    val format=AudioFormat.Builder().setSampleRate(16000).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()
+-                    val minimum=AudioTrack.getMinBufferSize(16000,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT)
+-                    check(minimum>0)
+-                    val track=AudioTrack.Builder().setAudioAttributes(yeChatCallAttributes())
+-                        .setAudioFormat(format).setTransferMode(AudioTrack.MODE_STREAM)
+-                        .setBufferSizeInBytes(maxOf(1920,minimum)).build()
+-                    player=track
+-                    try{
+-                        check(track.state==AudioTrack.STATE_INITIALIZED)
+-                        track.play()
+-                        val samples=ShortArray(320)
+-                        val playout=YeChatVoicePlayout()
+-                        while(isActive&&!closed.get()){
+-                            val frame=frames.poll(100,TimeUnit.MILLISECONDS)?:continue
+-                            if(SystemClock.elapsedRealtime()-frame.arrival>150L)continue
+-                            ByteBuffer.wrap(frame.pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples)
+-                            playout.prepare(samples,frame.sequence,frame.arrival,this@CommunityAudio)
+-                            var offset=0
+-                            while(offset<samples.size&&isActive&&!closed.get()){
+-                                val n=track.write(samples,offset,samples.size-offset,AudioTrack.WRITE_BLOCKING)
+-                                check(n>0)
+-                                offset+=n
++                    val nativeRate=runCatching{manager.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)?.toIntOrNull()}.getOrNull()
++                    var lastFailure:Exception?=null
++                    for(rate in yeChatPlaybackRates(16000,nativeRate)){
++                        if(!isActive||closed.get())return@launch
++                        var track:AudioTrack?=null
++                        try{
++                            val format=AudioFormat.Builder().setSampleRate(rate).setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
++                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build()
++                            val minimum=AudioTrack.getMinBufferSize(rate,AudioFormat.CHANNEL_OUT_MONO,AudioFormat.ENCODING_PCM_16BIT)
++                            check(minimum>0)
++                            val output=AudioTrack.Builder().setAudioAttributes(yeChatCallAttributes())
++                                .apply{if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.UPSIDE_DOWN_CAKE)setContext(app)}
++                                .setAudioFormat(format).setTransferMode(AudioTrack.MODE_STREAM)
++                                .setBufferSizeInBytes(maxOf(rate/50*2*3,minimum)).build()
++                            track=output
++                            player=output
++                            check(output.state==AudioTrack.STATE_INITIALIZED)
++                            output.play()
++                            check(output.playState==AudioTrack.PLAYSTATE_PLAYING)
++                            val samples=ShortArray(320)
++                            val playout=YeChatVoicePlayout()
++                            val resampler=YeChatPcmPlaybackResampler(320,rate)
++                            while(isActive&&!closed.get()){
++                                val frame=frames.poll(100,TimeUnit.MILLISECONDS)?:continue
++                                if(SystemClock.elapsedRealtime()-frame.arrival>150L)continue
++                                ByteBuffer.wrap(frame.pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples)
++                                playout.prepare(samples,frame.sequence,frame.arrival,this@CommunityAudio)
++                                val rendered=resampler.convert(samples)
++                                val progress=YeChatPlaybackWriteProgress()
++                                while(progress.offset<rendered.size&&isActive&&!closed.get()){
++                                    val n=output.write(rendered,progress.offset,rendered.size-progress.offset,AudioTrack.WRITE_NON_BLOCKING)
++                                    check(n>=0&&progress.update(n,SystemClock.elapsedRealtime()))
++                                    if(n==0)delay(5)
++                                }
++                                if(progress.offset==rendered.size)echoGuard.played(samples,SystemClock.elapsedRealtime())
+                             }
+-                            if(offset==samples.size)echoGuard.played(samples,SystemClock.elapsedRealtime())
++                            if(!isActive||closed.get())return@launch
++                        }catch(cancelled:CancellationException){throw cancelled}
++                        catch(problem:Exception){lastFailure=problem;echoGuard.reset()}
++                        finally{
++                            player=null
++                            runCatching{track?.stop()}
++                            runCatching{track?.release()}
+                         }
+-                    }finally{
+-                        player=null
+-                        runCatching{track.stop()}
+-                        track.release()
+                     }
++                    if(isActive&&!closed.get())throw lastFailure?:IllegalStateException("Audio output unavailable")
+                 }catch(cancelled:CancellationException){throw cancelled}
+                 catch(_:Exception){close()}
+             }
+@@ -132,57 +147,85 @@
+             try{
+                 val minimum=AudioRecord.getMinBufferSize(16000,AudioFormat.CHANNEL_IN_MONO,AudioFormat.ENCODING_PCM_16BIT)
+                 check(minimum>0)
+-                val input=AudioRecord.Builder().setAudioSource(MediaRecorder.AudioSource.VOICE_COMMUNICATION)
+-                    .setAudioFormat(AudioFormat.Builder().setSampleRate(16000).setChannelMask(AudioFormat.CHANNEL_IN_MONO)
+-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
+-                    .setBufferSizeInBytes(maxOf(2560,minimum)).apply{
+-                        if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.UPSIDE_DOWN_CAKE)setContext(app)
+-                        if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.R)setPrivacySensitive(true)
+-                    }.build()
+-                recorder=input
+-                var echo:AcousticEchoCanceler?=null
+-                var noise:NoiseSuppressor?=null
+-                try{
+-                    check(input.state==AudioRecord.STATE_INITIALIZED)
+-                    if(!isActive||!mic.value||closed.get())return@launch
+-                    echo=runCatching{if(AcousticEchoCanceler.isAvailable())AcousticEchoCanceler.create(input.audioSessionId) else null}.getOrNull()
+-                    noise=runCatching{if(NoiseSuppressor.isAvailable())NoiseSuppressor.create(input.audioSessionId) else null}.getOrNull()
+-                    runCatching{echo?.let{it.enabled=true}}
+-                    runCatching{noise?.let{it.enabled=true}}
+-                    val gate=if(runCatching{noise?.enabled==true}.getOrDefault(false))null else YeChatVoiceNoiseGate()
+-                    input.startRecording()
+-                    check(input.recordingState==AudioRecord.RECORDSTATE_RECORDING)
+-                    val samples=ShortArray(320)
+-                    val buffer=ByteBuffer.allocate(640).order(ByteOrder.LITTLE_ENDIAN)
+-                    var size=0
+-                    var checkPrivacy=0
+-                    var blocked=false
+-                    while(isActive&&mic.value&&state.value=="speak"){
+-                        val n=input.read(samples,size,samples.size-size,AudioRecord.READ_BLOCKING)
+-                        if(!isActive||!mic.value||closed.get())break
+-                        check(n>0)
+-                        size+=n
+-                        if(size<samples.size)continue
+-                        size=0
+-                        if(checkPrivacy--<=0){
+-                            blocked=manager.isMicrophoneMute||(Build.VERSION.SDK_INT>=Build.VERSION_CODES.Q &&
+-                                input.activeRecordingConfiguration?.isClientSilenced==true)
+-                            checkPrivacy=10
++                val silence=YeChatSilentCapture()
++                var source=MediaRecorder.AudioSource.VOICE_COMMUNICATION
++                while(isActive&&mic.value&&!closed.get()){
++                    val input=try{
++                        AudioRecord.Builder().setAudioSource(source)
++                            .setAudioFormat(AudioFormat.Builder().setSampleRate(16000).setChannelMask(AudioFormat.CHANNEL_IN_MONO)
++                                .setEncoding(AudioFormat.ENCODING_PCM_16BIT).build())
++                            .setBufferSizeInBytes(maxOf(2560,minimum)).apply{
++                                if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.UPSIDE_DOWN_CAKE)setContext(app)
++                                if(Build.VERSION.SDK_INT>=Build.VERSION_CODES.R)setPrivacySensitive(true)
++                            }.build()
++                    }catch(problem:UnsupportedOperationException){
++                        if(source!=MediaRecorder.AudioSource.VOICE_COMMUNICATION||manager.isMicrophoneMute)throw problem
++                        source=MediaRecorder.AudioSource.MIC
++                        continue
++                    }
++                    recorder=input
++                    var echo:AcousticEchoCanceler?=null
++                    var noise:NoiseSuppressor?=null
++                    var fallback=false
++                    try{
++                        if(!isActive||!mic.value||closed.get())return@launch
++                        if(input.state!=AudioRecord.STATE_INITIALIZED){
++                            check(source==MediaRecorder.AudioSource.VOICE_COMMUNICATION&&!manager.isMicrophoneMute)
++                            fallback=true
++                        }else{
++                            echo=runCatching{if(AcousticEchoCanceler.isAvailable())AcousticEchoCanceler.create(input.audioSessionId) else null}.getOrNull()
++                            noise=runCatching{if(NoiseSuppressor.isAvailable())NoiseSuppressor.create(input.audioSessionId) else null}.getOrNull()
++                            runCatching{echo?.let{it.enabled=true}}
++                            runCatching{noise?.let{it.enabled=true}}
++                            val gate=if(runCatching{noise?.enabled==true}.getOrDefault(false))null else YeChatVoiceNoiseGate()
++                            input.startRecording()
++                            check(input.recordingState==AudioRecord.RECORDSTATE_RECORDING)
++                            val samples=ShortArray(320)
++                            val buffer=ByteBuffer.allocate(640).order(ByteOrder.LITTLE_ENDIAN)
++                            var size=0
++                            var checkPrivacy=0
++                            var blocked=false
++                            var blockedFrames=0
++                            while(isActive&&mic.value&&state.value=="speak"){
++                                val n=input.read(samples,size,samples.size-size,AudioRecord.READ_BLOCKING)
++                                if(!isActive||!mic.value||closed.get())break
++                                if(n<0){
++                                    if(n==AudioRecord.ERROR_DEAD_OBJECT&&source==MediaRecorder.AudioSource.VOICE_COMMUNICATION&&!blocked&&!manager.isMicrophoneMute){
++                                        fallback=true;break
++                                    }
++                                    error("Audio recording unavailable")
++                                }
++                                size+=n
++                                if(size<samples.size)continue
++                                size=0
++                                if(checkPrivacy--<=0){
++                                    blocked=manager.isMicrophoneMute||(Build.VERSION.SDK_INT>=Build.VERSION_CODES.Q &&
++                                        input.activeRecordingConfiguration?.isClientSilenced==true)
++                                    checkPrivacy=10
++                                }
++                                blockedFrames=if(blocked)blockedFrames+1 else 0
++                                if(blockedFrames>=75)error("Microphone disabled by Android")
++                                if(silence.shouldSwitch(samples,source==MediaRecorder.AudioSource.VOICE_COMMUNICATION&&!blocked)){
++                                    fallback=true;break
++                                }
++                                val ws=socket?:break
++                                if(blocked||ws.queueSize()>=3200)continue
++                                echoGuard.reduce(samples,SystemClock.elapsedRealtime())
++                                gate?.process(samples)
++                                buffer.clear()
++                                buffer.asShortBuffer().put(samples)
++                                if(isActive&&mic.value&&state.value=="speak"&&!ws.send(buffer.array().toByteString())){close();break}
++                            }
+                         }
+-                        val ws=socket?:break
+-                        if(blocked||ws.queueSize()>=3200)continue
+-                        echoGuard.reduce(samples,SystemClock.elapsedRealtime())
+-                        gate?.process(samples)
+-                        buffer.clear()
+-                        buffer.asShortBuffer().put(samples)
+-                        if(isActive&&mic.value&&state.value=="speak"&&!ws.send(buffer.array().toByteString())){close();break}
++                    }finally{
++                        recorder=null
++                        runCatching{input.stop()}
++                        runCatching{echo?.release()}
++                        runCatching{noise?.release()}
++                        input.release()
+                     }
+-                }finally{
+-                    recorder=null
+-                    runCatching{input.stop()}
+-                    runCatching{echo?.release()}
+-                    runCatching{noise?.release()}
+-                    input.release()
++                    if(!fallback)return@launch
++                    source=MediaRecorder.AudioSource.MIC
+                 }
+             }catch(cancelled:CancellationException){throw cancelled}
+             catch(_:Exception){if(isActive&&mic.value)micProblem.value=true}
