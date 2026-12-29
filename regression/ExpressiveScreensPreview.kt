@@ -25,6 +25,13 @@ import dev.kyralabs.pingogram.core.domain.model.TopicColor
 import dev.kyralabs.pingogram.core.ui.component.YeChatInlineTextEditor
 import dev.kyralabs.pingogram.core.ui.theme.PingogramTheme
 import dev.kyralabs.pingogram.core.ui.theme.spacing
+import dev.kyralabs.pingogram.feature.calls.AudioRoute
+import dev.kyralabs.pingogram.feature.calls.AudioRouteType
+import dev.kyralabs.pingogram.feature.calls.ui.CallPerson
+import dev.kyralabs.pingogram.feature.calls.ui.CallScreen
+import dev.kyralabs.pingogram.feature.calls.ui.CallStage
+import dev.kyralabs.pingogram.feature.calls.ui.CallUiState
+import kotlinx.collections.immutable.persistentListOf
 import dev.kyralabs.pingogram.feature.chat.ui.DiscussionChannel
 import dev.kyralabs.pingogram.feature.chat.ui.DiscussionChannelList
 import dev.kyralabs.pingogram.feature.chat.ui.topics.TopicIcon
@@ -43,19 +50,36 @@ import org.robolectric.annotation.GraphicsMode
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(application=Application::class,sdk=[34],qualifiers="w411dp-h891dp-xxhdpi")
+@Config(application=Application::class,sdk=[34],qualifiers="ru-rRU-w411dp-h891dp-xxhdpi")
 class YeChatUpdatePreviewTest {
     @get:Rule(order=0) val activityRegistration=ActivityRegistration(ComponentActivity::class.java)
     @get:Rule(order=1) val composeRule=createAndroidComposeRule<ComponentActivity>()
     @Test fun available()=capsule("available",false,ThemeMode.Light)
     @Test fun downloading()=capsule("downloading",true,ThemeMode.Light)
     @Test fun downloadingDark()=capsule("downloading-dark",true,ThemeMode.Dark)
-    @Test @Config(qualifiers="w320dp-h640dp-xxhdpi",fontScale=1.5f)
+    @Test @Config(qualifiers="ru-rRU-w320dp-h640dp-xxhdpi",fontScale=1.5f)
     fun compact()=capsule("compact-large-font",true,ThemeMode.Light)
     @Test fun channelsLight()=channels("channels-light",ThemeMode.Light)
     @Test fun channelsDark()=channels("channels-dark",ThemeMode.Dark)
     @Test fun voiceAndInlineLight()=settings("voice-inline-light",ThemeMode.Light)
     @Test fun voiceAndInlineDark()=settings("voice-inline-dark",ThemeMode.Dark)
+    @Test fun callLight()=call("call-light",ThemeMode.Light,false)
+    @Test fun callDark()=call("call-dark",ThemeMode.Dark,true)
+    @Test fun incomingCallDark()=call("call-incoming-dark",ThemeMode.Dark,false,incoming=true)
+    private fun call(name:String,theme:ThemeMode,muted:Boolean,incoming:Boolean=false)=capture(name,theme){
+        val speaker=AudioRoute("2",AudioRouteType.Speaker)
+        val phone=AudioRoute("1",AudioRouteType.Earpiece)
+        val headset=AudioRoute("3",AudioRouteType.Bluetooth,"Гарнитура")
+        CallScreen(
+            state=CallUiState.InCall(
+                person=CallPerson(42,"Друг",null),isOutgoing=!incoming,
+                stage=if(incoming)CallStage.Ringing else if(muted)CallStage.Reconnecting else CallStage.Connected,
+                duration=if(incoming)null else "01:25",isMuted=muted,supportsHold=false,
+                route=speaker,routes=persistentListOf(phone,speaker,headset),
+            ),onEvent={},onMinimize={},onRequestMicrophone={},onOpenSettings={},
+            modifier=Modifier.testTag("preview"),
+        )
+    }
     @Test fun directoryAndCreation()=capture("directory-create",ThemeMode.Light){
         Column(Modifier.fillMaxWidth().padding(MaterialTheme.spacing.large).testTag("preview"),verticalArrangement=Arrangement.spacedBy(MaterialTheme.spacing.large)){
             Text("Открытые серверы",style=MaterialTheme.typography.headlineSmall)
