@@ -120,10 +120,15 @@ class YeChatUpdatePreviewTest {
 
     @Test fun profileLight()=profile("profile-light",ThemeMode.Light)
     @Test fun profileDark()=profile("profile-dark",ThemeMode.Dark)
-    private fun profile(name:String,theme:ThemeMode)=capture(name,theme){
-        val person=remember{Person("example",123,"Профиль",true,true,true,false,false,
+    @Test fun profileAvatarBright()=profile("profile-avatar-bright",ThemeMode.Dark,0xFFE5AD50.toInt())
+    @Test fun profileAvatarDark()=profile("profile-avatar-dark",ThemeMode.Light,0xFF23558A.toInt())
+    private fun profile(name:String,theme:ThemeMode,avatarColor:Int?=null)=capture(name,theme){
+        val photo=remember(avatarColor){avatarColor?.let{color->
+            Bitmap.createBitmap(64,64,Bitmap.Config.ARGB_8888).apply{eraseColor(color)}
+        }}
+        val person=remember(avatarColor){Person("example",123,"Профиль",true,true,true,false,photo!=null,
             publicId="A7X9K",status="online",publicUsernames=listOf("example"))}
-        val peer=peerPresentation(ProfileCardData(person,true,null,null),false)
+        val peer=peerPresentation(ProfileCardData(person,true,photo,null),false)
         Box(Modifier.fillMaxSize().testTag("preview")){
             OwnProfilePage(
                 id=peer.id,name=peer.name,status=peer.status,onStatus={},
@@ -131,7 +136,7 @@ class YeChatUpdatePreviewTest {
                 snackbar=remember{SnackbarHostState()},
                 navigation={FilledTonalIconButton(onClick={}){Icon(painterResource(UiR.drawable.ic_arrow_back),"Назад")}},
                 action={FilledTonalIconButton(onClick={}){Icon(painterResource(UiR.drawable.ic_edit),"Редактировать")}},
-                artwork=peer.artwork,
+                artwork=peer.artwork,coverForeground=peer.coverForeground,
                 pills={
                     ActionPill(UiR.drawable.ic_edit_filled,"Изменить",{},primary=true)
                     ActionPill(UiR.drawable.ic_share,"Поделиться",{})
@@ -146,7 +151,7 @@ class YeChatUpdatePreviewTest {
     }
 
     private fun capsule(name:String,downloading:Boolean,theme:ThemeMode)=capture(name,theme,"yechat-update-capsule"){
-        YeChatUpdateCapsule("0.7.40",downloading,if(downloading)42 else null,false,null,{}, {})
+        YeChatUpdateCapsule("0.7.41",downloading,if(downloading)42 else null,false,null,{}, {})
     }
     private fun channels(name:String,theme:ThemeMode)=capture(name,theme){
         val icon=TopicIcon(TopicColor.Green,isGeneral=false)
