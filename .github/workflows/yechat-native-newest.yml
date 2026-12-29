@@ -1,0 +1,111 @@
+name: yeчат newest stable Android native call compatibility
+on:
+  push:
+    branches: [build/overnight-yechat-0718]
+    paths: ['regression/native-newest.json', '.github/workflows/yechat-native-newest.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  native_audio:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Fetch exact verified source and isolated synthetic harness
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/zipball/${{ github.sha }}" -o descriptor.zip
+          mkdir unpacked artifact upstream
+          unzip -q descriptor.zip -d unpacked
+          cp unpacked/*/regression/native-newest.json descriptor.json
+          version="$(jq -er .version descriptor.json)"
+          run="$(jq -er .run_id descriptor.json)"
+          commit="$(jq -er .commit descriptor.json)"
+          gh run view "$run" --repo "$GITHUB_REPOSITORY" --json conclusion,headSha > run.json
+          jq -e --arg sha "$commit" '.conclusion=="success" and .headSha==$sha' run.json >/dev/null
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "yechat-$version-android-source" --dir artifact
+          tar -xzf "artifact/yechat-$version-android-source.tar.gz" -C upstream
+          patchfile="$(find "$PWD/unpacked" -path '*/regression/native-audio-smoke.patch' -type f)"
+          (cd upstream && git apply --check "$patchfile" && git apply "$patchfile")
+          roompatch="$(find "$PWD/unpacked" -path '*/regression/native-room-smoke.patch' -type f)"
+          (cd upstream && git apply --check "$roompatch" && git apply "$roompatch")
+          printf 'TELEGRAM_API_ID=0\nTELEGRAM_API_HASH=00000000000000000000000000000000\n' > upstream/secrets.properties
+          echo "YECHAT_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build isolated test APKs only
+        working-directory: upstream
+        run: tools/ci/gradle-plugin-retry.sh -I tools/ci/maven-central-mirror.gradle :app:assembleFossDebug :app:assembleFossDebugAndroidTest -Pversion="$YECHAT_VERSION" --stacktrace --no-daemon
+      - name: Discover newest stable Android image up to API 37
+        id: sdk
+        run: |
+          set -euo pipefail
+          sdkmanager --list --channel=0 > sdk-images.txt
+          level=35
+          for candidate in 37 36; do
+            if grep -Fq "system-images;android-${candidate};google_apis;x86_64" sdk-images.txt; then
+              level="$candidate"
+              break
+            fi
+          done
+          echo "api=$level" >> "$GITHUB_OUTPUT"
+          echo "YECHAT_EXPECTED_API=$level" >> "$GITHUB_ENV"
+          echo "Selected API $level"
+      - name: Enable KVM if available
+        run: |
+          if test -c /dev/kvm; then sudo chmod a+rw /dev/kvm; fi
+      - name: Prepare isolated Android native smoke
+        run: |
+          cat > /tmp/yechat-native-smoke.sh <<'SCRIPT'
+          set -euxo pipefail
+          app="$(find upstream/app/build/outputs/apk/foss/debug -name '*x86_64*.apk' -print -quit)"
+          testapk="$(find upstream/app/build/outputs/apk/androidTest/foss/debug -name '*.apk' -print -quit)"
+          test -f "$app" && test -f "$testapk"
+          aapt2="$(find "$ANDROID_HOME/build-tools" -type f -name aapt2 | sort -V | tail -1)"
+          pkg="$("$aapt2" dump badging "$testapk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")"
+          adb install -r "$app"
+          adb install -r "$testapk"
+          adb shell getprop ro.build.version.sdk | tr -d '\r' > actual-api.txt
+          test "$(cat actual-api.txt)" = "$YECHAT_EXPECTED_API"
+          adb logcat -c
+          adb shell am instrument -w -r -e class dev.kyralabs.pingogram.navigation.NativeAudioSmokeTest "$pkg/androidx.test.runner.AndroidJUnitRunner" | tee personal-smoke-instrumentation.txt
+          grep -F 'OK (1 test)' personal-smoke-instrumentation.txt
+          adb shell am instrument -w -r -e class dev.kyralabs.pingogram.navigation.NativeRoomSmokeTest "$pkg/androidx.test.runner.AndroidJUnitRunner" | tee native-smoke-instrumentation.txt
+          adb logcat -d -s YeChatNativeSmoke YeChatNativeAudio AndroidRuntime ActivityManager > native-smoke-logcat.txt
+          grep -F 'OK (1 test)' native-smoke-instrumentation.txt
+          grep -F 'PASS frames=' native-smoke-logcat.txt
+          grep -F 'PASS room frames=' native-smoke-logcat.txt
+          SCRIPT
+      - name: Boot Android and test actual virtual audio plus background service
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ steps.sdk.outputs.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          avd-name: yechat-native-newest
+          ram-size: 3072M
+          emulator-boot-timeout: 600
+          disable-linux-hw-accel: auto
+          emulator-options: -no-window -no-snapshot -no-boot-anim -gpu swiftshader_indirect
+          script: bash /tmp/yechat-native-smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: yechat-native-newest-evidence
+          path: |
+            actual-api.txt
+            sdk-images.txt
+            personal-smoke-instrumentation.txt
+            native-smoke-instrumentation.txt
+            native-smoke-logcat.txt
+            emulator.log
+          if-no-files-found: warn
+
+

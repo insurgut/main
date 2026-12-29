@@ -1,0 +1,146 @@
+name: yeчат newest stable Android upgrade compatibility
+on:
+  push:
+    branches: [build/overnight-yechat-0718]
+    paths: ['regression/emulator-newest.json', '.github/workflows/yechat-emulator-newest.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  emulator:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Download signed x86_64 build for smoke test
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          curl -fL -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/zipball/${{ github.sha }}" -o descriptor.zip
+          mkdir unpacked artifact
+          unzip -q descriptor.zip -d unpacked
+          cp unpacked/*/regression/emulator-newest.json descriptor.json
+          version="$(jq -er .version descriptor.json)"
+          run="$(jq -er .run_id descriptor.json)"
+          commit="$(jq -er .commit descriptor.json)"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$run" =~ ^[0-9]+$ ]]
+          gh run view "$run" --repo "$GITHUB_REPOSITORY" --json conclusion,headSha > run.json
+          jq -e --arg sha "$commit" '.conclusion=="success" and .headSha==$sha' run.json >/dev/null
+          gh run download "$run" --repo "$GITHUB_REPOSITORY" --name "yechat-$version-x86_64-test" --dir artifact
+          apk="$(find artifact -name '*.apk' -type f)"
+          test -f "$apk"
+          signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
+          "$signer" verify --print-certs "$apk" | grep -F 'certificate SHA-256 digest: 0a706aa51b7335b8847de1dc9eebe86c10bd38ee5a2a6941c817cb294d814011'
+          aapt2="$(dirname "$signer")/aapt2"
+          "$aapt2" dump badging "$apk" > apk-badging.txt
+          pkg="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" apk-badging.txt)"
+          launcher="$(sed -n "s/^launchable-activity: name='\([^']*\)'.*/\1/p" apk-badging.txt | head -n 1)"
+          test -n "$pkg" && test -n "$launcher"
+          echo "APK package=$pkg launcher=$launcher"
+          echo "YECHAT_APK=$apk" >> "$GITHUB_ENV"
+          echo "YECHAT_PACKAGE=$pkg" >> "$GITHUB_ENV"
+          echo "YECHAT_LAUNCHER=$launcher" >> "$GITHUB_ENV"
+          if jq -e '.previous_run_id' descriptor.json >/dev/null; then
+            old_run="$(jq -er '.previous_run_id' descriptor.json)"
+            old_version="$(jq -er '.previous_version' descriptor.json)"
+            old_commit="$(jq -er '.previous_commit' descriptor.json)"
+            gh run view "$old_run" --repo "$GITHUB_REPOSITORY" --json conclusion,headSha > old-run.json
+            jq -e --arg sha "$old_commit" '.conclusion=="success" and .headSha==$sha' old-run.json >/dev/null
+            gh run download "$old_run" --repo "$GITHUB_REPOSITORY" --name "yechat-$old_version-x86_64-test" --dir previous
+            previous="$(find previous -name '*.apk' -type f)"
+            test -f "$previous"
+            "$signer" verify --print-certs "$previous" | grep -F 'certificate SHA-256 digest: 0a706aa51b7335b8847de1dc9eebe86c10bd38ee5a2a6941c817cb294d814011'
+            "$aapt2" dump badging "$previous" > previous-badging.txt
+            old_pkg="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" previous-badging.txt)"
+            test "$old_pkg" = "$pkg"
+            echo "YECHAT_PREVIOUS_APK=$previous" >> "$GITHUB_ENV"
+          fi
+      - name: Discover newest stable Android image up to API 37
+        id: sdk
+        run: |
+          set -euo pipefail
+          sdkmanager --list --channel=0 > sdk-images.txt
+          level=35
+          for candidate in 37 36; do
+            if grep -Fq "system-images;android-${candidate};google_apis;x86_64" sdk-images.txt; then
+              level="$candidate"
+              break
+            fi
+          done
+          echo "api=$level" >> "$GITHUB_OUTPUT"
+          echo "YECHAT_EXPECTED_API=$level" >> "$GITHUB_ENV"
+          echo "Selected API $level"
+      - name: Enable KVM if available
+        run: |
+          if test -c /dev/kvm; then sudo chmod a+rw /dev/kvm; fi
+      - name: Prepare app smoke checks
+        run: |
+          cat > /tmp/yechat-smoke.sh <<'SCRIPT'
+          set -euxo pipefail
+          adb shell getprop ro.build.version.sdk | tr -d '\r' > actual-api.txt
+          test "$(cat actual-api.txt)" = "$YECHAT_EXPECTED_API"
+          function install_launch() {
+            local apk="$1" name="$2"
+            adb install -r "$apk"
+            adb shell pm path "$YECHAT_PACKAGE"
+            adb logcat -c
+            adb shell am start -W -n "$YECHAT_PACKAGE/$YECHAT_LAUNCHER" | tee "$name-launch-status.txt"
+            # Android's am -W waits only for the first drawn frame and may time out after an upgrade.
+            # Independently verify a live foreground activity, inspect its UI, and collect diagnostics.
+            local foreground=0
+            for i in $(seq 1 12); do
+              adb shell dumpsys activity activities > "$name-activity.txt"
+              adb shell dumpsys window > "$name-window.txt"
+              if grep -E 'topResumedActivity|mResumedActivity' "$name-activity.txt" | grep -F "$YECHAT_PACKAGE" && adb shell pidof "$YECHAT_PACKAGE"; then
+                foreground=1
+                break
+              fi
+              sleep 5
+            done
+            sleep 6
+            adb logcat -d -s AndroidRuntime ActivityManager ActivityTaskManager > "$name-android-runtime.log"
+            adb exec-out screencap -p > "$name-launch.png"
+            adb shell uiautomator dump "/sdcard/$name-window.xml" && adb pull "/sdcard/$name-window.xml" "$name-window.xml" || true
+            if grep -F "Process: $YECHAT_PACKAGE" "$name-android-runtime.log"; then exit 1; fi
+            if grep -F "ANR in $YECHAT_PACKAGE" "$name-android-runtime.log"; then exit 1; fi
+            test "$foreground" = 1
+            adb shell pidof "$YECHAT_PACKAGE"
+          }
+          if [ -n "${YECHAT_PREVIOUS_APK:-}" ]; then
+            install_launch "$YECHAT_PREVIOUS_APK" previous
+          fi
+          install_launch "$YECHAT_APK" yechat
+          SCRIPT
+      - name: Boot Android and check fresh application launch
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ steps.sdk.outputs.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          avd-name: yechat-smoke-newest
+          ram-size: 3072M
+          emulator-boot-timeout: 600
+          disable-linux-hw-accel: auto
+          emulator-options: -no-window -no-snapshot -no-boot-anim -noaudio -gpu swiftshader_indirect
+          script: bash /tmp/yechat-smoke.sh
+      - name: Archive emulator evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: yechat-emulator-newest-evidence
+          path: |
+            actual-api.txt
+            sdk-images.txt
+            emulator.log
+            *-android-runtime.log
+            *-launch-status.txt
+            *-launch.png
+            *-badging.txt
+            *-activity.txt
+            *-window.txt
+            *-window.xml
+          if-no-files-found: warn
+
