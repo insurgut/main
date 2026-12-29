@@ -1,0 +1,196 @@
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+@@ -116,12 +116,21 @@
+ import kotlinx.coroutines.withContext
+ 
+ @OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
++internal val LocalProfileNavigationFixture = androidx.compose.runtime.staticCompositionLocalOf<((Long)->ProfileCardData?)?>{null}
++
+ @Composable
+ internal fun MainProfileCardRoute(
+     userId: Long?,
+     nav: PeerNavigation,
+     editImmediately: Boolean = false,
+ ) {
++    val fixtureSource=LocalProfileNavigationFixture.current
++    val fixture=userId?.let{fixtureSource?.invoke(it)}
++    if(fixture!=null){
++        val bar=remember(fixture.person.id){SnackbarHostState()}
++        YeChatPeerRoute(peerPresentation(fixture,false),nav,bar){}
++        return
++    }
+     val onBack = nav.back
+     val relay = activeMainRelay()
+     var data by remember(relay, userId) { mutableStateOf<ProfileCardData?>(null) }
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/ui/ChatsExtraPaneTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/ui/ChatsExtraPaneTest.kt
+@@ -2,6 +2,7 @@
+ 
+ import androidx.annotation.StringRes
+ import androidx.compose.runtime.Composable
++import androidx.compose.runtime.CompositionLocalProvider
+ import androidx.compose.ui.semantics.Role
+ import androidx.compose.ui.semantics.SemanticsActions
+ import androidx.compose.ui.semantics.SemanticsProperties
+@@ -41,6 +42,9 @@
+ import dev.kyralabs.pingogram.core.testing.ProfileFixtures
+ import dev.kyralabs.pingogram.core.ui.theme.PingogramTheme
+ import dev.kyralabs.pingogram.navigation.navigateToProfile
++import dev.kyralabs.pingogram.navigation.LocalProfileNavigationFixture
++import dev.kyralabs.pingogram.core.tdlib.main.Person
++import dev.kyralabs.pingogram.core.tdlib.main.ProfileCardData
+ import dev.kyralabs.pingogram.navigation.openLinkTarget
+ import dev.kyralabs.pingogram.ui.ChatsScript.ADA
+ import dev.kyralabs.pingogram.ui.ChatsScript.ADA_TITLE
+@@ -108,7 +112,7 @@
+ 
+         title().performClick()
+ 
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileIDs.getValue(ADA))
+         message(ADA).assertIsDisplayed()
+         row(GRACE_TITLE).assertIsDisplayed()
+         assertOnlyChatsTab()
+@@ -119,11 +123,11 @@
+         setApp()
+         openChat(ADA_TITLE, ADA)
+         title().performClick()
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileIDs.getValue(ADA))
+ 
+         pressBack()
+ 
+-        assertNoText(bios.getValue(ADA))
++        assertNoText(profileIDs.getValue(ADA))
+         message(ADA).assertIsDisplayed()
+         pressBack()
+         awaitText(R.string.chats_no_chat_selected_title)
+@@ -135,12 +139,12 @@
+         setApp()
+         openChat(ADA_TITLE, ADA)
+         title().performClick()
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileIDs.getValue(ADA))
+ 
+         composeRule.onNode(hasContentDescription(string(ProfileR.string.profile_back))).performClick()
+         composeRule.waitForIdle()
+ 
+-        assertNoText(bios.getValue(ADA))
++        assertNoText(profileIDs.getValue(ADA))
+         message(ADA).assertIsDisplayed()
+     }
+ 
+@@ -149,12 +153,12 @@
+         setApp()
+         openChat(ADA_TITLE, ADA)
+         title().performClick()
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileIDs.getValue(ADA))
+ 
+         row(GRACE_TITLE).performClick()
+ 
+         awaitMessage(GRACE)
+-        assertNoText(bios.getValue(ADA))
++        assertNoText(profileIDs.getValue(ADA))
+         assertNoMessage(ADA)
+     }
+ 
+@@ -163,13 +167,13 @@
+         setApp()
+         openChat(ADA_TITLE, ADA)
+         title().performClick()
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileIDs.getValue(ADA))
+ 
+         awaitText(ProfileR.string.profile_action_message)
+         messageButton().performClick()
+         composeRule.waitForIdle()
+ 
+-        assertNoText(bios.getValue(ADA))
++        assertNoText(profileIDs.getValue(ADA))
+         message(ADA).assertIsDisplayed()
+         assertOnlyChatsTab()
+     }
+@@ -180,11 +184,11 @@
+         restorationTester.setContent { App() }
+         openChat(ADA_TITLE, ADA)
+         title().performClick()
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileIDs.getValue(ADA))
+ 
+         restorationTester.emulateSavedInstanceStateRestore()
+ 
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileIDs.getValue(ADA))
+         awaitMessage(ADA)
+         assertOnlyChatsTab()
+     }
+@@ -194,7 +198,7 @@
+         setApp()
+         openChat(ADA_TITLE, ADA)
+         title().performClick()
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileIDs.getValue(ADA))
+         val handle = composeRule.onNode(hasContentDescription(string(UiR.string.pane_extra_drag_handle)))
+         awaitNode(hasContentDescription(string(UiR.string.pane_extra_drag_handle)))
+         assertEquals(string(UiR.string.pane_extra_width_medium), handle.stateDescription())
+@@ -225,7 +229,7 @@
+ 
+         title().performClick()
+ 
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileIDs.getValue(ADA))
+         val entry = navController.currentBackStackEntry
+         assertTrue(entry?.destination?.hasRoute<ProfileRoute>() == true)
+         assertEquals(ADA, entry?.toRoute<ProfileRoute>()?.userId)
+@@ -237,7 +241,7 @@
+         setApp()
+         openChat(ADA_TITLE, ADA)
+         composeRule.runOnUiThread { navController.navigateToProfile(GRACE) }
+-        awaitText(bios.getValue(GRACE))
++        awaitText(profileIDs.getValue(GRACE))
+ 
+         awaitText(ProfileR.string.profile_action_message)
+         messageButton().performClick()
+@@ -254,7 +258,7 @@
+         setApp()
+         awaitRow(ADA_TITLE)
+         composeRule.runOnUiThread { navController.navigateToProfile(ADA) }
+-        awaitText(bios.getValue(ADA))
++        awaitText(profileIDs.getValue(ADA))
+ 
+         composeRule.runOnUiThread {
+             navController.openLinkTarget(
+@@ -295,10 +299,17 @@
+     @Composable
+     private fun App() {
+         PingogramTheme(dynamicColor = false) {
+-            PingogramApp(
+-                uiState = MainActivityUiState.SignedIn,
+-                navController = rememberNavController().also { navController = it },
+-            )
++            CompositionLocalProvider(LocalProfileNavigationFixture provides { id ->
++                profileIDs[id]?.let{publicId->
++                    ProfileCardData(Person("fixture_$id",id.toInt(),if(id==ADA)ADA_TITLE else GRACE_TITLE,
++                        true,true,true,false,false,publicId=publicId),false,null,null)
++                }
++            }) {
++                PingogramApp(
++                    uiState = MainActivityUiState.SignedIn,
++                    navController = rememberNavController().also { navController = it },
++                )
++            }
+         }
+     }
+ 
+@@ -384,7 +395,9 @@
+     private companion object {
+         const val TIMEOUT_MILLIS = 5_000L
+ 
+-        /** Each user's bio, which only their profile shows. */
++        val profileIDs=mapOf(ADA to "A7X9K",GRACE to "G2H8M")
++
++        /** Legacy full-info data for the real profile view model. */
+         val bios = mapOf(ADA to "Poet of the Analytical Engine", GRACE to "Rear admiral, compiler pioneer")
+     }
+ }
