@@ -33,25 +33,54 @@ jobs:
           test -f "$apk"
           signer="$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)"
           "$signer" verify --print-certs "$apk" | grep -F 'certificate SHA-256 digest: 0a706aa51b7335b8847de1dc9eebe86c10bd38ee5a2a6941c817cb294d814011'
+          aapt2="$(dirname "$signer")/aapt2"
+          "$aapt2" dump badging "$apk" > apk-badging.txt
+          pkg="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" apk-badging.txt)"
+          launcher="$(sed -n "s/^launchable-activity: name='\([^']*\)'.*/\1/p" apk-badging.txt | head -n 1)"
+          test -n "$pkg" && test -n "$launcher"
+          echo "APK package=$pkg launcher=$launcher"
           echo "YECHAT_APK=$apk" >> "$GITHUB_ENV"
+          echo "YECHAT_PACKAGE=$pkg" >> "$GITHUB_ENV"
+          echo "YECHAT_LAUNCHER=$launcher" >> "$GITHUB_ENV"
+          if jq -e '.previous_run_id' descriptor.json >/dev/null; then
+            old_run="$(jq -er '.previous_run_id' descriptor.json)"
+            old_version="$(jq -er '.previous_version' descriptor.json)"
+            old_commit="$(jq -er '.previous_commit' descriptor.json)"
+            gh run view "$old_run" --repo "$GITHUB_REPOSITORY" --json conclusion,headSha > old-run.json
+            jq -e --arg sha "$old_commit" '.conclusion=="success" and .headSha==$sha' old-run.json >/dev/null
+            gh run download "$old_run" --repo "$GITHUB_REPOSITORY" --name "yechat-$old_version-x86_64-test" --dir previous
+            previous="$(find previous -name '*.apk' -type f)"
+            test -f "$previous"
+            "$signer" verify --print-certs "$previous" | grep -F 'certificate SHA-256 digest: 0a706aa51b7335b8847de1dc9eebe86c10bd38ee5a2a6941c817cb294d814011'
+            "$aapt2" dump badging "$previous" > previous-badging.txt
+            old_pkg="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" previous-badging.txt)"
+            test "$old_pkg" = "$pkg"
+            echo "YECHAT_PREVIOUS_APK=$previous" >> "$GITHUB_ENV"
+          fi
       - name: Enable KVM if available
         run: |
           if test -c /dev/kvm; then sudo chmod a+rw /dev/kvm; fi
       - name: Prepare app smoke checks
         run: |
           cat > /tmp/yechat-smoke.sh <<'SCRIPT'
-          set -euo pipefail
-          adb install -r "$YECHAT_APK"
-          pkg=dev.lisurgut.yechat.debug
-          activity="$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$pkg" | tail -1 | tr -d '\r')"
-          [[ "$activity" == "$pkg/"* ]]
-          adb logcat -c
-          adb shell am start -W -n "$activity"
-          sleep 12
-          adb shell pidof "$pkg"
-          adb logcat -d -s AndroidRuntime > android-runtime.log
-          if grep -F "Process: $pkg" android-runtime.log; then exit 1; fi
-          adb exec-out screencap -p > yechat-launch.png
+          set -euxo pipefail
+          function install_launch() {
+            local apk="$1" name="$2"
+            adb install -r "$apk"
+            adb shell pm path "$YECHAT_PACKAGE"
+            adb logcat -c
+            adb shell am start -W -n "$YECHAT_PACKAGE/$YECHAT_LAUNCHER" | tee "$name-launch-status.txt"
+            grep -q "Status: ok" "$name-launch-status.txt"
+            sleep 12
+            adb shell pidof "$YECHAT_PACKAGE"
+            adb logcat -d -s AndroidRuntime > "$name-android-runtime.log"
+            if grep -F "Process: $YECHAT_PACKAGE" "$name-android-runtime.log"; then exit 1; fi
+            adb exec-out screencap -p > "$name-launch.png"
+          }
+          if [ -n "${YECHAT_PREVIOUS_APK:-}" ]; then
+            install_launch "$YECHAT_PREVIOUS_APK" previous
+          fi
+          install_launch "$YECHAT_APK" yechat
           SCRIPT
       - name: Boot Android and check fresh application launch
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
@@ -73,6 +102,8 @@ jobs:
           name: yechat-emulator-smoke
           path: |
             emulator.log
-            android-runtime.log
-            yechat-launch.png
+            *-android-runtime.log
+            *-launch-status.txt
+            *-launch.png
+            *-badging.txt
           if-no-files-found: warn
