@@ -3,17 +3,42 @@ package dev.kyralabs.pingogram.ui
 import android.app.Application
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import dev.kyralabs.pingogram.core.domain.model.ThemeMode
+import dev.kyralabs.pingogram.core.domain.model.TopicColor
+import dev.kyralabs.pingogram.core.ui.component.YeChatInlineTextEditor
 import dev.kyralabs.pingogram.core.ui.theme.PingogramTheme
+import dev.kyralabs.pingogram.core.ui.theme.spacing
+import dev.kyralabs.pingogram.feature.calls.AudioRoute
+import dev.kyralabs.pingogram.feature.calls.AudioRouteType
+import dev.kyralabs.pingogram.feature.calls.ui.CallPerson
+import dev.kyralabs.pingogram.feature.calls.ui.CallScreen
+import dev.kyralabs.pingogram.feature.calls.ui.CallStage
+import dev.kyralabs.pingogram.feature.calls.ui.CallUiState
+import kotlinx.collections.immutable.persistentListOf
+import dev.kyralabs.pingogram.feature.chat.ui.DiscussionChannel
+import dev.kyralabs.pingogram.feature.chat.ui.DiscussionChannelList
+import dev.kyralabs.pingogram.feature.chat.ui.topics.TopicIcon
+import dev.kyralabs.pingogram.navigation.CreationCard
+import dev.kyralabs.pingogram.navigation.VoiceRoomHero
+import dev.kyralabs.pingogram.navigation.YeChatServerDirectoryRow
+import dev.kyralabs.pingogram.navigation.ServerNameRow
 import java.io.File
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -26,28 +51,89 @@ import org.robolectric.annotation.GraphicsMode
 @OptIn(ExperimentalTestApi::class)
 @RunWith(RobolectricTestRunner::class)
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
-@Config(application=Application::class,sdk=[34],qualifiers="w411dp-h891dp-xxhdpi")
+@Config(application=Application::class,sdk=[34],qualifiers="ru-rRU-w411dp-h891dp-xxhdpi")
 class YeChatUpdatePreviewTest {
     @get:Rule(order=0) val activityRegistration=ActivityRegistration(ComponentActivity::class.java)
     @get:Rule(order=1) val composeRule=createAndroidComposeRule<ComponentActivity>()
-    @Test fun available()=capture("available",false,ThemeMode.Light)
-    @Test fun downloading()=capture("downloading",true,ThemeMode.Light)
-    @Test fun downloadingDark()=capture("downloading-dark",true,ThemeMode.Dark)
+    @Test fun available()=capsule("available",false,ThemeMode.Light)
+    @Test fun downloading()=capsule("downloading",true,ThemeMode.Light)
+    @Test fun downloadingDark()=capsule("downloading-dark",true,ThemeMode.Dark)
+    @Test @Config(qualifiers="ru-rRU-w320dp-h640dp-xxhdpi",fontScale=1.5f)
+    fun compact()=capsule("compact-large-font",true,ThemeMode.Light)
+    @Test fun channelsLight()=channels("channels-light",ThemeMode.Light)
+    @Test fun channelsDark()=channels("channels-dark",ThemeMode.Dark)
+    @Test fun voiceAndInlineLight()=settings("voice-inline-light",ThemeMode.Light)
+    @Test fun voiceAndInlineDark()=settings("voice-inline-dark",ThemeMode.Dark)
+    @Test fun callLight()=call("call-light",ThemeMode.Light,false)
+    @Test fun callDark()=call("call-dark",ThemeMode.Dark,true)
+    @Test fun incomingCallDark()=call("call-incoming-dark",ThemeMode.Dark,false,incoming=true)
+    private fun call(name:String,theme:ThemeMode,muted:Boolean,incoming:Boolean=false)=capture(name,theme){
+        val speaker=AudioRoute("2",AudioRouteType.Speaker)
+        val phone=AudioRoute("1",AudioRouteType.Earpiece)
+        val headset=AudioRoute("3",AudioRouteType.Bluetooth,"Гарнитура")
+        CallScreen(
+            state=CallUiState.InCall(
+                person=CallPerson(42,"Друг",null),isOutgoing=!incoming,
+                stage=if(incoming)CallStage.Ringing else if(muted)CallStage.Reconnecting else CallStage.Connected,
+                duration=if(incoming)null else "01:25",isMuted=muted,supportsHold=false,
+                route=speaker,routes=persistentListOf(phone,speaker,headset),
+            ),onEvent={},onMinimize={},onRequestMicrophone={},onOpenSettings={},
+            modifier=Modifier.testTag("preview"),
+        )
+    }
+    @Test fun directoryAndCreation()=capture("directory-create",ThemeMode.Light){
+        Column(Modifier.fillMaxWidth().padding(MaterialTheme.spacing.large).testTag("preview"),verticalArrangement=Arrangement.spacedBy(MaterialTheme.spacing.large)){
+            Text("Открытые серверы",style=MaterialTheme.typography.headlineSmall)
+            YeChatServerDirectoryRow("Комната друзей","friends",true,true,{})
+            YeChatServerDirectoryRow("Игровое сообщество","games",false,true,{})
+            Text("Создать сервер",style=MaterialTheme.typography.headlineSmall)
+            ServerNameRow("Мой сервер",{},false,false,{})
+        }
+    }
 
-    private fun capture(name:String,downloading:Boolean,theme:ThemeMode){
+    @Test fun channelCreationLight()=creation("channel-creation-light",ThemeMode.Light)
+    @Test @Config(qualifiers="ru-rRU-w320dp-h640dp-xxhdpi",fontScale=1.5f)
+    fun channelCreationCompact()=creation("channel-creation-compact",ThemeMode.Dark)
+    private fun creation(name:String,theme:ThemeMode)=capture(name,theme){
+        Column(Modifier.fillMaxWidth().padding(MaterialTheme.spacing.large).testTag("preview"),
+            verticalArrangement=Arrangement.spacedBy(MaterialTheme.spacing.large)){
+            CreationCard("Создание канала","Название канала","Новости",true,{},submit={})
+            Text("или",color=MaterialTheme.colorScheme.onSurfaceVariant)
+            CreationCard("Создание категории","Название категории","Общение",true,{},duplicate=true,submit={})
+        }
+    }
+
+    private fun capsule(name:String,downloading:Boolean,theme:ThemeMode)=capture(name,theme,"yechat-update-capsule"){
+        YeChatUpdateCapsule("0.7.38",downloading,if(downloading)42 else null,false,null,{}, {})
+    }
+    private fun channels(name:String,theme:ThemeMode)=capture(name,theme){
+        val icon=TopicIcon(TopicColor.Green,isGeneral=false)
+        DiscussionChannelList("Комната друзей",listOf(
+            DiscussionChannel(1,"Общий","Текстовые",icon),
+            DiscussionChannel(2,"Новости","Текстовые",icon),
+            DiscussionChannel(3,"Голосовой","Голосовые",icon,"voice",voiceCount=3),
+            DiscussionChannel(4,"Закрытая комната","Голосовые",icon,"voice",isPrivate=true),
+        ),1,select={},info={},manage={},create={},modifier=Modifier.testTag("preview"),categories=listOf("Текстовые","Голосовые"))
+    }
+    private fun settings(name:String,theme:ThemeMode)=capture(name,theme){
+        Column(Modifier.fillMaxWidth().padding(MaterialTheme.spacing.large).testTag("preview"),verticalArrangement=Arrangement.spacedBy(MaterialTheme.spacing.large)){
+            VoiceRoomHero("speak",3)
+            Text("Заметки",style=MaterialTheme.typography.titleMedium)
+            YeChatInlineTextEditor("Встреча в пятницу","Заметка",{},{},true,singleLine=false,onClose={})
+        }
+    }
+    private fun capture(name:String,theme:ThemeMode,tag:String="preview",content:@Composable ()->Unit){
         composeRule.setContent{
             PingogramTheme(themeMode=theme,dynamicColor=false){
                 Surface(Modifier.fillMaxSize()){
-                    Column{
-                        YeChatUpdateCapsule("0.7.34",downloading,if(downloading)42 else null,false,null,{}, {})
-                    }
+                    Box(Modifier.fillMaxSize()){content()}
                 }
             }
         }
         composeRule.mainClock.autoAdvance=false
         composeRule.mainClock.advanceTimeBy(600)
         composeRule.waitForIdle()
-        val bitmap=composeRule.onNodeWithTag("yechat-update-capsule").captureToImage().asAndroidBitmap()
+        val bitmap=composeRule.onNodeWithTag(tag).captureToImage().asAndroidBitmap()
         val output=File("build/outputs/yechat-preview/$name.png")
         output.parentFile?.mkdirs()
         output.outputStream().use{assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG,100,it))}
