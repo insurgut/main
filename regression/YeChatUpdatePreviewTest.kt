@@ -34,6 +34,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -140,7 +141,11 @@ class YeChatUpdatePreviewTest {
     @Test fun profileLight()=profile("profile-light",ThemeMode.Light)
     @Test fun profileDark()=profile("profile-dark",ThemeMode.Dark)
     @Test @Config(qualifiers="ru-rRU-w320dp-h640dp-xxhdpi",fontScale=1.5f)
-    fun compactProfile()=profile("profile-compact-large-font",ThemeMode.Dark)
+    fun compactProfile(){
+        profile("profile-compact-large-font",ThemeMode.Dark)
+        composeRule.onNodeWithText("Изменить").assertIsDisplayed()
+        composeRule.onNodeWithText("Поделиться").assertIsDisplayed()
+    }
     @Test @Config(qualifiers="ru-rRU-w840dp-h600dp-xxhdpi")
     fun wideChannels()=channels("channels-wide",ThemeMode.Light)
     @Test fun profileAvatarBright()=profile("profile-avatar-bright",ThemeMode.Dark,0xFFE5AD50.toInt())
@@ -180,7 +185,7 @@ class YeChatUpdatePreviewTest {
     }
 
     private fun capsule(name:String,downloading:Boolean,theme:ThemeMode)=capture(name,theme,"yechat-update-capsule"){
-        YeChatUpdateCapsule("0.7.42",downloading,if(downloading)42 else null,false,null,{}, {})
+        YeChatUpdateCapsule("0.7.43",downloading,if(downloading)42 else null,false,null,{}, {})
     }
     private fun channels(name:String,theme:ThemeMode)=capture(name,theme){
         val icon=TopicIcon(TopicColor.Green,isGeneral=false)
