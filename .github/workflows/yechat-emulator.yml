@@ -70,12 +70,26 @@ jobs:
             adb shell pm path "$YECHAT_PACKAGE"
             adb logcat -c
             adb shell am start -W -n "$YECHAT_PACKAGE/$YECHAT_LAUNCHER" | tee "$name-launch-status.txt"
-            grep -q "Status: ok" "$name-launch-status.txt"
-            sleep 12
-            adb shell pidof "$YECHAT_PACKAGE"
-            adb logcat -d -s AndroidRuntime > "$name-android-runtime.log"
-            if grep -F "Process: $YECHAT_PACKAGE" "$name-android-runtime.log"; then exit 1; fi
+            # Android's am -W waits only for the first drawn frame and may time out after an upgrade.
+            # Independently verify a live foreground activity, inspect its UI, and collect diagnostics.
+            local foreground=0
+            for i in $(seq 1 12); do
+              adb shell dumpsys activity activities > "$name-activity.txt"
+              adb shell dumpsys window > "$name-window.txt"
+              if grep -E 'topResumedActivity|mResumedActivity' "$name-activity.txt" | grep -F "$YECHAT_PACKAGE" && adb shell pidof "$YECHAT_PACKAGE"; then
+                foreground=1
+                break
+              fi
+              sleep 5
+            done
+            sleep 6
+            adb logcat -d -s AndroidRuntime ActivityManager ActivityTaskManager > "$name-android-runtime.log"
             adb exec-out screencap -p > "$name-launch.png"
+            adb shell uiautomator dump "/sdcard/$name-window.xml" && adb pull "/sdcard/$name-window.xml" "$name-window.xml" || true
+            if grep -F "Process: $YECHAT_PACKAGE" "$name-android-runtime.log"; then exit 1; fi
+            if grep -F "ANR in $YECHAT_PACKAGE" "$name-android-runtime.log"; then exit 1; fi
+            test "$foreground" = 1
+            adb shell pidof "$YECHAT_PACKAGE"
           }
           if [ -n "${YECHAT_PREVIOUS_APK:-}" ]; then
             install_launch "$YECHAT_PREVIOUS_APK" previous
@@ -106,4 +120,7 @@ jobs:
             *-launch-status.txt
             *-launch.png
             *-badging.txt
+            *-activity.txt
+            *-window.txt
+            *-window.xml
           if-no-files-found: warn
