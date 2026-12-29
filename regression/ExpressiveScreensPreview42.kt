@@ -33,6 +33,8 @@ import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.captureToImage
+import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import dev.kyralabs.pingogram.core.domain.model.ThemeMode
@@ -82,6 +84,23 @@ class YeChatUpdatePreviewTest {
     @Test fun callLight()=call("call-light",ThemeMode.Light,false)
     @Test fun callDark()=call("call-dark",ThemeMode.Dark,true)
     @Test fun incomingCallDark()=call("call-incoming-dark",ThemeMode.Dark,false,incoming=true)
+    @Test @Config(qualifiers="ru-rRU-w320dp-h640dp-xxhdpi",fontScale=1.5f)
+    fun compactCallControls(){
+        call("call-compact-large-font",ThemeMode.Dark,false)
+        assertCallControls()
+    }
+    @Test @Config(qualifiers="ru-rRU-w891dp-h411dp-xxhdpi",fontScale=1.3f)
+    fun landscapeCallControls(){
+        call("call-landscape",ThemeMode.Light,false)
+        assertCallControls()
+    }
+    private fun assertCallControls(){
+        for(id in listOf(dev.kyralabs.pingogram.feature.calls.R.string.call_hang_up,
+            dev.kyralabs.pingogram.feature.calls.R.string.call_mute,
+            dev.kyralabs.pingogram.feature.calls.R.string.call_audio)){
+            composeRule.onNodeWithContentDescription(composeRule.activity.getString(id)).assertIsDisplayed()
+        }
+    }
     private fun call(name:String,theme:ThemeMode,muted:Boolean,incoming:Boolean=false)=capture(name,theme){
         val speaker=AudioRoute("2",AudioRouteType.Speaker)
         val phone=AudioRoute("1",AudioRouteType.Earpiece)
@@ -120,6 +139,10 @@ class YeChatUpdatePreviewTest {
 
     @Test fun profileLight()=profile("profile-light",ThemeMode.Light)
     @Test fun profileDark()=profile("profile-dark",ThemeMode.Dark)
+    @Test @Config(qualifiers="ru-rRU-w320dp-h640dp-xxhdpi",fontScale=1.5f)
+    fun compactProfile()=profile("profile-compact-large-font",ThemeMode.Dark)
+    @Test @Config(qualifiers="ru-rRU-w840dp-h600dp-xxhdpi")
+    fun wideChannels()=channels("channels-wide",ThemeMode.Light)
     @Test fun profileAvatarBright()=profile("profile-avatar-bright",ThemeMode.Dark,0xFFE5AD50.toInt())
     @Test fun profileAvatarDark()=profile("profile-avatar-dark",ThemeMode.Light,0xFF23558A.toInt())
     private fun profile(name:String,theme:ThemeMode,avatarColor:Int?=null)=capture(name,theme){
