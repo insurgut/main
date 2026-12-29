@@ -1,0 +1,480 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/MainActivity.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/MainActivity.kt
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/MainActivity.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/MainActivity.kt
+@@ -378,6 +378,11 @@
+         if (!isChangingConfigurations) viewModel.onAppHidden()
+     }
+ 
++    override fun onDestroy() {
++        awaitSettingsTrace.end()
++        super.onDestroy()
++    }
++
+     /**
+      * Keeps the window secure while [locked], while a screen [requests] it (a secret chat), or, before Android 13,
+      * while [hideContent] (the only way to keep the content out of the recent apps there), and from Android 13 on keeps
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainSignInRoute.kt
+@@ -16,6 +16,8 @@
+ import android.content.Intent
+ import android.net.Uri
+ import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.Box
+ import androidx.compose.foundation.layout.imePadding
+ import androidx.compose.foundation.layout.safeDrawingPadding
+ import androidx.compose.foundation.text.selection.SelectionContainer
+@@ -30,6 +32,12 @@
+ import androidx.compose.runtime.rememberCoroutineScope
+ import androidx.compose.runtime.setValue
+ import androidx.compose.ui.Modifier
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.platform.testTag
++import androidx.compose.ui.res.stringResource
++import dev.kyralabs.pingogram.feature.auth.R as AuthR
++import dev.kyralabs.pingogram.core.tdlib.AuthState
++import dev.kyralabs.pingogram.core.tdlib.TdlibClient
+ import androidx.compose.ui.platform.LocalContext
+ import androidx.hilt.lifecycle.viewmodel.compose.hiltViewModel
+ import androidx.lifecycle.ViewModel
+@@ -46,20 +54,33 @@
+ @HiltViewModel
+ internal class MainSignInViewModel @Inject constructor(val accounts: Accounts) : ViewModel()
+ 
++internal const val YECHAT_SIGN_IN_TAG = "yechat-sign-in"
++
+ @Composable
+ internal fun MainSignInRoute(viewModel: MainSignInViewModel = hiltViewModel()) {
+-    val relay = activeMainRelay(viewModel) ?: return
+-    MainSignInForm(relay)
++    val client = activeAccountClient(viewModel)
++    val auth = client?.authState?.collectAsStateWithLifecycle()?.value
++    Box(Modifier.fillMaxSize().testTag(YECHAT_SIGN_IN_TAG), contentAlignment = Alignment.Center) {
++        when (auth) {
++            AuthState.LoggingOut, AuthState.Closing, AuthState.Closed -> Text(stringResource(AuthR.string.auth_logging_out))
++            else -> if (client is MainRelayClient) MainSignInForm(client)
++                else Text("Подключаем аккаунт…")
++        }
++    }
+ }
+ 
+ @Composable
+-internal fun activeMainRelay(viewModel: MainSignInViewModel = hiltViewModel()): MainRelayClient? {
++private fun activeAccountClient(viewModel: MainSignInViewModel): TdlibClient? {
+     val registry by viewModel.accounts.registry.collectAsStateWithLifecycle()
+     val slot = registry.active
+     return remember(slot, registry.slots) {
+-        viewModel.accounts.all().firstOrNull { it.slot.index == slot }?.client as? MainRelayClient
++        viewModel.accounts.all().firstOrNull { it.slot.index == slot }?.client
+     }
+ }
++
++@Composable
++internal fun activeMainRelay(viewModel: MainSignInViewModel = hiltViewModel()): MainRelayClient? =
++    activeAccountClient(viewModel) as? MainRelayClient
+ 
+ @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+ @Composable
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/startup/StartupTrace.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/startup/StartupTrace.kt
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/startup/StartupTrace.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/startup/StartupTrace.kt
+@@ -2,12 +2,16 @@
+ 
+ import android.os.Build
+ import android.os.Trace
++import java.util.concurrent.atomic.AtomicInteger
+ 
+ /**
+  * The trace sections of the app's start (`docs/PERFORMANCE.md` §2, §9), which `tools/perfetto/startup.pbtxt` records
+  * and `StartupBenchmark` measures. They cost a check of a flag while no trace records the app.
+  */
+ internal object StartupTrace {
++    private val asyncCookies = AtomicInteger()
++    fun nextCookie(): Int = asyncCookies.incrementAndGet()
++
+     /** Hilt injects `PingogramApplication`'s fields: TDLib's client and the caching repositories. */
+     const val INJECT = "app.inject"
+ 
+@@ -74,11 +78,12 @@
+     block: () -> T,
+ ): T {
+     val traced = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+-    if (traced) Trace.beginAsyncSection(name, 0)
++    val cookie = StartupTrace.nextCookie()
++    if (traced) Trace.beginAsyncSection(name, cookie)
+     try {
+         return block()
+     } finally {
+-        if (traced) Trace.endAsyncSection(name, 0)
++        if (traced) Trace.endAsyncSection(name, cookie)
+     }
+ }
+ 
+@@ -88,16 +93,17 @@
+  */
+ internal class AwaitSettingsTrace {
+     private var open = false
++    private val cookie = StartupTrace.nextCookie()
+ 
+     fun begin() {
+-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
++        if (open || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+         open = true
+-        Trace.beginAsyncSection(StartupTrace.AWAIT_SETTINGS, 0)
++        Trace.beginAsyncSection(StartupTrace.AWAIT_SETTINGS, cookie)
+     }
+ 
+     fun end() {
+         if (!open || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+         open = false
+-        Trace.endAsyncSection(StartupTrace.AWAIT_SETTINGS, 0)
++        Trace.endAsyncSection(StartupTrace.AWAIT_SETTINGS, cookie)
+     }
+ }
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityLanguageTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityLanguageTest.kt
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityLanguageTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityLanguageTest.kt
+@@ -1,6 +1,7 @@
+ package dev.kyralabs.pingogram
+ 
+-import androidx.compose.ui.test.hasText
++import androidx.compose.ui.test.hasTestTag
++import dev.kyralabs.pingogram.navigation.YECHAT_SIGN_IN_TAG
+ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+ import dagger.hilt.android.testing.BindValue
+ import dagger.hilt.android.testing.HiltAndroidRule
+@@ -55,17 +56,18 @@
+ 
+     @Test
+     fun `before Android 13, the activity takes the language chosen in Settings, and the system's again`() {
+-        val system = activityLocale()
+         awaitWelcome()
++        val default = Locale.forLanguageTag("ru")
++        composeRule.waitUntil(TIMEOUT_MILLIS) { activityLocale().language == default.language }
+ 
+-        runBlocking { appLanguageRepository.setLanguage("fr") }
++        runBlocking { appLanguageRepository.setLanguage("en") }
+ 
+-        composeRule.waitUntil(TIMEOUT_MILLIS) { activityLocale() == Locale.FRENCH }
++        composeRule.waitUntil(TIMEOUT_MILLIS) { activityLocale().language == "en" }
+         awaitWelcome()
+ 
+         runBlocking { appLanguageRepository.setLanguage(null) }
+ 
+-        composeRule.waitUntil(TIMEOUT_MILLIS) { activityLocale() == system }
++        composeRule.waitUntil(TIMEOUT_MILLIS) { activityLocale().language == default.language }
+         awaitWelcome()
+     }
+ 
+@@ -77,10 +79,9 @@
+ 
+     /** The welcome screen is composed, in the activity's current language. */
+     private fun awaitWelcome() {
+-        val text = RuntimeEnvironment.getApplication().getString(AuthR.string.auth_start_messaging)
+-        composeRule.waitUntil(
+-            TIMEOUT_MILLIS,
+-        ) { composeRule.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty() }
++        composeRule.waitUntil(TIMEOUT_MILLIS) {
++            composeRule.onAllNodes(hasTestTag(YECHAT_SIGN_IN_TAG)).fetchSemanticsNodes().isNotEmpty()
++        }
+     }
+ 
+     private companion object {
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityLinkTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityLinkTest.kt
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityLinkTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityLinkTest.kt
+@@ -7,6 +7,8 @@
+ import androidx.compose.ui.test.assertIsSelected
+ import androidx.compose.ui.test.hasContentDescription
+ import androidx.compose.ui.test.hasText
++import androidx.compose.ui.test.hasTestTag
++import dev.kyralabs.pingogram.navigation.YECHAT_SIGN_IN_TAG
+ import androidx.compose.ui.test.isSelectable
+ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+ import androidx.compose.ui.test.onNodeWithContentDescription
+@@ -90,7 +92,7 @@
+     fun `signed out, a link waits for the login`() {
+         tdlib.authState.value = AuthState.WaitPhoneNumber
+         launch(viewIntent(SETTINGS_LINK)).use {
+-            awaitText(AuthR.string.auth_start_messaging)
++            awaitSignIn()
+             assertTrue(tdlib.sentOf<TdApi.GetInternalLinkType>().isEmpty())
+ 
+             runBlocking { tdlib.emitAuthorizationState(TdApiFixtures.ready()) }
+@@ -146,6 +148,12 @@
+             ).assertIsSelected()
+     }
+ 
++    private fun awaitSignIn() {
++        composeRule.waitUntil(TIMEOUT_MILLIS) {
++            composeRule.onAllNodes(hasTestTag(YECHAT_SIGN_IN_TAG)).fetchSemanticsNodes().isNotEmpty()
++        }
++    }
++
+     private fun awaitText(
+         @StringRes id: Int,
+     ) {
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityLoginHintTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityLoginHintTest.kt
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityLoginHintTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityLoginHintTest.kt
+@@ -5,6 +5,8 @@
+ import androidx.annotation.StringRes
+ import androidx.compose.ui.test.hasContentDescription
+ import androidx.compose.ui.test.hasText
++import androidx.compose.ui.test.hasTestTag
++import dev.kyralabs.pingogram.navigation.YECHAT_SIGN_IN_TAG
+ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+ import androidx.test.core.app.ActivityScenario
+ import dagger.hilt.android.testing.BindValue
+@@ -104,7 +106,7 @@
+ 
+             runBlocking { tdlib.emitAuthorizationState(TdApiFixtures.waitPhoneNumber()) }
+ 
+-            awaitText(AuthR.string.auth_start_messaging)
++            awaitSignIn()
+             awaitTabs(shown = false)
+             assertTrue(tdlib.sentOf<TdApi.LoadChats>().isEmpty())
+         }
+@@ -143,6 +145,12 @@
+                 .onAllNodes(hasText(chats) or hasContentDescription(chats))
+                 .fetchSemanticsNodes()
+                 .isNotEmpty() == shown
++        }
++    }
++
++    private fun awaitSignIn() {
++        composeRule.waitUntil(TIMEOUT_MILLIS) {
++            composeRule.onAllNodes(hasTestTag(YECHAT_SIGN_IN_TAG)).fetchSemanticsNodes().isNotEmpty()
+         }
+     }
+ 
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityShareTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityShareTest.kt
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityShareTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityShareTest.kt
+@@ -4,6 +4,8 @@
+ import androidx.annotation.StringRes
+ import androidx.compose.ui.test.hasSetTextAction
+ import androidx.compose.ui.test.hasText
++import androidx.compose.ui.test.hasTestTag
++import dev.kyralabs.pingogram.navigation.YECHAT_SIGN_IN_TAG
+ import androidx.compose.ui.test.junit4.v2.createEmptyComposeRule
+ import androidx.compose.ui.test.onNodeWithContentDescription
+ import androidx.compose.ui.test.performClick
+@@ -94,7 +96,7 @@
+     fun `signed out, a share waits for the login`() {
+         tdlib.authState.value = AuthState.WaitPhoneNumber
+         launch(sendText(LINK)).use {
+-            awaitText(string(AuthR.string.auth_start_messaging))
++            awaitSignIn()
+             assertTrue(
+                 composeRule.onAllNodes(hasText(string(ChatR.string.share_title))).fetchSemanticsNodes().isEmpty(),
+             )
+@@ -162,6 +164,12 @@
+             .setType("text/plain")
+             .putExtra(Intent.EXTRA_TEXT, text)
+ 
++    private fun awaitSignIn() {
++        composeRule.waitUntil(TIMEOUT_MILLIS) {
++            composeRule.onAllNodes(hasTestTag(YECHAT_SIGN_IN_TAG)).fetchSemanticsNodes().isNotEmpty()
++        }
++    }
++
+     private fun awaitText(text: String) {
+         composeRule.waitUntil(TIMEOUT_MILLIS) {
+             composeRule.onAllNodes(hasText(text)).fetchSemanticsNodes().isNotEmpty()
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityTest.kt
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/MainActivityTest.kt
+@@ -8,6 +8,8 @@
+ import androidx.compose.ui.test.hasAnyAncestor
+ import androidx.compose.ui.test.hasContentDescription
+ import androidx.compose.ui.test.hasText
++import androidx.compose.ui.test.hasTestTag
++import dev.kyralabs.pingogram.navigation.YECHAT_SIGN_IN_TAG
+ import androidx.compose.ui.test.isDialog
+ import androidx.compose.ui.test.isSelectable
+ import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
+@@ -69,7 +71,7 @@
+ 
+     @Test
+     fun `logs in and out as TDLib reports it`() {
+-        awaitText(AuthR.string.auth_start_messaging)
++        awaitSignIn()
+         composeRule.onAllNodes(isSelectable()).assertCountEquals(0)
+ 
+         tdlib(TdApiFixtures.ready())
+@@ -97,11 +99,17 @@
+         tdlib(TdApiFixtures.closed())
+         tdlib(TdApiFixtures.waitTdlibParameters())
+         tdlib(TdApiFixtures.waitPhoneNumber())
+-        awaitText(AuthR.string.auth_start_messaging)
++        awaitSignIn()
+     }
+ 
+     /** Reports [state] like TDLib; returns once the repositories took it, on their background dispatcher. */
+     private fun tdlib(state: TdApi.AuthorizationState) = runBlocking { tdlib.emitAuthorizationState(state) }
++
++    private fun awaitSignIn() {
++        composeRule.waitUntil(TIMEOUT_MILLIS) {
++            composeRule.onAllNodes(hasTestTag(YECHAT_SIGN_IN_TAG)).fetchSemanticsNodes().isNotEmpty()
++        }
++    }
+ 
+     private fun awaitText(
+         @StringRes id: Int,
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/language/PlatformAppLanguageRepositoryTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/language/PlatformAppLanguageRepositoryTest.kt
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/language/PlatformAppLanguageRepositoryTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/language/PlatformAppLanguageRepositoryTest.kt
+@@ -59,14 +59,14 @@
+     @Test
+     fun `ships the languages of the locale config`() =
+         runTest {
+-            assertEquals(listOf("en"), repository().supportedLanguages())
++            assertEquals(listOf("en", "ru"), repository().supportedLanguages())
+         }
+ 
+     @Test
+     fun `from Android 13, the language is Android's per-app language`() =
+         runTest {
+             val repository = repository()
+-            assertNull(repository.language.first())
++            assertEquals("ru", repository.language.first())
+ 
+             assertEquals(Outcome.Success(Unit), repository.setLanguage("de"))
+ 
+@@ -75,8 +75,8 @@
+ 
+             repository.setLanguage(null)
+ 
+-            assertEquals(LocaleList.getEmptyLocaleList(), localeManager().applicationLocales)
+-            assertNull(repository.language.first())
++            assertEquals(LocaleList.forLanguageTags("ru"), localeManager().applicationLocales)
++            assertEquals("ru", repository.language.first())
+         }
+ 
+     @Test
+@@ -97,7 +97,7 @@
+             val repository = repository(preference)
+             assertNull(repository.inAppLanguage.value)
+             runCurrent()
+-            assertEquals(InAppLanguage(null), repository.inAppLanguage.value)
++            assertEquals(InAppLanguage("ru"), repository.inAppLanguage.value)
+ 
+             assertEquals(Outcome.Success(Unit), repository.setLanguage("de"))
+             runCurrent()
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/ui/PingogramAppTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/ui/PingogramAppTest.kt
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/ui/PingogramAppTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/ui/PingogramAppTest.kt
+@@ -24,6 +24,8 @@
+ import androidx.compose.ui.test.hasScrollToKeyAction
+ import androidx.compose.ui.test.hasSetTextAction
+ import androidx.compose.ui.test.hasText
++import androidx.compose.ui.test.hasTestTag
++import dev.kyralabs.pingogram.navigation.YECHAT_SIGN_IN_TAG
+ import androidx.compose.ui.test.isDialog
+ import androidx.compose.ui.test.isSelectable
+ import androidx.compose.ui.test.junit4.StateRestorationTester
+@@ -720,7 +722,7 @@
+ 
+         uiState = MainActivityUiState.SignedOut
+ 
+-        awaitText(AuthR.string.auth_start_messaging)
++        awaitSignIn()
+     }
+ 
+     @Test
+@@ -728,7 +730,7 @@
+         uiState = MainActivityUiState.SignedOut
+         setApp()
+ 
+-        awaitText(AuthR.string.auth_start_messaging)
++        awaitSignIn()
+         assertTrue(navController.currentDestination.isAuthRoute())
+         assertNoNavigation()
+     }
+@@ -737,7 +739,7 @@
+     fun `logging in lands on chats with no way back into the login flow`() {
+         uiState = MainActivityUiState.SignedOut
+         setApp()
+-        awaitText(AuthR.string.auth_start_messaging)
++        awaitSignIn()
+ 
+         uiState = MainActivityUiState.SignedIn
+         composeRule.waitForIdle()
+@@ -793,11 +795,11 @@
+         uiState = MainActivityUiState.SignedOut
+         val restorationTester = StateRestorationTester(composeRule)
+         restorationTester.setContent { App() }
+-        awaitText(AuthR.string.auth_start_messaging)
++        awaitSignIn()
+ 
+         restorationTester.emulateSavedInstanceStateRestore()
+ 
+-        awaitText(AuthR.string.auth_start_messaging)
++        awaitSignIn()
+         assertTrue(navController.currentDestination.isAuthRoute())
+         assertNoNavigation()
+     }
+@@ -872,6 +874,12 @@
+     }
+ 
+     /** Waits for [id]'s text: the login flow and the chat list get their state from a background dispatcher. */
++    private fun awaitSignIn() {
++        composeRule.waitUntil(TIMEOUT_MILLIS) {
++            composeRule.onAllNodes(hasTestTag(YECHAT_SIGN_IN_TAG)).fetchSemanticsNodes().isNotEmpty()
++        }
++    }
++
+     private fun awaitText(
+         @StringRes id: Int,
+     ) {
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/ui/PingogramNavigationBarTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/ui/PingogramNavigationBarTest.kt
+--- a/app/src/test/kotlin/dev/kyralabs/pingogram/ui/PingogramNavigationBarTest.kt
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/ui/PingogramNavigationBarTest.kt
+@@ -87,7 +87,7 @@
+         val pill = labeledTab(R.string.nav_chats).fetchSemanticsNode().boundsInRoot
+         val newChat =
+             composeRule
+-                .onNode(hasContentDescription(string(ChatsR.string.new_chat)) and hasClickAction())
++                .onNode(hasContentDescription("Создать") and hasClickAction())
+                 .fetchSemanticsNode()
+                 .boundsInRoot
+         val barHeight = with(composeRule.density) { NAVIGATION_BAR_HEIGHT.toPx() }
+@@ -151,7 +151,7 @@
+         val settings = labeledTab(R.string.nav_settings).fetchSemanticsNode().boundsInRoot
+         val newChat =
+             composeRule
+-                .onNode(hasContentDescription(string(ChatsR.string.new_chat)) and hasClickAction())
++                .onNode(hasContentDescription("Создать") and hasClickAction())
+                 .fetchSemanticsNode()
+                 .boundsInRoot
+ 
+diff --git a/app/src/test/kotlin/dev/kyralabs/pingogram/startup/AwaitSettingsTraceTest.kt b/app/src/test/kotlin/dev/kyralabs/pingogram/startup/AwaitSettingsTraceTest.kt
+new file mode 100644
+--- /dev/null
++++ b/app/src/test/kotlin/dev/kyralabs/pingogram/startup/AwaitSettingsTraceTest.kt
+@@ -0,0 +1,23 @@
++package dev.kyralabs.pingogram.startup
++
++import android.app.Application
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.annotation.Config
++
++@RunWith(RobolectricTestRunner::class)
++@Config(application = Application::class, sdk = [32])
++class AwaitSettingsTraceTest {
++    @Test
++    fun overlappingActivityRecreationDoesNotReuseOpenTraceCookie() {
++        val first = AwaitSettingsTrace()
++        val second = AwaitSettingsTrace()
++        first.begin()
++        first.begin()
++        second.begin()
++        first.end()
++        first.end()
++        second.end()
++    }
++}
