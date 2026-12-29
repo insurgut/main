@@ -1,0 +1,401 @@
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityInvites.kt
+@@ -29,6 +29,8 @@
+ import androidx.compose.ui.draw.clip
+ import androidx.compose.ui.graphics.asImageBitmap
+ import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.platform.LocalDensity
++import androidx.compose.ui.graphics.Shape
+ import android.content.ActivityNotFoundException
+ import androidx.activity.result.PickVisualMediaRequest
+ import androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia
+@@ -155,7 +157,7 @@
+ 
+ @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+ @Composable
+-private fun ServerNameRow(
++internal fun ServerNameRow(
+     name: String, onChange: (String) -> Unit, busy: Boolean, photoLoading: Boolean, submit: () -> Unit,
+ ) {
+     val focus = LocalFocusManager.current
+@@ -165,29 +167,39 @@
+         focus.clearFocus()
+         submit()
+     }
+-    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+-        horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)) {
+-        TextField(
+-            value = name, onValueChange = onChange, enabled = !busy,
+-            modifier = Modifier.weight(.7f).heightIn(min = 56.dp),
+-            singleLine = true,
+-            placeholder = { Text("Название сервера", maxLines = 1,
+-                autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 16.sp)) },
+-            textStyle = LocalTextStyle.current.userContent,
+-            shape = RoundedCornerShape(topStartPercent = 50, topEndPercent = 16, bottomEndPercent = 16, bottomStartPercent = 50),
+-            colors = TextFieldDefaults.tonalColors(),
+-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+-            keyboardActions = KeyboardActions(onDone = { proceed() }),
+-        )
+-        Button(
+-            onClick = ::proceed, enabled = ready,
+-            modifier = Modifier.weight(.3f).fillMaxHeight(),
+-            shape = RoundedCornerShape(topStartPercent = 16, topEndPercent = 50, bottomEndPercent = 50, bottomStartPercent = 16),
+-            contentPadding = PaddingValues(horizontal = 4.dp),
+-        ) {
+-            if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+-            else Text("Продолжить", maxLines = 1, softWrap = false, style = MaterialTheme.typography.labelLarge,
+-                autoSize = TextAutoSize.StepBased(minFontSize = 8.sp, maxFontSize = 14.sp))
++    BoxWithConstraints(Modifier.fillMaxWidth()) {
++        val stacked=maxWidth<340.dp||LocalDensity.current.fontScale>1.3f
++        val spacing=MaterialTheme.spacing
++        val large=MaterialTheme.shapes.extraLarge
++        val small=MaterialTheme.shapes.small
++        val fieldShape=RoundedCornerShape(large.topStart,small.topEnd,small.bottomEnd,large.bottomStart)
++        val buttonShape=RoundedCornerShape(small.topStart,large.topEnd,large.bottomEnd,small.bottomStart)
++        @Composable fun field(modifier:Modifier,shape:Shape){
++            TextField(
++                value=name,onValueChange=onChange,enabled=!busy,modifier=modifier.heightIn(min=56.dp),
++                singleLine=true,placeholder={Text("Название сервера",maxLines=1)},
++                textStyle=MaterialTheme.typography.bodyLarge.userContent,
++                shape=shape,colors=TextFieldDefaults.tonalColors(),
++                keyboardOptions=KeyboardOptions(imeAction=ImeAction.Done),
++                keyboardActions=KeyboardActions(onDone={proceed()}),
++            )
++        }
++        @Composable fun action(modifier:Modifier,shape:Shape){
++            Button(onClick=::proceed,enabled=ready,modifier=modifier.heightIn(min=56.dp),shape=shape){
++                if(busy) CircularWavyProgressIndicator(Modifier.size(24.dp))
++                else Text("Продолжить",style=MaterialTheme.typography.labelLarge,maxLines=2)
++            }
++        }
++        if(stacked){
++            Column(Modifier.fillMaxWidth(),verticalArrangement=Arrangement.spacedBy(spacing.small)){
++                field(Modifier.fillMaxWidth(),CircleShape)
++                action(Modifier.fillMaxWidth(),CircleShape)
++            }
++        }else{
++            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min),horizontalArrangement=Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween)){
++                field(Modifier.weight(1f),fieldShape)
++                action(Modifier.fillMaxHeight(),buttonShape)
++            }
+         }
+     }
+ }
+@@ -318,8 +330,9 @@
+                 context.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT,url),null))
+             }
+         }
+-        if (contacts.isNotEmpty()) OutlinedTextField(contactSearch,{contactSearch=it.take(80)},
+-            modifier=Modifier.fillMaxWidth(),singleLine=true,label={Text("Найти чат")})
++        if (contacts.isNotEmpty()) TextField(contactSearch,{contactSearch=it.take(80)},
++            modifier=Modifier.fillMaxWidth(),singleLine=true,placeholder={Text("Найти чат")},
++            leadingIcon={Icon(painterResource(UiR.drawable.ic_search),null)},shape=CircleShape,colors=TextFieldDefaults.tonalColors())
+         if(contacts.isNotEmpty())SettingsGroup(title="Недавние чаты"){
+             contacts.filter { it.second.contains(contactSearch.trim(),true) }.forEach{p->item(p.first){shapes->
+                 SettingsListItem(shapes=shapes,trailingContent={
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/CommunityVoice.kt
+@@ -63,20 +63,7 @@
+         val spacing=MaterialTheme.spacing
+         val joined=room?.status in setOf("speak","listen")
+         val count=maxOf(participants.coerceIn(0,12),if(joined)1 else 0)
+-        Surface(Modifier.fillMaxWidth(),shape=MaterialTheme.shapes.extraLarge,color=colors.surfaceContainer){
+-            Column(Modifier.fillMaxWidth().padding(spacing.extraLarge),horizontalAlignment=Alignment.CenterHorizontally,
+-                verticalArrangement=Arrangement.spacedBy(spacing.medium)){
+-                Surface(shape=CircleShape,color=if(joined)colors.tertiaryContainer else colors.primaryContainer,
+-                    contentColor=if(joined)colors.onTertiaryContainer else colors.onPrimaryContainer){
+-                    Box(Modifier.size(72.dp),contentAlignment=Alignment.Center){Icon(painterResource(UiR.drawable.ic_mic),null,Modifier.size(36.dp))}
+-                }
+-                Text(when(room?.status){"connecting"->"Подключение…";"speak"->"Вы в голосовом канале";"listen"->"Только прослушивание";else->"Голосовой канал"},
+-                    style=MaterialTheme.typography.headlineSmallEmphasized,textAlign=TextAlign.Center)
+-                YeChatStatusPill("$count из 12",active=joined)
+-                Text("Канал продолжает работать при сворачивании приложения.",style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant,textAlign=TextAlign.Center)
+-                if(room?.status=="connecting")LinearWavyProgressIndicator(Modifier.fillMaxWidth())
+-            }
+-        }
++        VoiceRoomHero(room?.status,count)
+         (error?:room?.failure?:room?.microphoneError)?.let{detail->
+             Surface(Modifier.fillMaxWidth(),shape=MaterialTheme.shapes.large,color=colors.errorContainer,contentColor=colors.onErrorContainer){
+                 Text(detail,Modifier.padding(spacing.large),style=MaterialTheme.typography.bodyMedium)
+@@ -137,6 +124,28 @@
+     }
+ }
+ 
++@Composable
++internal fun VoiceRoomHero(status:String?,participants:Int,modifier:Modifier=Modifier){
++    val colors=MaterialTheme.colorScheme
++    val spacing=MaterialTheme.spacing
++    val joined=status in setOf("speak","listen")
++    val count=participants.coerceIn(0,12)
++        Surface(modifier.fillMaxWidth(),shape=MaterialTheme.shapes.extraLarge,color=colors.surfaceContainer){
++            Column(Modifier.fillMaxWidth().padding(spacing.extraLarge),horizontalAlignment=Alignment.CenterHorizontally,
++                verticalArrangement=Arrangement.spacedBy(spacing.medium)){
++                Surface(shape=CircleShape,color=if(joined)colors.tertiaryContainer else colors.primaryContainer,
++                    contentColor=if(joined)colors.onTertiaryContainer else colors.onPrimaryContainer){
++                    Box(Modifier.size(72.dp),contentAlignment=Alignment.Center){Icon(painterResource(UiR.drawable.ic_mic),null,Modifier.size(36.dp))}
++                }
++                Text(when(status){"connecting"->"Подключение…";"speak"->"Вы в голосовом канале";"listen"->"Только прослушивание";else->"Голосовой канал"},
++                    style=MaterialTheme.typography.headlineSmallEmphasized,textAlign=TextAlign.Center)
++                YeChatStatusPill("$count из 12",active=joined)
++                Text("Канал продолжает работать при сворачивании приложения.",style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant,textAlign=TextAlign.Center)
++                if(status=="connecting")LinearWavyProgressIndicator(Modifier.fillMaxWidth())
++            }
++        }
++    }
++
+ private fun voiceRouteLabel(device:YeChatAudioRouteOption):String=when(device.type){
+     AudioDeviceInfo.TYPE_BUILTIN_EARPIECE->"Телефон"
+     AudioDeviceInfo.TYPE_BUILTIN_SPEAKER->"Громкая связь"
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/InviteOptions.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/InviteOptions.kt
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/InviteOptions.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/InviteOptions.kt
+@@ -19,6 +19,7 @@
+ import androidx.compose.ui.text.input.KeyboardType
+ import androidx.compose.ui.text.style.TextAlign
+ import androidx.compose.ui.unit.dp
++import dev.kyralabs.pingogram.core.ui.theme.spacing
+ import androidx.compose.ui.unit.sp
+ import java.time.*
+ import java.time.format.DateTimeFormatter
+@@ -87,15 +88,16 @@
+         onDismissRequest = dismiss,
+         title = { Text("Срок в днях") },
+         text = {
+-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+-                OutlinedTextField(
++            Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.medium)) {
++                TextField(
+                     value = value, onValueChange = { if (it.all(Char::isDigit)) value = it.take(6) },
+                     label = { Text("От 1 до 30") }, singleLine = true,
++                    shape = CircleShape, colors = TextFieldDefaults.tonalColors(),
+                     isError = valid == null && value.isNotEmpty(),
+                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
+                     keyboardActions = KeyboardActions(onDone = { valid?.let(pick) }),
+                 )
+-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
++                FlowRow(horizontalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.small)) {
+                     for (n in listOf(1,7,30)) {
+                         FilterChip(valid == n, { value = n.toString() }, { Text(inviteDayText(n)) })
+                     }
+@@ -119,17 +121,16 @@
+             containerColor = palette.surfaceContainer, contentColor = palette.onSurfaceVariant,
+             checkedContainerColor = palette.primary, checkedContentColor = palette.onPrimary,
+         ),
+-        contentPadding = PaddingValues(horizontal = 8.dp),
++        contentPadding = PaddingValues(horizontal = MaterialTheme.spacing.small),
+     ) {
+-        Text(label, maxLines = 1, style = MaterialTheme.typography.labelLarge,
+-            autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 15.sp))
++        Text(label, maxLines = 2, style = MaterialTheme.typography.labelLarge, textAlign=TextAlign.Center)
+     }
+ }
+ 
+ @Composable
+ private fun InvitePair(label: String, content: @Composable RowScope.() -> Unit) {
+-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+-        Text(label, Modifier.padding(start = 12.dp), style = MaterialTheme.typography.titleSmall,
++    Column(verticalArrangement = Arrangement.spacedBy(MaterialTheme.spacing.small)) {
++        Text(label, Modifier.padding(start = MaterialTheme.spacing.medium), style = MaterialTheme.typography.titleSmallEmphasized,
+             color = MaterialTheme.colorScheme.primary)
+         Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).height(IntrinsicSize.Min).selectableGroup(),
+             horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween),
+@@ -183,9 +184,8 @@
+             enabled = enabled, singleLine = true,
+             shape = if (custom) CircleShape else RoundedCornerShape(16, 50, 50, 16),
+             textStyle = MaterialTheme.typography.labelLarge.copy(textAlign = TextAlign.Center),
+-            placeholder = { Text("От 1 до 100", Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
+-                style = MaterialTheme.typography.labelLarge, maxLines = 1,
+-                autoSize = TextAutoSize.StepBased(minFontSize = 10.sp, maxFontSize = 15.sp)) },
++            placeholder = { Text("1–100", Modifier.fillMaxWidth(), textAlign = TextAlign.Center,
++                style = MaterialTheme.typography.labelLarge, maxLines = 1) },
+             colors = TextFieldDefaults.colors(
+                 focusedContainerColor = fill, unfocusedContainerColor = fill,
+                 focusedTextColor = ink, unfocusedTextColor = ink, cursorColor = ink,
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/MainProfileCard.kt
+@@ -54,6 +54,7 @@
+ import androidx.compose.material3.DropdownMenuItem
+ import androidx.compose.material3.FilledTonalButton
+ import androidx.compose.material3.CircularProgressIndicator
++import androidx.compose.material3.CircularWavyProgressIndicator
+ import androidx.compose.material3.FilledTonalIconButton
+ import androidx.compose.material3.Icon
+ import androidx.compose.material3.IconButton
+@@ -112,6 +113,7 @@
+ import kotlinx.coroutines.launch
+ import kotlinx.coroutines.withContext
+ 
++@OptIn(androidx.compose.material3.ExperimentalMaterial3ExpressiveApi::class)
+ @Composable
+ internal fun MainProfileCardRoute(
+     userId: Long?,
+@@ -172,10 +174,10 @@
+             ) {
+                 val message = error
+                 if (message == null) {
+-                    CircularProgressIndicator()
++                    CircularWavyProgressIndicator()
+                 } else {
+-                    Text(message)
+-                    TextButton(onClick = { attempt++ }) { Text("Повторить") }
++                    Text(message,style=MaterialTheme.typography.titleMedium,color=MaterialTheme.colorScheme.onSurface)
++                    Button(onClick = { attempt++ },shapes=ButtonDefaults.shapes()) { Text("Повторить") }
+                 }
+             }
+         }
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionDirectory.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionDirectory.kt
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionDirectory.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/navigation/YechatDiscussionDirectory.kt
+@@ -13,6 +13,20 @@
+ import androidx.compose.foundation.text.input.TextFieldState
+ import androidx.compose.foundation.clickable
+ import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.PaddingValues
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.layout.heightIn
++import androidx.compose.foundation.layout.widthIn
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.Alignment
++import androidx.compose.material3.Surface
++import androidx.compose.material3.LinearWavyProgressIndicator
++import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
++import dev.kyralabs.pingogram.core.ui.theme.spacing
++import dev.kyralabs.pingogram.core.ui.theme.sizes
++import dev.kyralabs.pingogram.core.ui.component.YeChatStatusPill
+ import androidx.compose.foundation.layout.Column
+ import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.fillMaxSize
+@@ -86,7 +100,7 @@
+     return servers
+ }
+ 
+-@OptIn(ExperimentalMaterial3Api::class)
++@OptIn(ExperimentalMaterial3Api::class,ExperimentalMaterial3ExpressiveApi::class)
+ @Composable
+ internal fun DiscussionServerDirectory(
+     relay: MainRelayClient,
+@@ -116,35 +130,40 @@
+         }
+     }
+     SettingsPageFrame(title = "Открытые серверы", onBack = { if (!joining) onBack() }) { insets ->
+-        LazyColumn(Modifier.fillMaxSize().padding(insets), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+-            item {
+-                SearchField(
+-                    textFieldState = text,
+-                    colors = searchBarColors(),
+-                    onBack = { if (!joining) onBack() },
+-                    onClear = { text.clearText() },
+-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp).testTag("yechat-server-search"),
+-                    placeholderText = "Название или адрес сервера",
+-                )
+-            }
+-            if (error != null) item {
+-                ListItem(content = { Text(checkNotNull(error)) }, trailingContent = {
+-                    TextButton(onClick = { retry++ }) { Text("Повторить") }
+-                })
+-            } else if (rows == null) item { CircularProgressIndicator(Modifier.padding(16.dp)) }
+-            else if (rows.orEmpty().isEmpty()) item {
+-                ListItem(content = { Text("Серверы не найдены") })
+-            }
+-            items(rows.orEmpty(), key = { it.id }) { row ->
+-                ListItem(
+-                    leadingContent = { Icon(painterResource(UiR.drawable.ic_group),null) },
+-                    content = { Text(row.title) },
+-                    supportingContent = { Text("@" + row.slug) },
+-                    trailingContent = { Text(if (row.joined) "Открыть" else "Вступить") },
+-                    modifier = Modifier.clickable(enabled = !joining) {
+-                        if (row.joined) onOpen(row.id, row.title) else chosen = row
+-                    },
+-                )
++        val colors=MaterialTheme.colorScheme
++        val spacing=MaterialTheme.spacing
++        Box(Modifier.fillMaxSize().padding(insets),contentAlignment=Alignment.TopCenter){
++            LazyColumn(Modifier.widthIn(max=MaterialTheme.sizes.contentMaxWidth).fillMaxSize(),
++                contentPadding=PaddingValues(horizontal=spacing.windowMarginCompact,vertical=spacing.small),
++                verticalArrangement=Arrangement.spacedBy(spacing.small)) {
++                item {
++                    SearchField(
++                        textFieldState = text, colors = searchBarColors(),
++                        onBack = { if (!joining) onBack() }, onClear = { text.clearText() },
++                        modifier = Modifier.fillMaxWidth().testTag("yechat-server-search"),
++                        placeholderText = "Название или адрес сервера",
++                    )
++                }
++                if (error != null) item {
++                    Surface(Modifier.fillMaxWidth(),shape=MaterialTheme.shapes.large,color=colors.errorContainer,contentColor=colors.onErrorContainer){
++                        Row(Modifier.padding(spacing.medium),verticalAlignment=Alignment.CenterVertically){
++                            Text(checkNotNull(error),Modifier.weight(1f),style=MaterialTheme.typography.bodyMedium)
++                            TextButton(onClick={retry++},shapes=ButtonDefaults.shapes(),colors=ButtonDefaults.textButtonColors(contentColor=colors.onErrorContainer)){Text("Повторить")}
++                        }
++                    }
++                } else if (rows == null) item { LinearWavyProgressIndicator(Modifier.fillMaxWidth()) }
++                else if (rows.orEmpty().isEmpty()) item {
++                    Column(Modifier.fillMaxWidth().padding(vertical=spacing.extraLarge),horizontalAlignment=Alignment.CenterHorizontally,verticalArrangement=Arrangement.spacedBy(spacing.small)){
++                        Icon(painterResource(UiR.drawable.ic_search),null,Modifier.size(32.dp),tint=colors.onSurfaceVariant)
++                        Text("Серверы не найдены",style=MaterialTheme.typography.titleMedium,color=colors.onSurface)
++                        Text("Попробуй другое название или адрес",style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
++                    }
++                }
++                items(rows.orEmpty(), key = { it.id }) { row ->
++                    YeChatServerDirectoryRow(row.title,row.slug,row.joined,!joining){
++                        if(row.joined)onOpen(row.id,row.title) else chosen=row
++                    }
++                }
+             }
+         }
+     }
+@@ -175,6 +194,24 @@
+                 }) { Text(if (joining) "Подключение…" else "Вступить") }
+             },
+         )
++    }
++}
++
++@OptIn(ExperimentalMaterial3ExpressiveApi::class)
++@Composable
++internal fun YeChatServerDirectoryRow(title:String,slug:String,joined:Boolean,enabled:Boolean,onClick:()->Unit){
++    val colors=MaterialTheme.colorScheme
++    val spacing=MaterialTheme.spacing
++    Row(Modifier.fillMaxWidth().heightIn(min=64.dp).clip(MaterialTheme.shapes.large).clickable(enabled=enabled,onClick=onClick)
++        .padding(horizontal=spacing.small,vertical=spacing.small),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(spacing.medium)){
++        Surface(shape=CircleShape,color=colors.secondaryContainer,contentColor=colors.onSecondaryContainer){
++            Box(Modifier.size(48.dp),contentAlignment=Alignment.Center){Icon(painterResource(UiR.drawable.ic_group),null,Modifier.size(24.dp))}
++        }
++        Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(spacing.extraSmall)){
++            Text(title,style=MaterialTheme.typography.titleMedium,color=colors.onSurface)
++            Text("@"+slug,style=MaterialTheme.typography.bodyMedium,color=colors.onSurfaceVariant)
++        }
++        YeChatStatusPill(if(joined)"Открыть" else "Вступить",active=joined)
+     }
+ }
+ 
+diff --git a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/NewChatButton.kt b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/NewChatButton.kt
+--- a/app/src/main/kotlin/dev/kyralabs/pingogram/ui/NewChatButton.kt
++++ b/app/src/main/kotlin/dev/kyralabs/pingogram/ui/NewChatButton.kt
+@@ -62,8 +62,8 @@
+             modifier = transform.size(size),
+             shape = shape,
+             // The bar's own color (`docs/DESIGN_SYSTEM.md` §6.1).
+-            containerColor = if (LocalCreateBar.current != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+-            contentColor = if (LocalCreateBar.current != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
++            containerColor = if (LocalCreateBar.current != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
++            contentColor = if (LocalCreateBar.current != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
+         ) {
+             Icon(
+                 painter = painterResource(if (LocalCreateBar.current != null) UiR.drawable.ic_close else UiR.drawable.ic_add),
+@@ -173,8 +173,8 @@
+             modifier = Modifier.size(size),
+             shape = shape,
+             // The bar's own color (`docs/DESIGN_SYSTEM.md` §6.1).
+-            containerColor = if (LocalCreateBar.current != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+-            contentColor = if (LocalCreateBar.current != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
++            containerColor = if (LocalCreateBar.current != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer,
++            contentColor = if (LocalCreateBar.current != null) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
+         ) {
+             Icon(
+                 painter = painterResource(UiR.drawable.ic_person_add),
