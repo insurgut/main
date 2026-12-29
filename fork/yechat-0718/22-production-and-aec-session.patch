@@ -1,0 +1,81 @@
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -49,6 +49,13 @@
+                 getDefaultProguardFile("proguard-android-optimize.txt"),
+                 "proguard-rules.pro",
+             )
++        }
++        create("production") {
++            initWith(getByName("release"))
++            applicationIdSuffix = ".debug"
++            signingConfig = signingConfigs.getByName("debug")
++            matchingFallbacks += listOf("release")
++            isDebuggable = false
+         }
+         // Release-like, non-debuggable builds for :benchmark (Macrobenchmark and Baseline Profile generation).
+         // The baseline profile plugin would create them itself, but copy the release signing; declaring them here
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/YeChatNativeAudio.kt
+@@ -315,6 +315,14 @@
+                     val softwareNoise = if (runCatching { noise?.enabled == true }.getOrDefault(false)) null else YeChatVoiceNoiseGate()
+                     input.startRecording()
+                     check(input.recordingState == AudioRecord.RECORDSTATE_RECORDING)
++                    fun hardwareEchoActive(): Boolean = runCatching {
++                        echo?.let { effect ->
++                            if (effect.hasControl() && !effect.enabled) effect.setEnabled(true)
++                            effect.enabled
++                        } ?: false
++                    }.getOrDefault(false)
++                    var aecActive = hardwareEchoActive()
++                    var aecCheck = 50
+                     val samples = ShortArray(samplesPerFrame)
+                     val frame = ByteBuffer.allocate(pcmFrameBytes).order(ByteOrder.LITTLE_ENDIAN)
+                     var size = 0
+@@ -346,10 +354,14 @@
+                             framesUntilPrivacyCheck = 10
+                         }
+                         framesUntilPrivacyCheck--
++                        if (--aecCheck <= 0) {
++                            aecActive = hardwareEchoActive()
++                            aecCheck = 50
++                        }
+                         privacyFrames = if (systemBlocked && !wasMuted) privacyFrames + 1 else 0
+                         if (privacyFrames >= 75) throw CaptureSilenced()
+                         if (silence.shouldSwitch(samples, source == MediaRecorder.AudioSource.VOICE_COMMUNICATION &&
+-                                !wasMuted && !systemBlocked)
++                                !wasMuted && !systemBlocked && !aecActive)
+                         ) {
+                             fallback = true
+                             break
+--- a/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt
++++ b/core/tdlib/src/main/kotlin/dev/kyralabs/pingogram/core/tdlib/main/CommunityAudio.kt
+@@ -180,6 +180,14 @@
+                             val gate=if(runCatching{noise?.enabled==true}.getOrDefault(false))null else YeChatVoiceNoiseGate()
+                             input.startRecording()
+                             check(input.recordingState==AudioRecord.RECORDSTATE_RECORDING)
++                            fun hardwareEchoActive():Boolean = runCatching {
++                                echo?.let { effect ->
++                                    if(effect.hasControl()&&!effect.enabled)effect.setEnabled(true)
++                                    effect.enabled
++                                }?:false
++                            }.getOrDefault(false)
++                            var aecActive=hardwareEchoActive()
++                            var aecCheck=50
+                             val samples=ShortArray(320)
+                             val buffer=ByteBuffer.allocate(640).order(ByteOrder.LITTLE_ENDIAN)
+                             var size=0
+@@ -203,9 +211,13 @@
+                                         input.activeRecordingConfiguration?.isClientSilenced==true)
+                                     checkPrivacy=10
+                                 }
++                                if(--aecCheck<=0){
++                                    aecActive=hardwareEchoActive()
++                                    aecCheck=50
++                                }
+                                 blockedFrames=if(blocked)blockedFrames+1 else 0
+                                 if(blockedFrames>=75)error("Microphone disabled by Android")
+-                                if(silence.shouldSwitch(samples,source==MediaRecorder.AudioSource.VOICE_COMMUNICATION&&!blocked)){
++                                if(silence.shouldSwitch(samples,source==MediaRecorder.AudioSource.VOICE_COMMUNICATION&&!blocked&&!aecActive)){
+                                     fallback=true;break
+                                 }
+                                 val ws=socket?:break
