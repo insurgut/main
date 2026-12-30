@@ -1,8 +1,8 @@
 {
-  "version": "0.7.43",
-  "run_id": 52431740782,
-  "commit": "e9468642e97052fae8bb982e7e1a3e4b1d712fa4f6b8b46ec2f3de964eca0280",
-  "previous_version": "0.7.42",
-  "previous_run_id": 52429948192,
-  "previous_commit": "5adf72c96bca94bd7c3af014298684c925afdad13f1c77d46fd61de5849a7464"
+  "version": "0.7.44",
+  "run_id": 52643835852,
+  "commit": "119cba9115800f9e103f636babfe18f6d050e0b20642243e5ecb5a1e2783c44b",
+  "previous_version": "0.7.43",
+  "previous_run_id": 52431740782,
+  "previous_commit": "e9468642e97052fae8bb982e7e1a3e4b1d712fa4f6b8b46ec2f3de964eca0280"
 }
