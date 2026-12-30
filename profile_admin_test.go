@@ -5,6 +5,7 @@ import (
  "encoding/base64"
  "encoding/hex"
  "net/http/httptest"
+ "os"
  "strings"
  "testing"
 )
@@ -48,4 +49,16 @@ func TestProfileAdminScopeAndPrivacy(t *testing.T) {
  if err:=f.s.db.QueryRow("SELECT COUNT(*) FROM profile_admin_audit").Scan(&total);err!=nil||total!=2{t.Fatalf("audit expected two successful operations: %d %v",total,err)}
  t.Setenv("YECHAT_PROFILE_ADMIN_SHA256","")
  call("GET",publicID,token,"revoked","",404)
+}
+
+func TestProfileAdminEmbeddedDeploymentScope(t *testing.T) {
+ t.Setenv("YECHAT_PROFILE_ADMIN_SHA256","")
+ t.Setenv("YECHAT_PROFILE_ADMIN_IDS","")
+ if err:=os.Unsetenv("YECHAT_PROFILE_ADMIN_SHA256");err!=nil{t.Fatal(err)}
+ if err:=os.Unsetenv("YECHAT_PROFILE_ADMIN_IDS");err!=nil{t.Fatal(err)}
+ digest,ids:=profileAdminConfig()
+ raw,err:=hex.DecodeString(digest)
+ if err!=nil||len(raw)!=32||ids!="CNS52"||!profileAdminAllowedID("CNS52")||profileAdminAllowedID("XYZ12"){t.Fatal("invalid deployed scope")}
+ t.Setenv("YECHAT_PROFILE_ADMIN_IDS","")
+ if profileAdminAllowedID("CNS52"){t.Fatal("empty environment must disable embedded scope")}
 }
