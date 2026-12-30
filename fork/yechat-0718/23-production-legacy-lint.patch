@@ -1,0 +1,171 @@
+--- a/feature/media/src/main/res/values/strings.xml
++++ b/feature/media/src/main/res/values/strings.xml
+@@ -1,5 +1,5 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<resources>
++<resources xmlns:tools="http://schemas.android.com/tools">
+     <!-- Media viewer (REQUIREMENTS.md FR-C10) -->
+     <string name="media_back">Close</string>
+     <!-- Where the shown photo or video is among the chat's: "3 of 120" -->
+@@ -90,7 +90,7 @@
+     <string name="media_show_in_chat">Show in chat</string>
+     <!-- Puts the shown photo on the clipboard -->
+     <string name="media_copy">Copy</string>
+-    <string name="media_make_sticker">Make a sticker</string>
++    <string name="media_make_sticker" tools:ignore="UnusedResources">Make a sticker</string>
+     <!-- State of the More button while the photo downloads before it is copied -->
+     <string name="media_copy_pending">Preparing to copy</string>
+     <!-- The clipboard's label of a copied photo -->
+@@ -442,7 +442,7 @@
+     <string name="make_sticker_new_set_about">Create a sticker set.</string>
+     <string name="make_sticker_set_title">Name</string>
+     <string name="make_sticker_set_link">Pack ID</string>
+-    <string name="make_sticker_link_prefix" translatable="false">t.me/addstickers/</string>
++    <string name="make_sticker_link_prefix" tools:ignore="UnusedResources" translatable="false">t.me/addstickers/</string>
+     <string name="make_sticker_link_checking">Checking…</string>
+     <string name="make_sticker_link_free">Available</string>
+     <string name="make_sticker_link_taken">This ID is already in use</string>
+--- a/feature/chat/src/main/res/values/strings.xml
++++ b/feature/chat/src/main/res/values/strings.xml
+@@ -1,5 +1,5 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<resources>
++<resources xmlns:tools="http://schemas.android.com/tools">
+     <!-- Conversation top bar (ChatTopBar) -->
+     <string name="chat_back">Back</string>
+     <!-- What tapping the title of a private chat does, spoken by screen readers ("double-tap to open profile"). -->
+@@ -291,8 +291,8 @@
+     <string name="chat_gif_caption_below">Below</string>
+     <string name="chat_gif_caption_above">Above</string>
+     <string name="panel_gifs_clear">Clear search</string>
+-    <string name="panel_gifs_empty_title">No saved GIFs</string>
+-    <string name="panel_gifs_empty_body">GIFs you send show here. Search above to find one.</string>
++    <string name="panel_gifs_empty_title" tools:ignore="UnusedResources">No saved GIFs</string>
++    <string name="panel_gifs_empty_body" tools:ignore="UnusedResources">GIFs you send show here. Search above to find one.</string>
+     <string name="panel_gifs_no_results">No GIFs found</string>
+     <string name="panel_gifs_error_title">Couldn’t load GIFs</string>
+     <string name="panel_gifs_retry">Try again</string>
+@@ -316,8 +316,8 @@
+     <string name="panel_stickers_favorites">Favorites</string>
+     <string name="panel_stickers_recent">Recently used</string>
+     <!-- The stickers tab when the account has no stickers at all. -->
+-    <string name="panel_stickers_empty_title">No stickers yet</string>
+-    <string name="panel_stickers_empty_body">There are no stickers here yet.</string>
++    <string name="panel_stickers_empty_title" tools:ignore="UnusedResources">No stickers yet</string>
++    <string name="panel_stickers_empty_body" tools:ignore="UnusedResources">There are no stickers here yet.</string>
+     <!-- The stickers tab when they could not be loaded. -->
+     <string name="panel_stickers_error_title">Couldn\'t load stickers</string>
+     <string name="panel_stickers_retry">Try again</string>
+--- a/feature/settings/src/main/res/values/strings.xml
++++ b/feature/settings/src/main/res/values/strings.xml
+@@ -1,5 +1,5 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<resources>
++<resources xmlns:tools="http://schemas.android.com/tools">
+     <string name="settings_title">Settings</string>
+     <!-- A frozen account (`docs/DESIGN_SYSTEM.md` §6 "Frozen account"). %1$s is the date Telegram deletes the account. -->
+     <string name="settings_frozen_title">Your account is frozen</string>
+@@ -1159,11 +1159,11 @@
+     <string name="settings_chat_folder_icon_palette">Art</string>
+ 
+     <!-- Settings → Stickers (REQUIREMENTS.md FR-C5). -->
+-    <string name="settings_stickers_summary">Your sticker sets, trending and archived sets</string>
++    <string name="settings_stickers_summary" tools:ignore="UnusedResources">Your sticker sets, trending and archived sets</string>
+     <string name="settings_stickers_loading">Loading sticker sets</string>
+     <string name="settings_stickers_trending">Trending stickers</string>
+-    <string name="settings_stickers_trending_summary">Popular sticker sets</string>
+-    <plurals name="settings_stickers_trending_new">
++    <string name="settings_stickers_trending_summary" tools:ignore="UnusedResources">Popular sticker sets</string>
++    <plurals name="settings_stickers_trending_new" tools:ignore="UnusedResources">
+         <item quantity="one">%1$s new set</item>
+         <item quantity="other">%1$s new sets</item>
+     </plurals>
+@@ -1774,12 +1774,12 @@
+     <string name="settings_home_auto_download_roaming">Automatic download when roaming</string>
+     <!-- A new sticker set (the owner's boards 21a–c) -->
+     <string name="settings_new_sticker_set">New sticker set</string>
+-    <string name="settings_new_sticker_set_summary">Make a set of your own from your photos</string>
++    <string name="settings_new_sticker_set_summary" tools:ignore="UnusedResources">Make a set of your own from your photos</string>
+     <string name="settings_new_sticker_set_step_name">Step 1 of 2</string>
+-    <string name="settings_new_sticker_set_name_text">Give your pack a name and a short ID for this device.</string>
++    <string name="settings_new_sticker_set_name_text" tools:ignore="UnusedResources">Give your pack a name and a short ID for this device.</string>
+     <string name="settings_new_sticker_set_title_label">Name</string>
+     <string name="settings_new_sticker_set_link_label">Pack ID</string>
+-    <string name="settings_new_sticker_set_link_prefix">t.me/addstickers/</string>
++    <string name="settings_new_sticker_set_link_prefix" tools:ignore="UnusedResources">t.me/addstickers/</string>
+     <string name="settings_new_sticker_set_checking">Checking…</string>
+     <string name="settings_new_sticker_set_available">%1$s is available</string>
+     <string name="settings_new_sticker_set_occupied">Another pack already uses this ID</string>
+@@ -1797,7 +1797,7 @@
+     <string name="settings_new_sticker_set_move_earlier">Move earlier</string>
+     <string name="settings_new_sticker_set_move_later">Move later</string>
+     <string name="settings_new_sticker_set_remove">Remove</string>
+-    <string name="settings_new_sticker_set_footer">Draw a sticker or choose a photo. Save up to 120 stickers in a pack, then share the pack as a file.</string>
++    <string name="settings_new_sticker_set_footer" tools:ignore="UnusedResources">Draw a sticker or choose a photo. Save up to 120 stickers in a pack, then share the pack as a file.</string>
+     <string name="settings_new_sticker_set_publish">Save pack</string>
+     <string name="settings_new_sticker_set_publishing">Saving the pack</string>
+     <string name="settings_new_sticker_set_published_title">%1$s saved</string>
+--- a/app/src/main/res/values/ye_sticker_edit.xml
++++ b/app/src/main/res/values/ye_sticker_edit.xml
+@@ -1,7 +1,7 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<resources>
+-    <string name="ye_sticker_artwork_title">Sticker artwork</string>
+-    <string name="ye_sticker_artwork_formats">Import a photo, a static SVG, or the first frame of a GIF. The sticker you save is static.</string>
+-    <string name="ye_sticker_import_artwork">Choose a file</string>
+-    <string name="ye_sticker_blank_artwork">Blank canvas</string>
++<resources xmlns:tools="http://schemas.android.com/tools">
++    <string name="ye_sticker_artwork_title" tools:ignore="UnusedResources">Sticker artwork</string>
++    <string name="ye_sticker_artwork_formats" tools:ignore="UnusedResources">Import a photo, a static SVG, or the first frame of a GIF. The sticker you save is static.</string>
++    <string name="ye_sticker_import_artwork" tools:ignore="UnusedResources">Choose a file</string>
++    <string name="ye_sticker_blank_artwork" tools:ignore="UnusedResources">Blank canvas</string>
+ </resources>
+--- a/feature/chat/src/main/res/values/ye_sticker_gallery.xml
++++ b/feature/chat/src/main/res/values/ye_sticker_gallery.xml
+@@ -1,4 +1,4 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<resources>
+-    <string name="panel_create_sticker_pack">Create sticker pack</string>
++<resources xmlns:tools="http://schemas.android.com/tools">
++    <string name="panel_create_sticker_pack" tools:ignore="UnusedResources">Create sticker pack</string>
+ </resources>
+--- a/feature/settings/src/main/res/values/ye_sticker_pack.xml
++++ b/feature/settings/src/main/res/values/ye_sticker_pack.xml
+@@ -1,10 +1,10 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<resources>
++<resources xmlns:tools="http://schemas.android.com/tools">
+     <string name="ye_sticker_share_pack">Share sticker pack</string>
+     <string name="ye_sticker_share_failed">Could not share the sticker pack</string>
+-    <string name="ye_sticker_draw">Draw a sticker</string>
+-    <string name="ye_sticker_draw_board">Drawing canvas</string>
+-    <string name="ye_sticker_draw_save">Use drawing</string>
+-    <string name="ye_sticker_draw_reset">Clear drawing</string>
+-    <string name="ye_sticker_draw_failed">Could not save the drawing</string>
++    <string name="ye_sticker_draw" tools:ignore="UnusedResources">Draw a sticker</string>
++    <string name="ye_sticker_draw_board" tools:ignore="UnusedResources">Drawing canvas</string>
++    <string name="ye_sticker_draw_save" tools:ignore="UnusedResources">Use drawing</string>
++    <string name="ye_sticker_draw_reset" tools:ignore="UnusedResources">Clear drawing</string>
++    <string name="ye_sticker_draw_failed" tools:ignore="UnusedResources">Could not save the drawing</string>
+ </resources>
+--- a/app/src/main/res/values/yechat_call_ui.xml
++++ b/app/src/main/res/values/yechat_call_ui.xml
+@@ -1,5 +1,5 @@
+ <?xml version="1.0" encoding="utf-8"?>
+-<resources>
+-    <string name="yechat_return_to_call">Return to call</string>
++<resources xmlns:tools="http://schemas.android.com/tools">
++    <string name="yechat_return_to_call" tools:ignore="UnusedResources">Return to call</string>
+     <string name="yechat_call_queue_position">Queue position: %1$d</string>
+ </resources>
+--- a/core/ui/src/main/res/drawable/ic_mood_filled.xml
++++ b/core/ui/src/main/res/drawable/ic_mood_filled.xml
+@@ -3,6 +3,8 @@
+      https://fonts.google.com/icons. Generated from the variable font's glyph at those axes (npm material-symbols
+      0.49.0); the group moves its viewBox (0 -960 960 960) to 0,0. -->
+ <vector xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:tools="http://schemas.android.com/tools"
++    tools:ignore="UnusedResources"
+     android:width="24dp"
+     android:height="24dp"
+     android:viewportWidth="960"
