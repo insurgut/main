@@ -1,0 +1,17 @@
+name: Profile admin API tests
+on:
+  push:
+    branches: [profile-admin-api-20261230]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+      - run: go test ./... -run 'TestProfileAdminScopeAndPrivacy|TestProfilePrivacyAndLastSeen' -count=1
