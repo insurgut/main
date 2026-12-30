@@ -5,7 +5,9 @@ import (
  "crypto/sha256"
  "crypto/subtle"
  "database/sql"
+ _ "embed"
  "encoding/base64"
+ "encoding/json"
  "encoding/hex"
  "errors"
  "net/http"
@@ -39,8 +41,21 @@ func adminAudienceRank(s string) int {
  }
 }
 
+//go:embed profile-admin-access.json
+var profileAdminAccessConfig []byte
+
+func profileAdminConfig() (string, string) {
+ var config struct { SHA256 string `json:"sha256"`; IDs []string `json:"ids"` }
+ if json.Unmarshal(profileAdminAccessConfig,&config)!=nil {return "",""}
+ digest,ids:=config.SHA256,strings.Join(config.IDs,",")
+ if value,ok:=os.LookupEnv("YECHAT_PROFILE_ADMIN_SHA256");ok{digest=value}
+ if value,ok:=os.LookupEnv("YECHAT_PROFILE_ADMIN_IDS");ok{ids=value}
+ return digest,ids
+}
+
 func profileAdminAuthorized(r *http.Request) bool {
- expected, err := hex.DecodeString(strings.TrimSpace(os.Getenv("YECHAT_PROFILE_ADMIN_SHA256")))
+ digest,_:=profileAdminConfig()
+ expected, err := hex.DecodeString(strings.TrimSpace(digest))
  if err != nil || len(expected) != sha256.Size { return false }
  token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
  if !ok || len(token) != 43 { return false }
@@ -51,7 +66,8 @@ func profileAdminAuthorized(r *http.Request) bool {
 }
 
 func profileAdminAllowedID(id string) bool {
- for _, raw := range strings.Split(os.Getenv("YECHAT_PROFILE_ADMIN_IDS"), ",") {
+ _,ids:=profileAdminConfig()
+ for _, raw := range strings.Split(ids, ",") {
   if normalized, ok := normalizePublicProfileID(strings.TrimSpace(raw)); ok && normalized == id { return true }
  }
  return false
