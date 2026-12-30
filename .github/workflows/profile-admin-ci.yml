@@ -19,4 +19,4 @@ jobs:
         with:
           go-version-file: go.mod
           cache: true
-      - run: go test ./... -run 'TestProfileAdminScopeAndPrivacy|TestProfilePrivacyAndLastSeen' -count=1
+      - run: go test ./... -run 'TestProfileAdmin|TestProfilePrivacyAndLastSeen' -count=1
