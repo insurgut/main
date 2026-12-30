@@ -480,6 +480,8 @@ func (s *service) servingOrigin(host string) string {
 func (s *service) routes() http.Handler {
 	mux, route := compactRouter()
 	s.bindRoutes(route)
+	mux.HandleFunc("GET /admin/v1/profiles/{id}", s.profileAdmin)
+	mux.HandleFunc("PATCH /admin/v1/profiles/{id}", s.profileAdmin)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("X-Content-Type-Options", "nosniff")
